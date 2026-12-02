@@ -4,46 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
 <title>声 · 画</title>
-<style>
-  *{margin:0;padding:0;box-sizing:border-box}
-  html,body{height:100%;background:#04060b;overflow:hidden;
-    font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
-    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
-  #c{display:block;width:100vw;height:100vh;touch-action:none}
-  #hud{position:fixed;left:14px;top:12px;color:#9dc0e8;font-size:12px;
-    line-height:1.7;font-variant-numeric:tabular-nums;pointer-events:none;
-    background:rgba(6,10,16,.42);border:1px solid rgba(120,170,230,.16);
-    border-radius:10px;padding:8px 11px;backdrop-filter:blur(6px);
-    text-shadow:0 1px 2px #000}
-  #hud b{color:#cfe6ff;font-weight:600}
-  #hud .k{color:#4d6b8f;display:inline-block;width:4.4em}
-  #bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;
-    padding:12px 14px 18px;justify-content:center;flex-wrap:wrap;
-    background:linear-gradient(180deg,transparent,rgba(0,0,0,.72) 45%)}
-  button{appearance:none;border:1px solid rgba(140,190,255,.28);
-    background:rgba(20,30,50,.72);color:#cfe4ff;padding:9px 15px;
-    border-radius:10px;font-size:13px;cursor:pointer;backdrop-filter:blur(6px)}
-  button:active{background:rgba(70,130,220,.9)}
-  button.on{background:rgba(70,130,220,.9);color:#fff;border-color:#8fc0ff}
-  #err{position:fixed;inset:0;padding:18px;background:#10060a;color:#ff9a9a;
-    font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;
-    overflow:auto;display:none;z-index:9}
-  #tip{position:fixed;right:14px;top:12px;color:#3f5a78;font-size:11px;
-    text-align:right;line-height:1.7;pointer-events:none}
-  /* ---- 音频文件播放条 ---- */
-  #fbar{position:fixed;left:50%;transform:translateX(-50%);bottom:76px;
-    display:none;align-items:center;gap:9px;padding:7px 12px;
-    background:rgba(6,12,20,.80);border:1px solid rgba(120,170,230,.20);
-    border-radius:10px;backdrop-filter:blur(8px);z-index:3;
-    font-size:12px;color:#9dc0e8;font-variant-numeric:tabular-nums;
-    max-width:min(92vw,640px)}
-  #fbar button{padding:5px 11px;font-size:12px;border-radius:7px}
-  #f-track{position:relative;flex:1 1 200px;min-width:130px;height:6px;
-    background:rgba(120,170,230,.18);border-radius:3px;cursor:pointer;overflow:hidden}
-  #f-fill{position:absolute;left:0;top:0;bottom:0;width:0%;
-    background:linear-gradient(90deg,#3f7fd0,#8fc0ff);border-radius:3px}
-  #f-time{color:#7d9cc0;white-space:nowrap}
-</style>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 <canvas id="c"></canvas>
@@ -57,7 +18,7 @@
   <div><span class="k">锐化</span><b id="v-sharp">—</b></div>
   <div><span class="k">来源</span><b id="v-src">demo</b></div>
   <div><span class="k">贴图</span><b id="v-tex">—</b></div>
-  <div style="margin-top:6px;font-size:11px;color:#5f86b3" id="v-feat">—</div>
+  <div id="v-feat">—</div>
   <div><span class="k">音频</span><b id="v-file">—</b></div>
 </div>
 
@@ -79,7 +40,7 @@
   <div id="f-track" title="点击跳转"><div id="f-fill"></div></div>
   <span id="f-time">0:00 / 0:00</span>
 </div>
-<input id="f-input" type="file" accept="audio/*" style="display:none" />
+<input id="f-input" type="file" accept="audio/*" />
 
 <div id="err"></div>
 
