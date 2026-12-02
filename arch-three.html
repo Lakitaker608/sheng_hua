@@ -74,6 +74,18 @@ const TEX_SCALE = 1.8;      // 贴图每米重复次数
 const TEX_GAIN  = 1.05;     // albedo 提亮
 const TEX_BASES = ['ambientCG/', 'tex/'];
 
+/* 天空亮度旋钮（网址后可临时覆盖：?sky=0.3&env=0.8）
+   SKY_BG  : 背景天空亮度（不影响光照）
+   SKY_ENV : 环境光/反射强度（影响建筑受光与玻璃反射）
+   sky.hdr 天顶亮度达 (1.2,1.45,1.8)，经 ACES 后容易过曝，故默认压到 0.45 */
+const _Q = new URLSearchParams(location.search);
+const _num = (k, def, lo, hi) => {
+  const v = parseFloat(_Q.get(k));
+  return (isFinite(v) && v > lo && v <= hi) ? v : def;
+};
+const SKY_BG  = _num('sky', 0.45, 0.02, 2.0);
+const SKY_ENV = _num('env', 0.85, 0.02, 2.0);
+
 const TEX_FILES = {
   concColor:  'Concrete031_2K-PNG_Color.png',
   concRough:  'Concrete031_2K-PNG_Roughness.png',
@@ -486,14 +498,21 @@ function loadTex(url, srgb) {
 
 /* 默认材质（贴图加载失败时的兜底） */
 const MAT = {
-  concrete: new THREE.MeshStandardMaterial({ color: 0x9a8f80, roughness: 0.82, metalness: 0.02 }),
-  metal:    new THREE.MeshStandardMaterial({ color: 0x8d9298, roughness: 0.34, metalness: 0.92 }),
+  concrete: new THREE.MeshStandardMaterial({
+              color: 0x9a8f80, roughness: 0.82, metalness: 0.02,
+              envMapIntensity: SKY_ENV * 0.85 }),
+  metal:    new THREE.MeshStandardMaterial({
+              color: 0x8d9298, roughness: 0.34, metalness: 0.92,
+              envMapIntensity: SKY_ENV * 1.10 }),
   glass:    new THREE.MeshPhysicalMaterial({
               color: 0x18293c, roughness: 0.06, metalness: 0.0,
-              transparent: true, opacity: 0.42, envMapIntensity: 2.4,
+              transparent: true, opacity: 0.42,
+              envMapIntensity: SKY_ENV * 1.90,
               side: THREE.DoubleSide, depthWrite: false
             }),
-  paving:   new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.88, metalness: 0.05 }),
+  paving:   new THREE.MeshStandardMaterial({
+              color: 0x3a3d42, roughness: 0.88, metalness: 0.05,
+              envMapIntensity: SKY_ENV * 0.80 }),
   dark:     new THREE.MeshStandardMaterial({ color: 0x07090c, roughness: 0.95, metalness: 0.0 }),
 };
 
@@ -570,7 +589,7 @@ function applyTextureState(on) {
 /* ==========================================================
    8. HDR 环境（Radiance .hdr 手动解析，不依赖 addon）
    ========================================================== */
-async function loadHDR(url) {
+async function loadHDR(url, maxWidth) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(url + ' HTTP ' + r.status);
   const bytes = new Uint8Array(await r.arrayBuffer());
@@ -581,16 +600,27 @@ async function loadHDR(url) {
     p++;
     return s;
   };
+  // Radiance 头：连续若干行，遇到空行结束；空行之后那一行才是分辨率
   let w = 0, h = 0;
   for (;;) {
     const l = readLine();
-    if (l === '' || p >= bytes.length) break;
+    if (p >= bytes.length) break;
+    if (l === '') break;                       // 空行 = 头结束
     const m = l.match(/-Y\s+(\d+)\s+\+X\s+(\d+)/);
-    if (m) { h = +m[1]; w = +m[2]; break; }
+    if (m) { h = +m[1]; w = +m[2]; }            // 少数文件把分辨率写在头里
   }
-  if (!w || !h) throw new Error('HDR 头解析失败');
+  if (!w || !h) {
+    const res = readLine();                      // 空行后的分辨率行
+    const m = res.match(/-Y\s+(\d+)\s+\+X\s+(\d+)/);
+    if (m) { h = +m[1]; w = +m[2]; }
+  }
+  if (!w || !h) throw new Error('HDR 头解析失败（未找到 -Y/-X 分辨率行）');
 
-  const out = new Float32Array(w * h * 4);
+  // 4K HDR 全量解析要 134MB Float32，按需降采样
+  const step = Math.max(1, Math.ceil(w / (maxWidth || w)));
+  const ow = Math.max(1, Math.floor(w / step));
+  const oh = Math.max(1, Math.floor(h / step));
+  const out = new Float32Array(ow * oh * 4);
   const scan = new Uint8Array(w * 4);
   for (let y = 0; y < h; y++) {
     const b0 = bytes[p++], b1 = bytes[p++], b2 = bytes[p++], b3 = bytes[p++];
@@ -615,41 +645,104 @@ async function loadHDR(url) {
       if (w > 1) scan.set(bytes.subarray(p, p + (w - 1) * 4), 4);
       p += (w - 1) * 4;
     }
-    for (let x = 0; x < w; x++) {
-      const e = scan[x * 4 + 3];
-      const i4 = (y * w + x) * 4;
+    if (y % step !== 0) continue;
+    const oy = (y / step) | 0;
+    for (let ox = 0; ox < ow; ox++) {
+      const sx = ox * step;
+      const e = scan[sx * 4 + 3];
+      const i4 = (oy * ow + ox) * 4;
       if (e === 0) { out[i4] = out[i4 + 1] = out[i4 + 2] = 0; out[i4 + 3] = 1; }
       else {
         const f = Math.pow(2, e - 128) / 255;
-        out[i4]     = scan[x * 4]     * f;
-        out[i4 + 1] = scan[x * 4 + 1] * f;
-        out[i4 + 2] = scan[x * 4 + 2] * f;
+        out[i4]     = scan[sx * 4]     * f;
+        out[i4 + 1] = scan[sx * 4 + 1] * f;
+        out[i4 + 2] = scan[sx * 4 + 2] * f;
         out[i4 + 3] = 1;
       }
     }
   }
-  const tex = new THREE.DataTexture(out, w, h, THREE.RGBAFormat, THREE.FloatType);
+  const tex = new THREE.DataTexture(out, ow, oh, THREE.RGBAFormat, THREE.FloatType);
   tex.mapping = THREE.EquirectangularReflectionMapping;
   tex.colorSpace = THREE.LinearSRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
 
+/* 程序化等距圆柱天空（HDR 都加载失败时的兜底） */
+let procSky = null;
+function makeProceduralSky() {
+  const W = 1024, H = 512;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const g = cv.getContext('2d');
+  if (!g) return null;                      // 极少数环境没有 2D canvas
+
+  const grd = g.createLinearGradient(0, 0, 0, H);
+  grd.addColorStop(0.00, '#0b1d38');
+  grd.addColorStop(0.34, '#22456e');
+  grd.addColorStop(0.475, '#9a7a63');
+  grd.addColorStop(0.505, '#e6a86e');
+  grd.addColorStop(0.545, '#7a5a44');
+  grd.addColorStop(1.00, '#181310');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, W, H);
+
+  const sunX = W * 0.30, sunY = H * 0.455;
+  const rg = g.createRadialGradient(sunX, sunY, 0, sunX, sunY, H * 0.52);
+  rg.addColorStop(0.00, 'rgba(255,240,205,1)');
+  rg.addColorStop(0.05, 'rgba(255,196,126,0.90)');
+  rg.addColorStop(0.20, 'rgba(232,142,80,0.32)');
+  rg.addColorStop(1.00, 'rgba(232,142,80,0)');
+  g.fillStyle = rg;
+  g.fillRect(0, 0, W, H);
+
+  const t = new THREE.CanvasTexture(cv);
+  t.mapping = THREE.EquirectangularReflectionMapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/* 把一张等距圆柱贴图同时用作背景与环境光 */
+function applySky(tex, isHDR) {
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = isHDR ? THREE.LinearSRGBColorSpace : THREE.SRGBColorSpace;
+  scene.background = tex;
+  scene.backgroundIntensity = SKY_BG * (isHDR ? 1.0 : 1.10);
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  scene.environment = pmrem.fromEquirectangular(tex).texture;
+  pmrem.dispose();
+}
+
 async function setupEnv() {
-  try {
-    const hdr = await loadHDR('studio.hdr');
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    pmrem.compileEquirectangularShader();
-    const rt = pmrem.fromEquirectangular(hdr);
-    scene.environment = rt.texture;
-    hdr.dispose();
-    pmrem.dispose();
-    return true;
-  } catch (e) {
-    console.warn('[HDR] 未加载，使用半球光代替：', e.message);
-    hemi.intensity = 1.15;
-    return false;
+  // ① 优先全景天空 HDR
+  for (const name of ['sky.hdr', 'studio.hdr']) {
+    try {
+      const hdr = await loadHDR(name, 2048);
+      applySky(hdr, true);
+      // 雾色取地平线暖调，跟天空衔接
+      scene.fog = new THREE.Fog(0x4a3f36, 14, 52);
+      console.info('[天空] 已加载 ' + name);
+      return name;
+    } catch (e) {
+      console.warn('[天空] ' + name + ' 加载失败：' + e.message);
+    }
   }
+  // ② 兜底：程序化天空
+  procSky = makeProceduralSky();
+  if (procSky) {
+    applySky(procSky, false);
+    hemi.intensity = 0.35;
+    console.info('[天空] 使用程序化天空');
+  } else {
+    // ③ 最后兜底：纯色背景 + 半球光
+    scene.background = new THREE.Color(0x0a1830);
+    scene.fog = new THREE.Fog(0x0a1830, 12, 46);
+    hemi.intensity = 1.15;
+    console.info('[天空] 2D canvas 不可用，退回纯色背景');
+  }
+  return null;
 }
 
 /* ==========================================================
@@ -686,6 +779,83 @@ ground.rotation.x = -Math.PI / 2;
 ground.position.y = 0;
 ground.receiveShadow = true;
 root.add(ground);
+
+/* ==========================================================
+   平面反射（地面倒影）—— 自研 mini-Reflector，不依赖 addon
+   ========================================================== */
+const reflRT = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType });
+reflRT.texture.minFilter = THREE.LinearFilter;
+reflRT.texture.magFilter = THREE.LinearFilter;
+
+const reflCam = new THREE.PerspectiveCamera();
+const reflTexMat = new THREE.Matrix4();
+const _reflTarget = new THREE.Vector3();
+
+const reflMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tRefl:     { value: reflRT.texture },
+    uTexMat:   { value: reflTexMat },
+    uStrength: { value: 0.62 },
+  },
+  vertexShader: `
+    uniform mat4 uTexMat;
+    varying vec4 vReflUv;
+    varying vec3 vWorld;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorld = wp.xyz;
+      vReflUv = uTexMat * vec4(position, 1.0);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    uniform sampler2D tRefl;
+    uniform float uStrength;
+    varying vec4 vReflUv;
+    varying vec3 vWorld;
+    void main() {
+      vec2 uv = vReflUv.xy / vReflUv.w;
+      if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) discard;
+      vec3 c = texture2D(tRefl, uv).rgb;
+      // 菲涅尔：越掠射越反光
+      vec3 V = normalize(cameraPosition - vWorld);
+      float fres = pow(1.0 - clamp(V.y, 0.0, 1.0), 3.0);
+      // 屏幕边缘淡出，避免采样越界拉丝
+      float edge = 1.0 - smoothstep(0.86, 1.0, max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0);
+      gl_FragColor = vec4(c, uStrength * (0.18 + 0.82 * fres) * edge);
+    }`,
+  transparent: true,
+  depthWrite: false,
+});
+
+const reflPlane = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), reflMat);
+reflPlane.rotation.x = -Math.PI / 2;
+reflPlane.position.y = 0.003;
+reflPlane.renderOrder = 2;
+root.add(reflPlane);
+
+function updateReflection(cb) {
+  // 镜像相机：位置与 up 关于 y=0 翻转
+  reflCam.position.set(cb.pos[0], -cb.pos[1], cb.pos[2]);
+  reflCam.up.set(0, -1, 0);
+  _reflTarget.set(cam.target[0], -cam.target[1], cam.target[2]);
+  reflCam.lookAt(_reflTarget);
+  reflCam.fov = camera.fov;
+  reflCam.aspect = camera.aspect;
+  reflCam.near = camera.near;
+  reflCam.far = camera.far;
+  reflCam.updateProjectionMatrix();
+  reflCam.updateMatrixWorld(true);
+  reflCam.matrixWorldInverse.copy(reflCam.matrixWorld).invert();
+
+  // 纹理矩阵：NDC → [0,1] UV
+  reflTexMat.set(0.5, 0.0, 0.0, 0.5,
+                 0.0, 0.5, 0.0, 0.5,
+                 0.0, 0.0, 0.5, 0.5,
+                 0.0, 0.0, 0.0, 1.0);
+  reflTexMat.multiply(reflCam.projectionMatrix);
+  reflTexMat.multiply(reflCam.matrixWorldInverse);
+  reflTexMat.multiply(reflPlane.matrixWorld);
+}
 
 /* 层板（水平格栅）—— 实例化 */
 const SLAB_MAX = 160;
@@ -814,7 +984,7 @@ function rebuildBuilding() {
   mullMesh.instanceMatrix.needsUpdate = true;
 
   /* 曝光 */
-  renderer.toneMappingExposure = 0.85 + 0.45 * (P.expo - 0.72) / 0.45;
+  renderer.toneMappingExposure = 0.78 + 0.38 * (P.expo - 0.72) / 0.45;
 }
 
 /* ==========================================================
@@ -876,6 +1046,11 @@ function layout() {
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+
+  // 反射目标用半分辨率
+  const rw = Math.max(2, Math.round(w * pixelRatio * 0.5));
+  const rh = Math.max(2, Math.round(h * pixelRatio * 0.5));
+  reflRT.setSize(rw, rh);
 }
 
 window.addEventListener('resize', layout);
@@ -911,6 +1086,7 @@ function applyQuality() {
   if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
   layout();
   elSharp.textContent = q.name;
+  if (typeof reflPlane !== 'undefined') reflPlane.visible = true;
 }
 
 function drawScene(now) {
@@ -940,6 +1116,23 @@ function drawScene(now) {
   camera.lookAt(cam.target[0], cam.target[1], cam.target[2]);
   camera.fov = cam.fov * 180 / Math.PI;
   camera.updateProjectionMatrix();
+  camera.updateMatrixWorld(true);
+
+  /* ---- 镜像 pass：先渲染地面倒影 ---- */
+  if (pixelRatio >= 0.6) {
+    updateReflection({ pos });
+    reflPlane.visible = false;
+    ground.visible = false;
+    const fogBak = scene.fog;
+    scene.fog = null;                 // 倒影里不要雾，否则会发糊
+    renderer.setRenderTarget(reflRT);
+    renderer.clear();
+    renderer.render(scene, reflCam);
+    renderer.setRenderTarget(null);
+    scene.fog = fogBak;
+    ground.visible = true;
+    reflPlane.visible = true;
+  }
 
   /* 太阳跟随目标，保证阴影贴图覆盖 */
   sun.target.position.set(0, 1.0, 0);
@@ -1085,9 +1278,9 @@ layout();
 applyQuality();
 elSharp.textContent = QUALITY[qIdx].name;
 
-setupEnv().then(ok => {
-  if (!ok) console.info('[环境] 未加载 studio.hdr，使用半球光');
-});
+setupEnv()
+  .then(ok => { if (!ok) console.info('[环境] 未加载 HDR，已使用降级方案'); })
+  .catch(e => console.warn('[环境] 初始化异常，已忽略：', e && e.message));
 loadTextures();
 
 requestAnimationFrame(drawScene);
