@@ -9,6 +9,25 @@
 <body>
 <canvas id="c"></canvas>
 
+<!-- ============ 模式选择 ============ -->
+<div id="modepick">
+  <div class="mp-inner">
+    <h1>声 · 画</h1>
+    <p class="mp-sub">选择绘制风格</p>
+    <div class="mp-modes">
+      <button class="mp-card" data-mode="real">
+        <span class="mp-name">写 实</span>
+        <span class="mp-desc">PBR 材质 · HDR 环境光<br>平面反射 · 软阴影</span>
+      </button>
+      <button class="mp-card" data-mode="pixel">
+        <span class="mp-name">像 素 风</span>
+        <span class="mp-desc">低多边形城市 · 中央画布<br>平涂材质 · 俯视沙盘</span>
+      </button>
+    </div>
+    <p class="mp-hint">进入后可用「切换风格」随时返回</p>
+  </div>
+</div>
+
 <div id="hud">
   <div><span class="k">FPS</span><b id="v-fps">—</b></div>
   <div><span class="k">帧时间</span><b id="v-ms">—</b></div>
@@ -22,7 +41,7 @@
   <div><span class="k">音频</span><b id="v-file">—</b></div>
 </div>
 
-<div id="tip">拖动旋转 · 双指缩放</div>
+<div id="tip">拖动旋转 · 右键/Shift 拖动平移<br>滚轮缩放 · WASD 移动 · QE 俯仰</div>
 
 <div id="bar">
   <button id="b-mic">开启麦克风</button>
@@ -32,6 +51,7 @@
   <button id="b-tex">贴图</button>
   <button id="b-file">导入音频</button>
   <button id="b-build">重绘</button>
+  <button id="b-mode">切换风格</button>
 </div>
 
 <div id="fbar">
@@ -47,13 +67,15 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "./three/three.module.min.js"
+    "three": "./three/three.module.min.js",
+    "three/addons/": "./three/addons/"
   }
 }
 </script>
 
 <script type="module">
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 (() => {
 'use strict';
@@ -107,12 +129,22 @@ const MH = 0.30;   // 层间距
 /* ==========================================================
    2. 相机
    ========================================================== */
+/* 两种模式的相机预设 —— 都是「侧方位俯视」 */
+const CAM_PRESET = {
+  real:  { theta: 0.42, phi: 0.38, dist: 6.6,  fov: 38, target: [0.0, 1.15, 0.0] },
+  /* 像素风：抬高俯角 → 不再被前景楼挡住画布
+     FOV 加到 52°（半角 26°）→ 即使 phi=0.38 也能看到天空
+     地平线位置 ≈ tan(0.38)/tan(0.4538) = 0.82 → 画面上方约 18% 是天空 */
+  pixel: { theta: 0.42, phi: 0.38, dist: 15.0, fov: 52, target: [0.0, 0.95, 0.0] },
+};
 const cam = {
-  theta: 0.42, phi: 0.17, dist: 5.2,
-  target: [0.0, 1.25, 0.0],
+  theta: 0.42, phi: 0.38, dist: 6.6,
+  target: [0.0, 1.15, 0.0],
   fov: 38 * Math.PI / 180
 };
-const CAM_DEFAULT = { theta: 0.42, phi: 0.17, dist: 5.2 };
+const CAM_DEFAULT = { theta: 0.42, phi: 0.38, dist: 6.6 };
+
+let mode = null;          // 'real' | 'pixel' | null(未选择)
 
 function camBasis() {
   const cp = Math.cos(cam.phi), sp = Math.sin(cam.phi);
@@ -516,6 +548,32 @@ const MAT = {
   dark:     new THREE.MeshStandardMaterial({ color: 0x07090c, roughness: 0.95, metalness: 0.0 }),
 };
 
+/* ==========================================================
+   像素风材质组 —— 平涂、无贴图、flatShading
+   配色取自 Kenney City Kit Commercial 的调色板
+   ========================================================== */
+const PIX = {
+  concrete: new THREE.MeshStandardMaterial({
+              color: 0xE9A97E, roughness: 1.0, metalness: 0.0, flatShading: true }),
+  metal:    new THREE.MeshStandardMaterial({
+              color: 0x5B6675, roughness: 0.85, metalness: 0.15, flatShading: true }),
+  glass:    new THREE.MeshStandardMaterial({
+              color: 0x8FB8DC, roughness: 0.55, metalness: 0.0,
+              transparent: true, opacity: 0.72, flatShading: true,
+              side: THREE.DoubleSide, depthWrite: false }),
+  paving:   new THREE.MeshStandardMaterial({
+              color: 0xC3CAD2, roughness: 1.0, metalness: 0.0, flatShading: true }),
+  dark:     new THREE.MeshStandardMaterial({
+              color: 0x3A4049, roughness: 1.0, metalness: 0.0, flatShading: true }),
+  /* 窗户：不透明浅蓝，Kenney 楼的主体就是这个颜色 */
+  window:   new THREE.MeshStandardMaterial({
+              color: 0x9FC6E8, roughness: 0.62, metalness: 0.0, flatShading: true }),
+  canvas:   new THREE.MeshStandardMaterial({
+              color: 0xF3EDE2, roughness: 0.95, metalness: 0.0 }),
+  frame:    new THREE.MeshStandardMaterial({
+              color: 0x2E333A, roughness: 0.8, metalness: 0.1 }),
+};
+
 async function loadTextures() {
   if (texReady) return true;
   setTexStatus('加载中…');
@@ -715,11 +773,29 @@ function applySky(tex, isHDR) {
   pmrem.dispose();
 }
 
+let skyCached = null, skyName = '';
+
+/* 只取天空贴图本身（不做 PMREM），给像素风当背景 */
+async function ensureSkyTex() {
+  if (skyCached) return skyCached;
+  for (const name of ['sky.hdr', 'studio.hdr']) {
+    try {
+      skyCached = await loadHDR(name, 2048);
+      skyName = name;
+      return skyCached;
+    } catch (e) { /* 试下一个 */ }
+  }
+  return null;
+}
+
 async function setupEnv() {
+  // 已加载过就直接复用，避免切换模式时重复解析 18MB HDR
+  if (skyCached) { applySky(skyCached, true); return skyName; }
   // ① 优先全景天空 HDR
   for (const name of ['sky.hdr', 'studio.hdr']) {
     try {
       const hdr = await loadHDR(name, 2048);
+      skyCached = hdr; skyName = name;
       applySky(hdr, true);
       // 雾色取地平线暖调，跟天空衔接
       scene.fog = new THREE.Fog(0x4a3f36, 14, 52);
@@ -751,6 +827,10 @@ async function setupEnv() {
 const root = new THREE.Group();
 scene.add(root);
 
+/* 建筑本体单独一组：像素风模式要整体抬到画布上 */
+const buildingGroup = new THREE.Group();
+root.add(buildingGroup);
+
 function box(w, h, d, mat) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
   m.scale.set(w, h, d);
@@ -759,26 +839,276 @@ function box(w, h, d, mat) {
   return m;
 }
 
-/* 体量 */
-const mLower   = box(1, 1, 1, MAT.concrete); root.add(mLower);
-const mUpper   = box(1, 1, 1, MAT.concrete); root.add(mUpper);
-const mCore    = box(1, 1, 1, MAT.dark);      root.add(mCore);
-const mGlassL  = box(1, 1, 1, MAT.glass);    root.add(mGlassL);
-const mGlassU  = box(1, 1, 1, MAT.glass);    root.add(mGlassU);
-const mPodium  = box(1, 1, 1, MAT.paving);   root.add(mPodium);
-const mVoid    = box(1, 1, 1, MAT.dark);     root.add(mVoid);
+/* ==========================================================
+   建筑工厂 —— 一次可绘制多栋
+   每栋楼独立一套网格；实例化层板/竖挺各自一份
+   ========================================================== */
+const SLAB_MAX = 64;
+const MULL_MAX = 64;
 
-/* 配景体量 */
-const mBG1 = box(1.44, 1.90, 1.10, MAT.concrete); root.add(mBG1);
-const mBG2 = box(1.10, 1.24, 0.90, MAT.concrete); root.add(mBG2);
+function createBuilding(seed) {
+  const g = new THREE.Group();
+  const p = {};
+  /* lower/mid/upper 是三个可独立显示的体量段，最多支持三段叠块 */
+  for (const k of ['lower', 'mid', 'upper', 'core',
+                   'glassL', 'glassU', 'podium', 'void', 'antenna']) {
+    p[k] = box(1, 1, 1, MAT.concrete);
+    g.add(p[k]);
+  }
+  p.antenna.material = MAT.metal;
+  /* 屋顶组件（只像素风显示） */
+  const roof = new THREE.Group();
+  roof.visible = false;
+  p.roofCap = box(1, 1, 1, PIX.dark);  roof.add(p.roofCap);
+  p.roofA   = box(1, 1, 1, PIX.dark);  roof.add(p.roofA);
+  p.roofB   = box(1, 1, 1, PIX.metal); roof.add(p.roofB);
+  g.add(roof);
+
+  const mkInst = (mat) => {
+    const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, SLAB_MAX);
+    im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    im.castShadow = true;
+    im.receiveShadow = true;
+    im.count = 0;
+    g.add(im);
+    return im;
+  };
+  const slabs = mkInst(MAT.concrete);   // 层板 / 墙带
+  const mulls = mkInst(MAT.metal);      // 竖挺
+
+  return { g, p, roof, slabs, mulls, seed };
+}
+
+/* ---- 画布上的建筑布局：4 种不同设计 ----
+   A 退台塔楼  —— 两段，上段收进，带正面洞口
+   B 细高塔    —— 单段窄高，密层线，顶部天线
+   C 三段叠块  —— 三级逐次收进，轮廓最强
+   D 板式楼    —— 宽而薄，横向强调，无退台
+------------------------------------------------ */
+const BUILD_LAYOUT = [
+  { x: -1.08, z: -1.08, style: 'A', w: 0.66, d: 0.66, h: 0.82, seed: 1.3 },
+  { x:  1.06, z: -0.98, style: 'B', w: 0.46, d: 0.46, h: 1.20, seed: 2.7 },
+  { x: -0.98, z:  1.06, style: 'C', w: 0.72, d: 0.72, h: 0.98, seed: 3.9 },
+  { x:  1.10, z:  1.10, style: 'D', w: 0.82, d: 0.48, h: 0.60, seed: 5.1 },
+];
+
+const BUILDINGS = [];
+for (const cfg of BUILD_LAYOUT) {
+  const b = createBuilding(cfg.seed);
+  b.cfg = cfg;
+  b.g.position.set(cfg.x, 0, cfg.z);
+  buildingGroup.add(b.g);
+  BUILDINGS.push(b);
+}
 
 /* 地面 */
-const groundGeo = new THREE.PlaneGeometry(120, 120);
+const groundGeo = new THREE.PlaneGeometry(240, 240);
 const ground = new THREE.Mesh(groundGeo, MAT.paving);
 ground.rotation.x = -Math.PI / 2;
 ground.position.y = 0;
 ground.receiveShadow = true;
 root.add(ground);
+
+/* ==========================================================
+   像素风：中央画布 + 城市背景
+   ========================================================== */
+const canvasGroup = new THREE.Group();
+canvasGroup.visible = false;
+root.add(canvasGroup);
+
+const canvasFrame = new THREE.Mesh(new THREE.BoxGeometry(4.30, 0.06, 4.30), PIX.frame);
+canvasFrame.position.y = 0.010;
+canvasFrame.receiveShadow = true;
+canvasGroup.add(canvasFrame);
+
+const canvasTop = new THREE.Mesh(new THREE.BoxGeometry(4.02, 0.02, 4.02), PIX.canvas);
+canvasTop.position.y = 0.048;
+canvasTop.receiveShadow = true;
+canvasGroup.add(canvasTop);
+
+const cityGroup = new THREE.Group();
+cityGroup.visible = false;
+root.add(cityGroup);
+
+let cityReady = false;
+
+/* ==========================================================
+   像素风城市 —— 网格化布局（不再随机散布）
+   路网：x / z ∈ {±2.8, ±5.6, ±8.4}，格距 GS = 2.8
+   街区：格心在 (i+0.5)·GS，画布占据中心 2×2 格
+   ========================================================== */
+const KN_COM  = 'assets/kenney/commercial/';
+const KN_IND  = 'assets/kenney/industrial/';
+const KN_ROAD = 'assets/kenney/roads/';
+
+const GS = 2.8;                                   // 格距
+const ROAD_LINES = [-8.4, -5.6, -2.8, 2.8, 5.6, 8.4];
+
+/* 建筑池：商业高层 / 工业厂房 */
+const POOL_COM = ['building-a','building-b','building-c','building-d','building-e',
+                  'building-f','building-g','building-h','building-i','building-j',
+                  'building-k','building-l','building-m','building-n',
+                  'building-skyscraper-a','building-skyscraper-b',
+                  'building-skyscraper-c','building-skyscraper-d','building-skyscraper-e'];
+const POOL_IND = ['building-a','building-b','building-c','building-d','building-e',
+                  'building-f','building-g','building-h','building-i','building-j',
+                  'building-k','building-l','building-m','building-n','building-o',
+                  'building-p','building-q','building-r','building-s','building-t',
+                  'water-tower','detail-tank-large'];
+
+/* 稳定伪随机 */
+function h1(i) { const x = Math.sin(i * 127.1) * 43758.5453; return x - Math.floor(x); }
+
+/* 视线走廊：默认相机方位（theta=0.42）上留一条通向中央画布的空旷主干道，
+   否则前景的高楼会把画布完全遮住。半径 15 以内、方位 ±22° 的建筑跳过。 */
+function inViewCorridor(cx, cz) {
+  if (Math.hypot(cx, cz) > 15.5) return false;
+  const a = Math.atan2(cx, cz);              // 相对 +z 的方位角
+  return Math.abs(a - 0.42) < 0.385;         // ≈ ±22°
+}
+
+/* 道路单独一组，便于整体显隐 */
+const roadGroup = new THREE.Group();
+roadGroup.visible = false;
+root.add(roadGroup);
+
+/* ---- 远景城市剪影：两圈纯 unlit 体量，压住地平线 ---- */
+const skylineGroup = new THREE.Group();
+skylineGroup.visible = false;
+root.add(skylineGroup);
+
+function buildSkyline() {
+  const YAXIS = new THREE.Vector3(0, 1, 0);
+  const makeLayer = (count, rMin, rMax, hMin, hMax, color, seed, wMin, wMax) => {
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    geo.translate(0, 0.5, 0);                       // 底面对齐地面
+    const mat = new THREE.MeshBasicMaterial({ color, fog: true });
+    const im = new THREE.InstancedMesh(geo, mat, count);
+    im.castShadow = false;
+    im.receiveShadow = false;
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const pos = new THREE.Vector3();
+    const scl = new THREE.Vector3();
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + h1(i * 1.7 + seed) * 0.10;
+      const r = rMin + h1(i * 2.9 + seed) * (rMax - rMin);
+      pos.set(Math.cos(a) * r, 0, Math.sin(a) * r);
+      q.setFromAxisAngle(YAXIS, h1(i * 3.7 + seed) * Math.PI);
+      scl.set(wMin + h1(i * 4.1 + seed) * (wMax - wMin),
+              hMin + h1(i * 5.3 + seed) * (hMax - hMin),
+              wMin + h1(i * 6.7 + seed) * (wMax - wMin));
+      m4.compose(pos, q, scl);
+      im.setMatrixAt(i, m4);
+    }
+    im.instanceMatrix.needsUpdate = true;
+    return im;
+  };
+
+  /* 近层：深一点、矮一点；远层：浅一点、高一点（大气透视） */
+  skylineGroup.add(makeLayer(150, 17, 29, 2.2, 7.0,  0x46566C, 0.0, 1.0, 3.2));
+  skylineGroup.add(makeLayer(190, 30, 52, 4.0, 13.0, 0x607089, 3.3, 1.4, 4.2));
+  console.info('[剪影] 340 个远景体量');
+}
+
+function buildCity() {
+  if (cityReady) return;
+  cityReady = true;
+  const loader = new GLTFLoader();
+
+  /* ---------- 1. 街区建筑：每格一栋，绝不重叠 ---------- */
+  let idx = 0;
+  for (let i = -4; i <= 3; i++) {
+    for (let j = -4; j <= 3; j++) {
+      const cx = (i + 0.5) * GS;          // ±1.4 / ±4.2 / ±7.0 / ±9.8
+      const cz = (j + 0.5) * GS;
+      if (Math.abs(cx) < GS && Math.abs(cz) < GS) continue;   // 中心格留给画布
+      if (inViewCorridor(cx, cz)) continue;                   // 相机方向留空
+
+      const useInd = h1(idx * 3.1) > 0.62;                    // 约 38% 工业
+      const pool = useInd ? POOL_IND : POOL_COM;
+      const base = useInd ? KN_IND : KN_COM;
+      const name = pool[Math.floor(h1(idx * 7.7) * pool.length) % pool.length];
+      /* 朝向只取 0 / 90°，再加极小抖动，保证街区整齐 */
+      const rot = (h1(idx * 2.3) > 0.5 ? 0 : Math.PI / 2) + (h1(idx * 5.9) - 0.5) * 0.10;
+      const sc  = 0.92 + h1(idx * 4.4) * 0.26;                // 0.92–1.18
+
+      loader.loadAsync(base + name + '.glb').then(g => {
+        const m = g.scene;
+        m.position.set(cx, 0, cz);
+        m.rotation.y = rot;
+        m.scale.setScalar(sc);
+        m.traverse(o => {
+          if (o.isMesh) {
+            o.castShadow = false;
+            o.receiveShadow = true;
+            if (o.material) { o.material.envMapIntensity = 0; o.material.needsUpdate = true; }
+          }
+        });
+        cityGroup.add(m);
+      }).catch(e => console.warn('[城市] ' + name, e && e.message));
+      idx++;
+    }
+  }
+
+  /* ---------- 2. 路网：3 个原型克隆，共 108 块 ---------- */
+  const PROTOS = ['road-straight', 'road-crossroad'];
+  const protos = {};
+  Promise.all(PROTOS.map(nm =>
+    loader.loadAsync(KN_ROAD + nm + '.glb')
+      .then(g => { protos[nm] = g.scene; })
+      .catch(() => {})
+  )).then(() => {
+    const straight = protos['road-straight'];
+    const cross    = protos['road-crossroad'];
+    if (!straight) { console.warn('[道路] 原型加载失败'); return; }
+
+    const prep = (o) => {
+      o.traverse(c => {
+        if (c.isMesh) {
+          c.receiveShadow = true;
+          c.castShadow = false;
+          if (c.material) c.material.envMapIntensity = 0;
+        }
+      });
+      return o;
+    };
+
+    let cnt = 0;
+    for (const L of ROAD_LINES) {
+      /* 纵向道路：x 固定，z 分 6 段 */
+      for (let k = -3; k <= 2; k++) {
+        const m = prep(straight.clone());
+        m.position.set(L, 0.012, (k + 0.5) * GS);
+        m.scale.set(1, 1, GS);
+        roadGroup.add(m); cnt++;
+      }
+      /* 横向道路：z 固定，x 分 6 段 */
+      for (let k = -3; k <= 2; k++) {
+        const m = prep(straight.clone());
+        m.position.set((k + 0.5) * GS, 0.012, L);
+        m.scale.set(GS, 1, 1);
+        roadGroup.add(m); cnt++;
+      }
+    }
+    /* 交叉口 */
+    if (cross) {
+      for (const X of ROAD_LINES) {
+        for (const Z of ROAD_LINES) {
+          const m = prep(cross.clone());
+          m.position.set(X, 0.013, Z);
+          roadGroup.add(m); cnt++;
+        }
+      }
+    }
+    roadGroup.visible = (mode === 'pixel');
+    console.info('[道路] ' + cnt + ' 块路网');
+  });
+
+  buildSkyline();
+  skylineGroup.visible = (mode === 'pixel');
+  console.info('[城市] 网格布局，' + idx + ' 个街区');
+}
 
 /* ==========================================================
    平面反射（地面倒影）—— 自研 mini-Reflector，不依赖 addon
@@ -857,24 +1187,6 @@ function updateReflection(cb) {
   reflTexMat.multiply(reflPlane.matrixWorld);
 }
 
-/* 层板（水平格栅）—— 实例化 */
-const SLAB_MAX = 160;
-const slabMesh = new THREE.InstancedMesh(
-  new THREE.BoxGeometry(1, 1, 1), MAT.concrete, SLAB_MAX);
-slabMesh.castShadow = true;
-slabMesh.receiveShadow = true;
-slabMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-root.add(slabMesh);
-
-/* 竖挺（竖向格栅）—— 实例化 */
-const MULL_MAX = 160;
-const mullMesh = new THREE.InstancedMesh(
-  new THREE.BoxGeometry(1, 1, 1), MAT.metal, MULL_MAX);
-mullMesh.castShadow = true;
-mullMesh.receiveShadow = true;
-mullMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-root.add(mullMesh);
-
 const _m4 = new THREE.Matrix4();
 const _q  = new THREE.Quaternion();
 const _s  = new THREE.Vector3();
@@ -888,102 +1200,169 @@ function setInstance(mesh, idx, x, y, z, sx, sy, sz) {
 }
 
 /* ---- 根据参数重建几何 ---- */
-function rebuildBuilding() {
+function rebuildOne(b, pix) {
+  const p = b.p, cfg = b.cfg;
+
   const bH = easeBar(buildT, 0.10, 0.52);
   const bS = easeBar(buildT, 0.46, 0.70);
   const bD = easeBar(buildT, 0.62, 0.86);
   const bV = easeBar(buildT, 0.72, 0.92);
   const bG = easeBar(buildT, 0.80, 1.00);
 
-  const H = Math.max(0.10, P.height * (0.08 + 0.92 * bH));
-  const ys = H * P.setbackY;
+  const wm = cfg.w, dm = cfg.d, hm = cfg.h;
+  const H   = Math.max(0.10, P.height * hm * (0.08 + 0.92 * bH));
+  const BWl = BW * wm, BDl = BD * dm;
   const set = P.setback * bS;
-  const wU = Math.max(0.12, BW - set);
-  const dU = Math.max(0.10, BD - set);
-  const hU = Math.max(0.02, H - ys);
 
-  // bD 控制立面细节的浮现：施工到 62% 才开始长出竖挺层板的厚度
-  const disp = P.disp * 0.16 * bD + 0.004;   // 格栅凸出厚度（米）
-  const mw = 0.014 + disp;              // 竖挺宽
-  const sw = 0.020 + disp * 1.4;        // 层板厚
+  const disp  = P.disp * 0.16 * bD + 0.004;
+  const mw    = pix ? 0.016 : (0.014 + disp);
+  const sw    = pix ? 0.085 : (0.020 + disp * 1.4);
+  const protr = pix ? 0.030 : 0.020;
 
-  /* 下部体量 */
-  mLower.position.set(0, ys * 0.5, 0);
-  mLower.scale.set(BW * 2, ys, BD * 2);
+  /* ---------- 分段：不同 style 用不同体量构成 ---------- */
+  let segs;
+  if (cfg.style === 'C') {
+    /* 三段：42% / 32% / 26%，逐级收进 */
+    const y1 = H * 0.42, y2 = H * 0.74;
+    segs = [
+      [0,  y1, BWl,                  BDl],
+      [y1, y2, Math.max(0.10, BWl - set),        Math.max(0.08, BDl - set)],
+      [y2, H,  Math.max(0.09, BWl - set * 1.9),  Math.max(0.07, BDl - set * 1.9)],
+    ];
+  } else if (cfg.style === 'A') {
+    /* 两段退台 */
+    const ys = H * P.setbackY;
+    segs = [
+      [0,  ys, BWl, BDl],
+      [ys, H,  Math.max(0.10, BWl - set), Math.max(0.08, BDl - set)],
+    ];
+  } else {
+    /* B / D：单一体量，不退台 */
+    segs = [[0, H, BWl, BDl]];
+  }
 
-  /* 上部体量 */
-  mUpper.position.set(0, ys + hU * 0.5, 0);
-  mUpper.scale.set(wU * 2, hU, dU * 2);
+  /* 把三段网格按 segs 摆好，多余的隐藏 */
+  const boxes = [p.lower, p.mid, p.upper];
+  boxes.forEach((m, i) => {
+    if (i < segs.length) {
+      const [y0, y1, w, d] = segs[i];
+      m.visible = true;
+      m.position.set(0, (y0 + y1) * 0.5, 0);
+      m.scale.set(w * 2, Math.max(0.02, y1 - y0), d * 2);
+    } else {
+      m.visible = false;
+    }
+  });
 
-  /* 暗色核心（防透视穿透） */
-  mCore.position.set(0, H * 0.5, 0);
-  mCore.scale.set(BW * 1.30, H * 0.96, BD * 1.30);
+  /* 内核：包住整体 */
+  const maxW = Math.max(...segs.map(g => g[2]));
+  const maxD = Math.max(...segs.map(g => g[3]));
+  p.core.position.set(0, H * 0.5, 0);
+  p.core.scale.set(maxW * 1.28, H * 0.96, maxD * 1.28);
 
-  /* 玻璃体 */
-  const gOp = 0.05 + 0.22 * (P.glass * bG);   // 玻璃壳只做薄薄一层釉，不能盖死混凝土
-  MAT.glass.opacity = gOp;                    // opacity 是 uniform，改值不需要 needsUpdate
+  /* 玻璃：只给最下段和最上段（三段时跳过中段） */
+  MAT.glass.opacity = 0.05 + 0.22 * (P.glass * bG);
+  PIX.glass.opacity = 0.42 + 0.33 * (P.glass * bG);
+  const gTargets = segs.length >= 2 ? [segs[0], segs[segs.length - 1]] : [segs[0]];
+  const glasses = [p.glassL, p.glassU];
+  glasses.forEach((m, i) => {
+    if (i < gTargets.length) {
+      const [y0, y1, w, d] = gTargets[i];
+      m.visible = true;
+      m.position.set(0, (y0 + y1) * 0.5, 0);
+      m.scale.set(w * 2.01, (y1 - y0) * 0.99, d * 2.01);
+    } else {
+      m.visible = false;
+    }
+  });
 
-  mGlassL.position.set(0, ys * 0.5, 0);
-  mGlassL.scale.set(BW * 2.01, ys * 0.99, BD * 2.01);
-
-  mGlassU.position.set(0, ys + hU * 0.5, 0);
-  mGlassU.scale.set(wU * 2.01, hU * 0.99, dU * 2.01);
-
-  /* 洞口：在正面挖一块暗色凹槽 */
+  /* 洞口：只有 A / C 开大洞，B / D 不要 */
+  const hasVoid = (cfg.style === 'A' || cfg.style === 'C');
   const vh = Math.max(0.01, P.voidH * H * (0.02 + 0.98 * bV));
-  const vr = Math.max(0.01, P.voidR * (0.02 + 0.98 * bV));
-  mVoid.position.set(P.voidX, Math.min(H - vh, P.voidY * H), BD - 0.01);
-  mVoid.scale.set(vr * 2, vh * 2, 0.06);
-  mVoid.visible = bV > 0.01;
+  const vr = Math.max(0.01, P.voidR * (wm + dm) * 0.5 * (0.02 + 0.98 * bV));
+  p.void.position.set(P.voidX * wm, Math.min(H - vh, P.voidY * H), BDl - 0.01);
+  p.void.scale.set(vr * 2, vh * 2, 0.06);
+  p.void.visible = hasVoid && bV > 0.01;
 
-  /* 基座 */
-  mPodium.position.set(0, 0.13, 0);
-  mPodium.scale.set(2.04, 0.26, 1.68);
+  /* 基座：A/C 有明显基座，B/D 薄一点 */
+  const pw = (cfg.style === 'D') ? 0.18 : 0.26;
+  p.podium.position.set(0, pw * 0.5, 0);
+  p.podium.scale.set(BWl * 2 + 0.10, pw, BDl * 2 + 0.10);
 
-  /* 配景 */
-  mBG1.position.set(2.45, 0.95, -1.60);
-  mBG2.position.set(-2.60, 0.62, -2.60);
-
-  /* ---- 层板：沿 y 每 MH 一道，下部与上部分别铺 ---- */
+  /* ---- 层板 / 墙带：每段独立铺 ---- */
   let si = 0;
   const pushSlab = (y, w, d) => {
     if (si >= SLAB_MAX) return;
-    setInstance(slabMesh, si++, 0, y, 0, w * 2 + 0.02, sw, d * 2 + 0.02);
+    setInstance(b.slabs, si++, 0, y, 0, w * 2 + protr, sw, d * 2 + protr);
   };
-  for (let k = 1; k * MH < ys - 0.02 && si < SLAB_MAX; k++) pushSlab(k * MH, BW, BD);
-  for (let k = 1; ys + k * MH < H - 0.02 && si < SLAB_MAX; k++) pushSlab(ys + k * MH, wU, dU);
-  slabMesh.count = si;
-  slabMesh.instanceMatrix.needsUpdate = true;
+  for (const [y0, y1, w, d] of segs) {
+    /* B 是细高塔：层线更密（间距缩到 0.72 倍） */
+    const step = (cfg.style === 'B') ? MH * 0.72 : MH;
+    for (let k = 1; y0 + k * step < y1 - 0.02 && si < SLAB_MAX; k++) {
+      pushSlab(y0 + k * step, w, d);
+    }
+  }
+  /* 像素风：每段顶部加一道檐口，段与段分明 */
+  if (pix) {
+    for (const [y0, y1, w, d] of segs) {
+      if (si < SLAB_MAX) {
+        setInstance(b.slabs, si++, 0, y1, 0, w * 2 + protr * 2, sw * 1.6, d * 2 + protr * 2);
+      }
+    }
+  }
+  b.slabs.count = si;
+  b.slabs.instanceMatrix.needsUpdate = true;
 
-  /* ---- 竖挺：沿 x 与 z 每 MV 一道 ---- */
+  /* ---- 屋顶 ---- */
+  const topSeg = segs[segs.length - 1];
+  const tW = topSeg[2], tD = topSeg[3];
+  if (pix) {
+    p.roofCap.position.set(0, H + 0.045, 0);
+    p.roofCap.scale.set(tW * 2 + 0.07, 0.09, tD * 2 + 0.07);
+    p.roofA.position.set(tW * 0.38, H + 0.14, tD * 0.10);
+    p.roofA.scale.set(0.24, 0.11, 0.24);
+    p.roofB.position.set(-tW * 0.34, H + 0.12, -tD * 0.28);
+    p.roofB.scale.set(0.18, 0.08, 0.18);
+  }
+
+  /* ---- 天线：只有细高塔 B ---- */
+  const isTower = (cfg.style === 'B');
+  p.antenna.visible = isTower;
+  if (isTower) {
+    const ah = 0.34 * bG;                 // 随施工最后浮现
+    p.antenna.position.set(0, H + 0.09 + ah * 0.5, 0);
+    p.antenna.scale.set(0.022, Math.max(0.001, ah), 0.022);
+  }
+
+  /* ---- 竖挺：按段铺 ---- */
   let mi = 0;
   const finY = (y0, y1, w, d) => {
     const h = y1 - y0, cy = y0 + h * 0.5;
-    // 沿 x 方向的竖挺（左右两个面）
     for (let k = -Math.floor(w / MV); k <= Math.floor(w / MV); k++) {
       if (mi >= MULL_MAX) return;
       const x = k * MV;
       if (Math.abs(x) > w) continue;
-      setInstance(mullMesh, mi++, x, cy,  d + 0.006, mw, h, mw * 1.6);
+      setInstance(b.mulls, mi++, x, cy,  d + 0.006, mw, h, mw * 1.6);
       if (mi >= MULL_MAX) return;
-      setInstance(mullMesh, mi++, x, cy, -d - 0.006, mw, h, mw * 1.6);
+      setInstance(b.mulls, mi++, x, cy, -d - 0.006, mw, h, mw * 1.6);
     }
-    // 沿 z 方向的竖挺（前后两个面）
     for (let k = -Math.floor(d / MV); k <= Math.floor(d / MV); k++) {
       if (mi >= MULL_MAX) return;
       const z = k * MV;
       if (Math.abs(z) > d) continue;
-      setInstance(mullMesh, mi++,  w + 0.006, cy, z, mw * 1.6, h, mw);
+      setInstance(b.mulls, mi++,  w + 0.006, cy, z, mw * 1.6, h, mw);
       if (mi >= MULL_MAX) return;
-      setInstance(mullMesh, mi++, -w - 0.006, cy, z, mw * 1.6, h, mw);
+      setInstance(b.mulls, mi++, -w - 0.006, cy, z, mw * 1.6, h, mw);
     }
   };
-  finY(0.26, ys, BW, BD);
-  finY(ys, H, wU, dU);
-  mullMesh.count = mi;
-  mullMesh.instanceMatrix.needsUpdate = true;
+  for (const [y0, y1, w, d] of segs) finY(y0, y1, w, d);
+  b.mulls.count = mi;
+  b.mulls.instanceMatrix.needsUpdate = true;
+}
 
-  /* 曝光 */
+function rebuildBuilding() {
+  const pix = (mode === 'pixel');
+  for (const b of BUILDINGS) rebuildOne(b, pix);
   renderer.toneMappingExposure = 0.78 + 0.38 * (P.expo - 0.72) / 0.45;
 }
 
@@ -992,10 +1371,22 @@ function rebuildBuilding() {
    ========================================================== */
 const pointers = new Map();
 const pinch = { d: 0, dist: 0 };
+let panMode = false;
+
+/* 禁用右键菜单，右键拖动用来平移 */
+cvs.addEventListener('contextmenu', e => e.preventDefault());
+
+/* 平移：把屏幕位移换算成地面上的目标点位移 */
+function panTarget(dx, dy, k) {
+  const ct = Math.cos(cam.theta), st = Math.sin(cam.theta);
+  cam.target[0] += (-dx * ct - dy * st) * k;
+  cam.target[2] += ( dx * st - dy * ct) * k;
+}
 
 cvs.addEventListener('pointerdown', e => {
   cvs.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  panMode = (e.button === 2 || e.button === 1 || e.shiftKey);
   if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
     pinch.d = Math.hypot(a.x - b.x, a.y - b.y);
@@ -1011,17 +1402,22 @@ cvs.addEventListener('pointermove', e => {
   p.x = e.clientX;
   p.y = e.clientY;
   if (pointers.size === 1) {
-    cam.theta -= dx * 0.006;
-    cam.phi = Math.min(1.15, Math.max(-0.12, cam.phi + dy * 0.005));
+    if (panMode) {
+      panTarget(dx, dy, cam.dist * 0.0011);
+    } else {
+      cam.theta -= dx * 0.006;
+      cam.phi = Math.min(1.15, Math.max(-0.12, cam.phi + dy * 0.005));
+    }
   } else if (pointers.size === 2 && pinch.d > 0) {
     const [a, b] = [...pointers.values()];
     const d = Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1);
-    cam.dist = Math.min(14, Math.max(2.2, pinch.dist * (pinch.d / d)));
+    cam.dist = Math.min(28, Math.max(2.2, pinch.dist * (pinch.d / d)));
   }
 });
 
 function endPointer(e) {
   pointers.delete(e.pointerId);
+  if (pointers.size === 0) panMode = false;
   if (pointers.size < 2) pinch.d = 0;
 }
 cvs.addEventListener('pointerup', endPointer);
@@ -1029,8 +1425,31 @@ cvs.addEventListener('pointercancel', endPointer);
 
 cvs.addEventListener('wheel', e => {
   e.preventDefault();
-  cam.dist = Math.min(14, Math.max(2.2, cam.dist + e.deltaY * 0.0022));
+  cam.dist = Math.min(28, Math.max(2.2, cam.dist + e.deltaY * 0.0022));
 }, { passive: false });
+
+/* ---- 键盘微调：WASD 平移 / QE 俯仰 / +- 缩放 / R 复位 ---- */
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  const step = cam.dist * 0.05;
+  const ct = Math.cos(cam.theta), st = Math.sin(cam.theta);
+  /* right = (ct, -st)   fwd = (-st, -ct) */
+  const move = (r, f) => {
+    cam.target[0] += r * ct - f * st;
+    cam.target[2] += -r * st - f * ct;
+  };
+  let used = true;
+  if (k === 'w' || k === 'arrowup')         move(0,  step);
+  else if (k === 's' || k === 'arrowdown')  move(0, -step);
+  else if (k === 'a' || k === 'arrowleft')  move(-step, 0);
+  else if (k === 'd' || k === 'arrowright') move( step, 0);
+  else if (k === 'q') cam.phi = Math.min(1.15, cam.phi + 0.035);
+  else if (k === 'e') cam.phi = Math.max(-0.12, cam.phi - 0.035);
+  else if (k === '=' || k === '+') cam.dist = Math.min(28, cam.dist * 1.06);
+  else if (k === '-' || k === '_') cam.dist = Math.max(2.2, cam.dist / 1.06);
+  else used = false;
+  if (used) e.preventDefault();
+});
 
 /* ==========================================================
    11. 尺寸
@@ -1038,6 +1457,9 @@ cvs.addEventListener('wheel', e => {
 let pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
 let adaptive = true;
 let warmup = 40;
+/* 自适应用指数平滑帧时 + 冷却，避免来回抖动（每次 layout 都会重建帧缓冲 → 闪黑） */
+let emaDt = 0.016;
+let lastResizeAt = 0;
 
 function layout() {
   const w = cvs.clientWidth || window.innerWidth;
@@ -1048,12 +1470,18 @@ function layout() {
   camera.updateProjectionMatrix();
 
   // 反射目标用半分辨率
-  const rw = Math.max(2, Math.round(w * pixelRatio * 0.5));
-  const rh = Math.max(2, Math.round(h * pixelRatio * 0.5));
-  reflRT.setSize(rw, rh);
+  if (mode !== 'pixel') {
+    const rw = Math.max(2, Math.round(w * pixelRatio * 0.5));
+    const rh = Math.max(2, Math.round(h * pixelRatio * 0.5));
+    reflRT.setSize(rw, rh);
+  }
 }
 
-window.addEventListener('resize', layout);
+let _resizeTimer = 0;
+window.addEventListener('resize', () => {
+  clearTimeout(_resizeTimer);
+  _resizeTimer = setTimeout(() => { layout(); warmup = 30; }, 90);
+});
 
 /* ==========================================================
    12. 主循环
@@ -1086,7 +1514,7 @@ function applyQuality() {
   if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
   layout();
   elSharp.textContent = q.name;
-  if (typeof reflPlane !== 'undefined') reflPlane.visible = true;
+  if (typeof reflPlane !== 'undefined' && mode === 'real') reflPlane.visible = true;
 }
 
 function drawScene(now) {
@@ -1119,7 +1547,7 @@ function drawScene(now) {
   camera.updateMatrixWorld(true);
 
   /* ---- 镜像 pass：先渲染地面倒影 ---- */
-  if (pixelRatio >= 0.6) {
+  if (mode === 'real' && pixelRatio >= 0.6) {
     updateReflection({ pos });
     reflPlane.visible = false;
     ground.visible = false;
@@ -1155,23 +1583,126 @@ function drawScene(now) {
     elFeat.textContent =
       `质心 ${(FEAT.cent * 100) | 0}　响度 ${(FEAT.loud * 100) | 0}　音高 ${(FEAT.pitch * 100) | 0}` +
       `　噪声 ${(FEAT.flat * 100) | 0}　通量 ${(FEAT.flux * 100) | 0}　低频 ${(FEAT.low * 100) | 0}` +
-      `　施工 ${(buildT * 100) | 0}%`;
+      `　施工 ${(buildT * 100) | 0}% · 分辨率 ${pixelRatio.toFixed(2)}`;
     acc = 0; frames = 0;
   }
 
   /* 自适应：帧时间掉到 32ms 以下就降像素比，稳定 17ms 以内再升 */
+  emaDt = emaDt * 0.90 + Math.min(dtRaw, 0.05) * 0.10;
+
   if (adaptive) {
     if (warmup > 0) warmup--;
-    else if (dtRaw > 0.032 && pixelRatio > 0.7) {
-      pixelRatio = Math.max(0.7, pixelRatio * 0.9);
-      layout(); warmup = 20;
-    } else if (dtRaw < 0.0175 && pixelRatio < QUALITY[qIdx].ratio) {
-      pixelRatio = Math.min(QUALITY[qIdx].ratio, pixelRatio * 1.04);
-      layout(); warmup = 60;
+    else {
+      const tSec = now / 1000;
+      const since = tSec - lastResizeAt;
+      const cap = QUALITY[qIdx].ratio;
+      if (emaDt > 0.036 && pixelRatio > 0.72 && since > 1.5) {
+        pixelRatio = Math.max(0.72, pixelRatio * 0.90);
+        layout(); warmup = 45; lastResizeAt = tSec;
+      } else if (emaDt < 0.0135 && pixelRatio < cap && since > 3.0) {
+        pixelRatio = Math.min(cap, pixelRatio * 1.05);
+        layout(); warmup = 120; lastResizeAt = tSec;
+      }
     }
   }
 
   requestAnimationFrame(drawScene);
+}
+
+/* ==========================================================
+   12.5 模式切换
+   ========================================================== */
+function applyModeMaterials() {
+  const pix = (mode === 'pixel');
+  for (const b of BUILDINGS) {
+    const p = b.p;
+    if (pix) {
+      /* 像素风：塔身=窗（蓝），层板+竖挺=墙（橙），屋顶=深灰 */
+      p.lower.material  = PIX.window;
+      p.mid.material    = PIX.window;
+      p.upper.material  = PIX.window;
+      p.core.material   = PIX.dark;
+      p.antenna.material = PIX.dark;
+      p.glassL.visible  = false;
+      p.glassU.visible  = false;
+      p.podium.material = PIX.concrete;
+      p.void.material   = PIX.dark;
+      b.slabs.material  = PIX.concrete;
+      b.mulls.material  = PIX.concrete;
+      b.roof.visible    = true;
+    } else {
+      p.lower.material  = MAT.concrete;
+      p.mid.material    = MAT.concrete;
+      p.upper.material  = MAT.concrete;
+      p.core.material   = MAT.dark;
+      p.antenna.material = MAT.metal;
+      p.glassL.material = MAT.glass; p.glassL.visible = true;
+      p.glassU.material = MAT.glass; p.glassU.visible = true;
+      p.podium.material = MAT.paving;
+      p.void.material   = MAT.dark;
+      b.slabs.material  = MAT.concrete;
+      b.mulls.material  = MAT.metal;
+      b.roof.visible    = false;
+    }
+  }
+  ground.material = pix ? PIX.paving : MAT.paving;
+}
+
+function setMode(m) {
+  mode = m;
+  const isPix = (m === 'pixel');
+  const pr = CAM_PRESET[m];
+
+  // 相机预设
+  cam.theta = pr.theta; cam.phi = pr.phi; cam.dist = pr.dist;
+  cam.target = pr.target.slice();
+  if (pr.fov) cam.fov = pr.fov * Math.PI / 180;     // 像素风用更广的视角
+  CAM_DEFAULT.theta = pr.theta; CAM_DEFAULT.phi = pr.phi; CAM_DEFAULT.dist = pr.dist;
+  if (pr.fov) CAM_DEFAULT.fov = pr.fov * Math.PI / 180;
+
+  // 材质与可见性
+  applyModeMaterials();
+  canvasGroup.visible = isPix;
+  cityGroup.visible   = isPix;
+  if (typeof roadGroup !== 'undefined') roadGroup.visible = isPix;
+  if (typeof skylineGroup !== 'undefined') skylineGroup.visible = isPix;
+  buildingGroup.position.y = isPix ? 0.058 : 0;   // 像素风抬到画布表面
+  reflPlane.visible   = !isPix;                   // 像素风不做平面反射
+
+  if (isPix) {
+    // 像素风：背景用 sky.hdr，但不做 IBL（保持平涂感）
+    scene.environment = null;
+    scene.background  = new THREE.Color(0x9AAFC7);
+    scene.backgroundIntensity = 1.0;
+    scene.fog = new THREE.Fog(0x9AAFC7, 26, 68);
+    sun.intensity  = 2.9;
+    hemi.intensity = 1.0;
+    fill.intensity = 0.45;
+    renderer.toneMappingExposure = 1.02;
+    buildCity();
+    setTexStatus('像素风');
+    /* 异步把 HDR 天空挂上背景 */
+    ensureSkyTex().then(tex => {
+      if (!tex || mode !== 'pixel') return;
+      tex.mapping = THREE.EquirectangularReflectionMapping;
+      tex.colorSpace = THREE.LinearSRGBColorSpace;
+      scene.background = tex;
+      scene.backgroundIntensity = 0.78;
+    }).catch(() => {});
+  } else {
+    scene.fog = new THREE.Fog(0x4a3f36, 14, 52);
+    sun.intensity  = 3.4;
+    hemi.intensity = 0.55;
+    fill.intensity = 0.85;
+    // setupEnv 由调用方触发一次即可，避免重复解析 18MB HDR
+  }
+
+  // 隐藏选择页
+  const mp = document.getElementById('modepick');
+  if (mp) mp.classList.add('hide');
+
+  const bm = document.getElementById('b-mode');
+  if (bm) bm.textContent = isPix ? '切换：写实' : '切换：像素风';
 }
 
 /* ==========================================================
@@ -1211,6 +1742,8 @@ document.getElementById('b-reset').addEventListener('click', () => {
   cam.theta = CAM_DEFAULT.theta;
   cam.phi = CAM_DEFAULT.phi;
   cam.dist = CAM_DEFAULT.dist;
+  cam.target = [0, CAM_DEFAULT.phi > 0.3 ? 0.95 : 1.15, 0];
+  if (CAM_DEFAULT.fov) cam.fov = CAM_DEFAULT.fov;
 });
 
 document.getElementById('b-tex').addEventListener('click', async e => {
@@ -1278,11 +1811,28 @@ layout();
 applyQuality();
 elSharp.textContent = QUALITY[qIdx].name;
 
-setupEnv()
-  .then(ok => { if (!ok) console.info('[环境] 未加载 HDR，已使用降级方案'); })
-  .catch(e => console.warn('[环境] 初始化异常，已忽略：', e && e.message));
-loadTextures();
+/* 模式选择：点击卡片进入对应场景 */
+document.querySelectorAll('.mp-card').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const m = btn.dataset.mode;
+    setMode(m);
+    if (m === 'real') {
+      setupEnv()
+        .then(ok => { if (!ok) console.info('[环境] 未加载 HDR，已使用降级方案'); })
+        .catch(e => console.warn('[环境] 初始化异常：', e && e.message));
+      loadTextures();
+    }
+  });
+});
 
+/* 切换风格：回到选择页 */
+document.getElementById('b-mode').addEventListener('click', () => {
+  const mp = document.getElementById('modepick');
+  if (mp) mp.classList.remove('hide');
+  mode = null;
+});
+
+/* 先跑渲染循环（选择页期间画面是空的，但不报错） */
 requestAnimationFrame(drawScene);
 
 })();

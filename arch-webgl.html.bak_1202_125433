@@ -1,0 +1,1414 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<title>声 · 画</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;background:#04060b;overflow:hidden;
+    font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+  #c{display:block;width:100vw;height:100vh;touch-action:none}
+  #hud{position:fixed;left:14px;top:12px;color:#9dc0e8;font-size:12px;
+    line-height:1.7;font-variant-numeric:tabular-nums;pointer-events:none;
+    background:rgba(6,10,16,.42);border:1px solid rgba(120,170,230,.16);
+    border-radius:10px;padding:8px 11px;backdrop-filter:blur(6px);
+    text-shadow:0 1px 2px #000}
+  #hud b{color:#cfe6ff;font-weight:600}
+  #hud .k{color:#4d6b8f;display:inline-block;width:4.4em}
+  #bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;
+    padding:12px 14px 18px;justify-content:center;flex-wrap:wrap;
+    background:linear-gradient(180deg,transparent,rgba(0,0,0,.72) 45%)}
+  button{appearance:none;border:1px solid rgba(140,190,255,.28);
+    background:rgba(20,30,50,.72);color:#cfe4ff;padding:9px 15px;
+    border-radius:10px;font-size:13px;cursor:pointer;backdrop-filter:blur(6px)}
+  button:active{background:rgba(70,130,220,.9)}
+  button.on{background:rgba(70,130,220,.9);color:#fff;border-color:#8fc0ff}
+  #err{position:fixed;inset:0;padding:18px;background:#10060a;color:#ff9a9a;
+    font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;
+    overflow:auto;display:none;z-index:9}
+  #tip{position:fixed;right:14px;top:12px;color:#3f5a78;font-size:11px;
+    text-align:right;line-height:1.7;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <div><span class="k">FPS</span><b id="v-fps">—</b></div>
+  <div><span class="k">帧时间</span><b id="v-ms">—</b></div>
+  <div><span class="k">渲染</span><b id="v-res">—</b></div>
+  <div><span class="k">输出</span><b id="v-out">—</b></div>
+  <div><span class="k">缩放</span><b id="v-scale">—</b></div>
+  <div><span class="k">锐化</span><b id="v-sharp">—</b></div>
+  <div><span class="k">来源</span><b id="v-src">demo</b></div>
+  <div><span class="k">贴图</span><b id="v-tex">—</b></div>
+  <div style="margin-top:6px;font-size:11px;color:#5f86b3" id="v-feat">—</div>
+</div>
+
+<div id="tip">拖动旋转 · 双指缩放</div>
+
+<div id="bar">
+  <button id="b-mic">开启麦克风</button>
+  <button id="b-auto" class="on">自适应</button>
+  <button id="b-quality">画质 高清</button>
+  <button id="b-reset">复位视角</button>
+  <button id="b-tex">贴图</button>
+</div>
+
+<div id="err"></div>
+
+<!-- ============ 场景着色器 ============ -->
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+in vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+</script>
+
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+
+uniform vec2  uRes;
+uniform vec3  uCamPos;
+uniform vec3  uCamRight;
+uniform vec3  uCamUp;
+uniform vec3  uCamFwd;
+uniform float uTanHalf;
+
+uniform float uHeight, uKx, uKy, uDisp;
+uniform float uSetbackY, uSetback;
+uniform float uVoidX, uVoidY, uVoidR, uVoidH;
+uniform float uGlass, uExpo;
+
+uniform sampler2D uTexConcColor;
+uniform sampler2D uTexConcRough;
+uniform sampler2D uTexConcNormal;
+uniform sampler2D uTexMetalColor;
+uniform sampler2D uTexMetalRough;
+uniform sampler2D uTexMetalNormal;
+uniform sampler2D uTexMetalMetal;
+uniform float uTexScale;
+uniform float uTexGain;
+uniform float uTexOn;
+uniform float uBump;        // 法线强度
+
+/* 平面镜反射：uMirror=1 时这一遍是“镜面相机”视角，
+   不画地面、不算 AO、不做色调映射（输出线性 HDR）。 */
+uniform float uMirror;
+uniform float uMirrorOn;
+uniform sampler2D uMirrorTex;
+uniform vec2  uMirrorRes;
+
+out vec4 fragColor;
+
+const vec3 SUN     = vec3(-0.62, 0.42, 0.66);
+const vec3 SUN_COL = vec3(1.00, 0.85, 0.66) * 2.75;
+const vec3 SKY_HI  = vec3(0.015, 0.035, 0.090);   // 天顶：深蓝
+const vec3 SKY_MID = vec3(0.100, 0.120, 0.180);   // 中段：灰蓝
+const vec3 SKY_LO  = vec3(0.260, 0.200, 0.180);   // 地平线：暖灰
+const vec3 FILL_D  = vec3(0.55, 0.30, -0.78);
+const vec3 FILL_C  = vec3(0.26, 0.36, 0.58) * 0.62;
+const float PI     = 3.14159265;
+
+float sdRoundBox(vec3 p, vec3 b, float r) {
+    vec3 q = abs(p) - b + r;
+    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+}
+
+/* ---- 只含大形体的“粗”距离场：没有 cos / 没有位移 ---------------
+   它的零等值面把真实表面包在里面（位移只把表面往外推 ≤ uDisp），
+   所以远处可以放心用它的步长前进，省掉每个采样点的 2 次 cos。   */
+float sceneCoarse(vec3 p) {
+    float ys = uHeight * uSetbackY;
+
+    float dLo = sdRoundBox(vec3(p.x, p.y - ys * 0.5, p.z),
+                           vec3(0.76, ys * 0.5, 0.60), 0.006);
+    float dHi = sdRoundBox(vec3(p.x, p.y - (ys + uHeight) * 0.5, p.z),
+                           vec3(0.76 - uSetback, (uHeight - ys) * 0.5,
+                                0.60 - uSetback), 0.006);
+    float d = min(dLo, dHi);
+
+    float dv = sdRoundBox(vec3(p.x - uVoidX, p.y - uHeight * uVoidY, p.z),
+                          vec3(uVoidR, uHeight * uVoidH, 2.2), 0.004);
+    d = max(d, -dv);
+
+    d = min(d, sdRoundBox(vec3(p.x, p.y - 0.13, p.z),
+                          vec3(1.02, 0.13, 0.84), 0.004));
+    d = min(d, sdRoundBox(vec3(p.x + 2.45, p.y - 0.95, p.z + 1.60),
+                          vec3(0.72, 0.95, 0.55), 0.006));
+    d = min(d, sdRoundBox(vec3(p.x - 2.60, p.y - 0.62, p.z + 2.60),
+                          vec3(0.55, 0.62, 0.45), 0.006));
+
+    // 镜面 pass 不画地面：否则镜面相机从地板下方看，整张图都是地板
+    return uMirror > 0.5 ? d : min(d, p.y);
+}
+
+/* ---- 完整距离场：只在贴近表面时补上竖挺/横板的位移 ----
+   注意 live 遮罩：地面和底座不能被立面细节“腐蚀”，
+   否则大平面上会出现高频条纹 → 远处摩尔纹大色带。 */
+/* ==========================================================
+   真实模数分格 —— 用「到最近竖挺 / 横梁的距离」代替 cos
+
+   分格由「世界坐标 ÷ 米」决定，镜头怎么动都不变形。
+   楼宽 1.52 m（半宽 0.76），MV=0.19 → 约 8 根竖挺
+   立面高约 1.87 m，        MH=0.30 → 约 6 道横梁
+   ========================================================== */
+const float MV  = 0.19;    // 竖挺间距（米）
+const float MH  = 0.30;    // 横梁间距（米）
+const float WMV = 0.010;   // 竖挺半宽 → 2.0 cm 宽
+const float WMH = 0.014;   // 横梁半宽 → 2.8 cm 宽
+
+vec2 gridDist(vec3 p) {
+    return vec2(
+        abs(fract(p.x / MV + 0.5) - 0.5) * MV,
+        abs(fract(p.y / MH + 0.5) - 0.5) * MH
+    );
+}
+
+float scene(vec3 p) {
+    float d = sceneCoarse(p);
+    if (d > 0.30) return d;                 // 远离表面：细节影响不到，直接返回
+
+    float live = smoothstep(0.24, 0.40, p.y);
+    if (live <= 0.0) return d;
+
+    vec2 gd = gridDist(p);
+    float mull = 1.0 - smoothstep(WMV - 0.006, WMV + 0.006, gd.x);
+    float slab = 1.0 - smoothstep(WMH - 0.008, WMH + 0.008, gd.y);
+    d -= uDisp * (0.25 * mull + 0.85 * slab) * live;
+    return d;
+}
+
+/* 用 t 缩放求值精度：远处少采一点，既省时间也压掉高频闪烁 */
+vec3 normalAt(vec3 p, float t) {
+    float e = clamp(t * 0.00045, 0.0006, 0.0016);
+    const vec3 k0 = vec3( 1.0, -1.0, -1.0);
+    const vec3 k1 = vec3(-1.0, -1.0,  1.0);
+    const vec3 k2 = vec3(-1.0,  1.0, -1.0);
+    const vec3 k3 = vec3( 1.0,  1.0,  1.0);
+    float d0 = scene(p + k0 * e);
+    float d1 = scene(p + k1 * e);
+    float d2 = scene(p + k2 * e);
+    float d3 = scene(p + k3 * e);
+    return normalize(vec3(d0 - d1 - d2 + d3,
+                         -d0 - d1 + d2 + d3,
+                         -d0 + d1 - d2 + d3));
+}
+
+/* 位移破坏了 SDF 的 1-Lipschitz 性：贴近表面后步长必须打折，
+   否则会穿模、漏光（原版就是这里在近处抖）。 */
+vec2 march(vec3 ro, vec3 rd) {
+    float t   = 0.02;
+    float hit = 0.0;
+    for (int i = 0; i < 96; i++) {
+        float d = scene(ro + rd * t);
+        if (d < 0.0005 + 0.00012 * t) { hit = 1.0; break; }
+        t += (d > 0.30) ? d : d * 0.5;
+        if (t > 26.0) break;
+    }
+    return vec2(t, hit);
+}
+
+float softShadow(vec3 ro, vec3 rd) {
+    float res = 1.0;
+    float t   = 0.06;
+    for (int i = 0; i < 18; i++) {
+        float h = scene(ro + rd * t);
+        res = min(res, 18.0 * h / t);
+        t += clamp(h, 0.03, 1.2);
+        if (res < 0.005 || t > 9.0) break;
+    }
+    return clamp(res, 0.0, 1.0);
+}
+
+vec3 skyColor(vec3 d) {
+    float y = clamp(d.y, -1.0, 1.0);
+    vec3 base = mix(SKY_LO, SKY_MID, smoothstep(-0.06, 0.12, y));
+    base = mix(base, SKY_HI, smoothstep(0.10, 0.70, y));
+
+    // 太阳辉光（收窄，避免整片天空被染成粉色）
+    float ct = clamp(dot(d, SUN), -1.0, 1.0);
+    base += vec3(1.00, 0.62, 0.34) * pow(max(ct, 0.0), 26.0) * 0.55;
+
+    return base;
+}
+
+float hash11(float n) {
+    return fract(sin(n * 12.9898) * 43758.5453);
+}
+
+/* 远景城市天际线：两层不同密度的方块叠在一起，越远越矮、越被雾吃掉。
+   纯程序化、不进 raymarch，等于白送的城市背景。 */
+float skylineY(vec3 d) {
+    float az = atan(d.z, d.x);
+
+    // 近一层：约 4° 一格
+    float c1 = floor(az * 14.0);
+    float g1 = fract(az * 14.0);
+    float w1 = 0.55 + 0.40 * hash11(c1 * 1.7);
+    float h1 = 0.012 + 0.040 * pow(hash11(c1 * 3.1 + 5.0), 1.6);
+    h1 *= step(0.15, hash11(c1 * 5.3 + 17.0)) * step(abs(g1 - 0.5), w1 * 0.5);
+
+    // 远一层：约 2° 一格，更矮更密
+    float c2 = floor(az * 29.0);
+    float g2 = fract(az * 29.0);
+    float w2 = 0.60 + 0.35 * hash11(c2 * 2.3 + 41.0);
+    float h2 = 0.006 + 0.024 * pow(hash11(c2 * 4.7 + 11.0), 1.8);
+    h2 *= step(0.10, hash11(c2 * 6.1 + 3.0)) * step(abs(g2 - 0.5), w2 * 0.5);
+
+    return max(h1, h2);
+}
+
+vec3 triplanarRGB(sampler2D t, vec3 p, vec3 n) {
+    vec3 w = abs(n);
+    w /= max(w.x + w.y + w.z, 1e-4);
+    return texture(t, p.zy * uTexScale).rgb * w.x
+         + texture(t, p.xz * uTexScale).rgb * w.y
+         + texture(t, p.xy * uTexScale).rgb * w.z;
+}
+
+float triplanarR(sampler2D t, vec3 p, vec3 n) {
+    vec3 w = abs(n);
+    w /= max(w.x + w.y + w.z, 1e-4);
+    return texture(t, p.zy * uTexScale).r * w.x
+         + texture(t, p.xz * uTexScale).r * w.y
+         + texture(t, p.xy * uTexScale).r * w.z;
+}
+
+/* 法线贴图：建筑的面都是轴对齐的，直接按主轴选切线空间，
+   比通用三平面法线混合简单得多，也不会出现接缝。 */
+vec3 perturbNormal(sampler2D t, vec3 p, vec3 n, float strength) {
+    vec3 an = abs(n);
+    vec2 uv;
+    vec3 t1, t2;
+    if (an.x >= an.y && an.x >= an.z) {
+        uv = p.zy;  t1 = vec3(0.0, 0.0, 1.0); t2 = vec3(0.0, 1.0, 0.0);
+    } else if (an.y >= an.z) {
+        uv = p.xz;  t1 = vec3(1.0, 0.0, 0.0); t2 = vec3(0.0, 0.0, 1.0);
+    } else {
+        uv = p.xy;  t1 = vec3(1.0, 0.0, 0.0); t2 = vec3(0.0, 1.0, 0.0);
+    }
+    vec3 tn = texture(t, uv * uTexScale).xyz * 2.0 - 1.0;
+    return normalize(n + (t1 * tn.x + t2 * tn.y) * strength);
+}
+
+/* 便宜的环境光遮蔽：4 次采样，把建筑“按”到地面上 */
+float calcAO(vec3 p, vec3 n) {
+    float occ = 0.0;
+    float sca = 1.0;
+    for (int i = 0; i < 4; i++) {
+        float h = 0.03 + 0.09 * float(i);
+        float d = scene(p + n * h);
+        occ += (h - d) * sca;
+        sca *= 0.72;
+    }
+    return clamp(1.0 - 2.6 * occ, 0.0, 1.0);
+}
+
+vec3 shade(vec3 p, vec3 n, vec3 v, float shadow, float ao, float dist) {
+    /* 用高度阈值而不是 4mm 的硬判断：远处命中点会有 1–3mm 误差，
+       原来的 step(p.y,0.004) 会把远处地面误判成立面（玻璃），
+       于是地平线上出现一圈圈“水波纹”色带。 */
+    float ground = 1.0 - smoothstep(0.015, 0.075, p.y);
+
+    float live = smoothstep(0.24, 0.40, p.y) * (1.0 - ground);
+
+    vec2 gd = gridDist(p);
+    // 屏幕空间 AA：一个像素覆盖多少米，就作为软边宽度；远处自动淡成平整面
+    float aaX = clamp(fwidth(p.x), 0.0012, 0.040);
+    float aaY = clamp(fwidth(p.y), 0.0012, 0.040);
+
+    float mull = (1.0 - smoothstep(WMV - aaX, WMV + aaX, gd.x)) * live;
+    float slab = (1.0 - smoothstep(WMH - aaY, WMH + aaY, gd.y)) * live;
+
+    float mMetal = clamp(mull * 0.55 + slab, 0.0, 1.0);
+    float mGlass = clamp(1.0 - mMetal, 0.0, 1.0) * uGlass * (1.0 - ground);
+    float mConc  = clamp(1.0 - mMetal - mGlass, 0.0, 1.0);
+
+    vec3  cConc  = vec3(0.300, 0.278, 0.248);
+    vec3  cMetal = vec3(0.300, 0.295, 0.285);
+    float rConc  = 0.40;
+    float rMetal = 0.34;
+    float mtTex  = 1.0;                 // 金属度贴图（金属区才是真金属）
+    vec3  nS     = n;                   // 带法线贴图的着色用
+
+    if (uTexOn > 0.5) {
+        if (mConc >= mMetal) {
+            cConc = triplanarRGB(uTexConcColor, p, n) * uTexGain;
+            // 大尺度"脏化"：同一张贴图再采一次低频，打散平铺的重复感
+            float big = dot(triplanarRGB(uTexConcColor, p * 0.29 + 13.0, n),
+                            vec3(0.3333));
+            cConc *= mix(0.80, 1.22, clamp(big * 2.2, 0.0, 1.0));
+            // 玻璃区把混凝土纹理压下去，否则面板会变成“磨砂石”，看不出是玻璃
+            cConc *= mix(1.0, 0.32, mGlass);
+            rConc = clamp(triplanarR(uTexConcRough, p, n), 0.04, 1.0);
+            nS = perturbNormal(uTexConcNormal, p, n, uBump);
+        } else {
+            cMetal = triplanarRGB(uTexMetalColor, p, n) * uTexGain;
+            rMetal = clamp(triplanarR(uTexMetalRough, p, n), 0.04, 1.0);
+            mtTex  = clamp(triplanarR(uTexMetalMetal, p, n), 0.0, 1.0);
+            nS = perturbNormal(uTexMetalNormal, p, n, uBump);
+        }
+    }
+
+    vec3 albedo = cConc * mConc + cMetal * mMetal
+                + vec3(0.020, 0.032, 0.045) * mGlass;
+    // 地面压暗并去掉贴图噪点：大平面上铺混凝土会变成“沙地”，
+    // 改成平整深色基面 + 天光反射，像雨后广场
+    albedo = mix(albedo * mix(0.52, 1.0, 1.0 - ground),
+                 vec3(0.082, 0.086, 0.094), ground);
+
+    // 广场铺装：分格缝 + 每块深浅略有不同（远处淡出，避免摩尔纹）
+    if (ground > 0.01) {
+        vec2 q  = p.xz / 1.8;
+        vec2 gd = abs(fract(q) - 0.5);
+        float joint = smoothstep(0.452, 0.494, max(gd.x, gd.y));
+        float fade  = smoothstep(30.0, 8.0, dist);
+        float tile  = hash11(floor(q.x) * 7.0 + floor(q.y) * 13.0);
+        vec3 gcol = albedo * (0.88 + 0.26 * tile);
+        gcol *= 1.0 - 0.34 * joint * (0.40 + 0.60 * fade);
+        albedo = mix(albedo, gcol, ground);
+    }
+    float rough = rConc * mConc + rMetal * mMetal + 0.045 * mGlass;
+    float metal = mMetal * mtTex;
+
+    vec3 L = SUN;
+    vec3 H = normalize(L + v);
+    float nl = max(dot(nS, L), 0.0);
+    float nv = max(dot(nS, v), 1e-4);
+    float nh = max(dot(nS, H), 0.0);
+
+    float a  = max(rough * rough, 1e-3);
+    float a2 = a * a;
+    float den = nh * nh * (a2 - 1.0) + 1.0;
+    float D = a2 / (PI * den * den);
+
+    float k = (rough + 1.0) * (rough + 1.0) / 8.0;
+    float G = (nl / (nl * (1.0 - k) + k)) * (nv / (nv * (1.0 - k) + k));
+
+    vec3 F0 = mix(vec3(0.04), albedo, metal);
+    vec3 F  = F0 + (1.0 - F0) * pow(1.0 - nv, 5.0);
+
+    vec3 spec = D * G * F / (4.0 * nv * nl + 0.02);
+    vec3 kd   = (1.0 - F) * (1.0 - metal);
+    vec3 diff = kd * albedo / PI;
+
+    vec3 col = (diff + spec) * (nl * shadow) * SUN_COL;
+
+    // 冷色补光：给背光面一点结构，轮廓才从背景里分得开
+    float nf = max(dot(nS, normalize(FILL_D)), 0.0);
+    col += albedo * FILL_C * nf * ao;
+
+    // 天空漫反射（受 AO 影响）
+    col += albedo * skyColor(nS) * 0.40 * ao;
+
+    // 环境反射：玻璃更强，因为 F0 低、靠反射出彩
+    vec3 r = reflect(-v, nS);
+    col += F * skyColor(r) * (1.0 - 0.5 * rough)
+         * mix(0.55, 1.0, ao) * (1.0 + 1.5 * mGlass);
+
+    col += mGlass * (0.30 + 0.70 * (1.0 - nv)) * vec3(0.03, 0.07, 0.11) * 3.0 * ao;
+
+    // 没有浮点附件 / 流畅档时没有真倒影，退回“只反射天光”
+    if (uMirrorOn < 0.5) {
+        float fres0 = pow(1.0 - nv, 5.0);
+        col += skyColor(r) * ground * (0.10 + 0.75 * fres0)
+             * (0.22 + 0.78 * shadow) * mix(0.45, 1.0, ao);
+    }
+
+    return col;
+}
+
+vec3 aces(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+/* 空气散射：沿视线对高度雾做 12 步积分，用来做太阳方向的辉光/光晕。
+   朝向太阳时才有明显效果，背光时只是一层很淡的暖雾。 */
+float airDepth(vec3 ro, vec3 rd, float tmax) {
+    float s = 0.0;
+    float dt = tmax / 12.0;
+    for (int i = 0; i < 12; i++) {
+        float t = (float(i) + 0.5) * dt;
+        s += exp(-max(ro.y + rd.y * t, 0.0) * 1.6);
+    }
+    return s * dt;
+}
+
+void main() {
+    vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
+    vec3 rd = normalize(uCamFwd
+                      + uCamRight * (uv.x * 2.0 * uTanHalf)
+                      + uCamUp    * (uv.y * 2.0 * uTanHalf));
+    vec3 ro = uCamPos;
+
+    vec2 hit = march(ro, rd);
+    vec3 col;
+
+    if (hit.y > 0.5) {
+        vec3 p = ro + rd * hit.x;
+        vec3 n = normalAt(p, hit.x);
+        vec3 v = -rd;
+        float nl = dot(n, SUN);
+        float sh = (nl > 0.0) ? softShadow(p + n * 0.012, SUN) : 0.0;
+        float ao = (uMirror > 0.5) ? 1.0 : calcAO(p, n);
+        col = shade(p, n, v, sh, ao, hit.x);
+
+        // 高度雾：贴地浓、高处淡，远景才有空气感
+        float fog = 1.0 - exp(-max(hit.x - 4.0, 0.0) * 0.034);
+        float hf  = exp(-max(p.y, 0.0) * 1.4);
+        fog = clamp(fog * (0.55 + 0.75 * hf), 0.0, 0.90);
+        // 地面只画到 26m，靠这段“强制收尾”把地面完全融进天空，不然地平线会有一条硬边
+        fog = max(fog, smoothstep(15.0, 24.0, hit.x) * 0.98);
+        col = mix(col, skyColor(rd), fog);
+
+        // 空气散射：朝太阳方向有辉光，背光时是一层淡暖雾
+        {
+            float ad = airDepth(ro, rd, min(hit.x, 22.0));
+            float ph = 0.05 + 0.55 * pow(max(dot(rd, SUN), 0.0), 7.0);
+            col += SUN_COL * 0.022 * ad * ph;
+        }
+
+        // 地面镜像：采样镜面相机那一遍的结果（同一屏幕坐标即可，
+        // 因为倒影点都在 y=0 平面上，两台相机把它投到同一个像素）
+        if (uMirror < 0.5 && uMirrorOn > 0.5) {
+            float ground = 1.0 - smoothstep(0.015, 0.075, p.y);
+            if (ground > 0.002) {
+                vec2 muv = gl_FragCoord.xy / uRes;
+                vec2 o   = 1.0 / uMirrorRes;
+                // 9 点高斯模糊：湿石材不是镜子，糊一点更像水膜，也顺便抗锯齿
+                vec3 refl = texture(uMirrorTex, muv).rgb * 0.28
+                          + (texture(uMirrorTex, muv + vec2(o.x, 0.0)).rgb
+                           + texture(uMirrorTex, muv - vec2(o.x, 0.0)).rgb
+                           + texture(uMirrorTex, muv + vec2(0.0, o.y)).rgb
+                           + texture(uMirrorTex, muv - vec2(0.0, o.y)).rgb) * 0.12
+                          + (texture(uMirrorTex, muv + o).rgb
+                           + texture(uMirrorTex, muv - o).rgb
+                           + texture(uMirrorTex, muv + vec2(o.x, -o.y)).rgb
+                           + texture(uMirrorTex, muv + vec2(-o.x, o.y)).rgb) * 0.06;
+
+                float fres = pow(1.0 - max(dot(n, v), 0.0), 4.0);
+                float w = ground * (0.12 + 0.86 * fres) * (0.55 + 0.45 * sh);
+                col = mix(col, refl, clamp(w, 0.0, 0.80));
+            }
+        }
+    } else {
+        col = skyColor(rd);
+
+        // 地平线处的远景城市剪影（黄昏逆光剪影，越远越被雾吃掉）
+        float h = skylineY(rd);
+        if (h > 0.0 && rd.y > 0.0) {
+            float sil = 1.0 - smoothstep(h - 0.0016, h, rd.y);
+            // 底部融进地平线雾里，不然会像一片悬空的色块
+            float base = smoothstep(0.0, 0.028, rd.y);
+            vec3 cityCol = mix(vec3(0.030, 0.036, 0.050), SKY_MID, 0.30);
+            col = mix(col, cityCol, sil * 0.90 * mix(0.25, 1.0, base));
+        }
+    }
+
+    if (uMirror > 0.5) {                    // 镜面 pass 输出线性，交给主 pass 统一调色
+        fragColor = vec4(col, 1.0);
+        return;
+    }
+
+    col = aces(col * uExpo);
+    col = pow(col, vec3(1.0 / 2.2));
+
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+</script>
+
+<!-- ============ 后处理：锐化上采样 + 暗角 + 抖动 ============ -->
+<script id="fs-post" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+
+uniform sampler2D uScene;
+uniform vec2  uOut;
+uniform vec2  uTexel;
+uniform float uSharp;
+uniform float uSS;
+uniform float uVig;
+uniform float uGrain;
+
+out vec4 fragColor;
+
+void main() {
+    vec2 uv = gl_FragCoord.xy / uOut;
+    vec3 c;
+
+    if (uSS > 1.05) {
+        // 超采样：场景纹理比输出大，做 4 点盒式降采样（等效 16 次双线性采样）
+        vec2 o = uTexel * 0.25;
+        c = (texture(uScene, uv + vec2( o.x,  o.y)).rgb
+           + texture(uScene, uv + vec2(-o.x,  o.y)).rgb
+           + texture(uScene, uv + vec2( o.x, -o.y)).rgb
+           + texture(uScene, uv + vec2(-o.x, -o.y)).rgb) * 0.25;
+    } else {
+        c = texture(uScene, uv).rgb;
+    }
+
+    if (uSharp > 0.001) {
+        // 5 点自适应锐化（CAS 简化版）：把降分辨率丢掉的边缘补回来
+        vec3 n = texture(uScene, uv + vec2(uTexel.x, 0.0)).rgb
+               + texture(uScene, uv - vec2(uTexel.x, 0.0)).rgb
+               + texture(uScene, uv + vec2(0.0, uTexel.y)).rgb
+               + texture(uScene, uv - vec2(0.0, uTexel.y)).rgb;
+        c += (c - n * 0.25) * uSharp;
+    }
+
+    // 轻调色：暗部偏冷、亮部偏暖，再压一条很缓的 S 曲线
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c *= mix(vec3(0.90, 0.97, 1.10), vec3(1.0), smoothstep(0.04, 0.38, luma));
+    c *= mix(vec3(1.0), vec3(1.07, 1.00, 0.93), smoothstep(0.45, 0.95, luma));
+    c = mix(c, c * c * (3.0 - 2.0 * c), 0.20);
+
+    vec2 q = (gl_FragCoord.xy - 0.5 * uOut) / uOut.y;
+    c *= clamp(1.0 - uVig * pow(length(q) * 0.92, 2.0), 0.0, 1.0);
+
+    // 静态抖动：抹掉 8bit 天空的色带，同时不会像动态噪声那样闪
+    float g = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    c += (g - 0.5) * uGrain;
+
+    fragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+</script>
+
+<script>
+(() => {
+'use strict';
+
+const cvs    = document.getElementById('c');
+const errBox = document.getElementById('err');
+
+function fail(msg) {
+  errBox.style.display = 'block';
+  errBox.textContent = String(msg);
+  console.error(msg);
+}
+
+function shaderSrc(id) {
+  const el = document.getElementById(id);
+  if (!el) throw new Error('找不到着色器块 #' + id);
+  return el.textContent.trim();
+}
+
+window.addEventListener('error', e => {
+  fail('运行时错误：' + e.message + (e.error && e.error.stack ? '\n' + e.error.stack : ''));
+});
+
+/* ==========================================================
+   1. GL 初始化
+   ========================================================== */
+const gl = cvs.getContext('webgl2', {
+  alpha: false, antialias: false, depth: false, stencil: false,
+  premultipliedAlpha: false, preserveDrawingBuffer: false,
+  powerPreference: 'high-performance'
+});
+if (!gl) {
+  fail('浏览器不支持 WebGL2。\n\n安卓请更新「Android System WebView」，或换 Chrome。');
+  return;
+}
+
+function compile(type, src, tag) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(s);
+    fail(tag + ' 编译失败：\n' + log);
+    throw new Error(log);
+  }
+  return s;
+}
+
+function program(vsSrc, fsSrc, tag) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER,   vsSrc, tag + '.vs'));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc, tag + '.fs'));
+  gl.bindAttribLocation(p, 0, 'aPos');
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    fail(tag + ' 链接失败：\n' + gl.getProgramInfoLog(p));
+    throw new Error(tag);
+  }
+  return p;
+}
+
+const progScene = program(shaderSrc('vs'), shaderSrc('fs'), '场景');
+const progPost  = program(shaderSrc('vs'), shaderSrc('fs-post'), '后处理');
+
+// 全屏三角形
+const vao = gl.createVertexArray();
+gl.bindVertexArray(vao);
+const vbo = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+function locations(prog, names) {
+  const o = {};
+  names.forEach(n => { o[n] = gl.getUniformLocation(prog, n); });
+  return o;
+}
+
+const US = locations(progScene, [
+  'uRes', 'uCamPos', 'uCamRight', 'uCamUp', 'uCamFwd', 'uTanHalf',
+  'uHeight', 'uKx', 'uKy', 'uDisp', 'uSetbackY', 'uSetback',
+  'uVoidX', 'uVoidY', 'uVoidR', 'uVoidH', 'uGlass', 'uExpo',
+  'uTexConcColor', 'uTexConcRough', 'uTexConcNormal',
+  'uTexMetalColor', 'uTexMetalRough', 'uTexMetalNormal', 'uTexMetalMetal',
+  'uTexScale', 'uTexGain', 'uTexOn', 'uBump',
+  'uMirror', 'uMirrorOn', 'uMirrorTex', 'uMirrorRes'
+]);
+
+const UP = locations(progPost, ['uScene', 'uOut', 'uTexel', 'uSharp', 'uSS', 'uVig', 'uGrain']);
+
+// 采样器固定绑定：0–3 基础贴图，4 场景，5 镜面，6–8 法线/金属度
+gl.useProgram(progScene);
+gl.uniform1i(US.uTexConcColor,  0);
+gl.uniform1i(US.uTexConcRough,  1);
+gl.uniform1i(US.uTexMetalColor, 2);
+gl.uniform1i(US.uTexMetalRough, 3);
+gl.uniform1i(US.uMirrorTex,     5);
+gl.uniform1i(US.uTexConcNormal, 6);
+gl.uniform1i(US.uTexMetalNormal, 7);
+gl.uniform1i(US.uTexMetalMetal, 8);
+gl.useProgram(progPost);
+gl.uniform1i(UP.uScene, 4);
+
+/* ==========================================================
+   2. 贴图
+   ========================================================== */
+const TEX_SIZE = 1024;
+const TEX_SCALE = 1.8;
+const TEX_GAIN  = 1.05;   // ambientCG albedo 偏暗，整体提亮（别太高，会把立面打白）
+const TEX_FILES = {
+  concColor:  'Concrete031_2K-PNG_Color.png',
+  concRough:  'Concrete031_2K-PNG_Roughness.png',
+  concNormal: 'Concrete031_2K-PNG_NormalGL.png',
+  metalColor: 'Metal009_2K-PNG_Color.png',
+  metalRough: 'Metal009_2K-PNG_Roughness.png',
+  metalNormal:'Metal009_2K-PNG_NormalGL.png',
+  metalMetal: 'Metal009_2K-PNG_Metalness.png',
+  concAO:     'Concrete031_2K-PNG_AmbientOcclusion.png',
+};
+// 依次尝试：本文件同目录下的 ambientCG/、tex/，最后是旧脚本映射的 tex/
+const TEX_BASES = ['ambientCG/', 'tex/'];
+
+let texReady = false, texOn = false;
+
+function setTexStatus(txt) {
+  const el = document.getElementById('v-tex');
+  if (el) el.textContent = txt;
+}
+
+function loadImage(url) {
+  return new Promise((ok, bad) => {
+    const img = new Image();
+    img.onload = () => ok(img);
+    img.onerror = () => bad(new Error(url));
+    img.src = url;
+  });
+}
+
+function fitSize(img, size) {
+  const m = Math.max(img.width, img.height);
+  if (m <= size) return img;
+  const s = size / m;
+  const c = document.createElement('canvas');
+  c.width  = Math.max(1, Math.round(img.width  * s));
+  c.height = Math.max(1, Math.round(img.height * s));
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
+
+function uploadTex(src, unit, srgb) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0,
+                srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8,
+                gl.RGBA, gl.UNSIGNED_BYTE, src);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  const an = gl.getExtension('EXT_texture_filter_anisotropic');
+  if (an) {
+    const mx = gl.getParameter(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+    gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, mx));
+  }
+  return t;
+}
+
+async function loadTextures() {
+  if (texReady) return true;
+  setTexStatus('加载中…');
+
+  // 必需：颜色 + 粗糙度；可选：法线 / 金属度（缺了也能跑，只是没那么立体）
+  const NEED = [
+    ['concColor', 0, true], ['concRough', 1, false],
+    ['metalColor', 2, true], ['metalRough', 3, false],
+  ];
+  const OPT = [
+    ['concNormal', 6, false], ['metalNormal', 7, false], ['metalMetal', 8, false],
+  ];
+
+  for (const base of TEX_BASES) {
+    try {
+      const imgs = await Promise.all(NEED.map(n => loadImage(base + TEX_FILES[n[0]])));
+      NEED.forEach((n, i) => uploadTex(fitSize(imgs[i], TEX_SIZE), n[1], n[2]));
+
+      // 可选贴图：逐个加载，失败就用平坦法线兜底
+      let gotAny = false;
+      for (const [key, unit] of OPT) {
+        try {
+          const im = await loadImage(base + TEX_FILES[key]);
+          uploadTex(fitSize(im, TEX_SIZE), unit, false);
+          gotAny = true;
+        } catch (e) {
+          const flat = gl.createTexture();
+          gl.activeTexture(gl.TEXTURE0 + unit);
+          gl.bindTexture(gl.TEXTURE_2D, flat);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+                        new Uint8Array([128, 128, 255, 255]));
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        }
+      }
+
+      gl.useProgram(progScene);
+      gl.uniform1f(US.uTexScale, TEX_SCALE);
+      gl.uniform1f(US.uTexGain,  TEX_GAIN);
+      gl.uniform1f(US.uBump,     gotAny ? 0.6 : 0.0);
+      texReady = true;
+      texOn = true;
+      gl.uniform1f(US.uTexOn, 1.0);
+      setTexStatus(gotAny ? '已加载' : '已加载（无法线）');
+      const b = document.getElementById('b-tex');
+      if (b) { b.classList.add('on'); b.textContent = '贴图 开'; }
+      return true;
+    } catch (e) {
+      // 换下一个目录继续试
+    }
+  }
+
+  setTexStatus('未加载（程序化材质）');
+  console.warn('[贴图] 没找到 ambientCG 贴图。把本文件放到解压后的「声 · 画」文件夹里，' +
+               '用 python -m http.server 起服务再打开。');
+  return false;
+}
+
+/* ==========================================================
+   3. 相机
+   ========================================================== */
+const cam = {
+  theta: 0.42, phi: 0.17, dist: 5.2,
+  target: [0.0, 1.25, 0.0],
+  fov: 38 * Math.PI / 180
+};
+const CAM_DEFAULT = { theta: 0.42, phi: 0.17, dist: 5.2 };
+
+function camBasis() {
+  const cp = Math.cos(cam.phi), sp = Math.sin(cam.phi);
+  const pos = [
+    cam.target[0] + cam.dist * cp * Math.sin(cam.theta),
+    cam.target[1] + cam.dist * sp,
+    cam.target[2] + cam.dist * cp * Math.cos(cam.theta)
+  ];
+  let f = [cam.target[0] - pos[0], cam.target[1] - pos[1], cam.target[2] - pos[2]];
+  const fl = Math.hypot(f[0], f[1], f[2]) || 1;
+  f = [f[0] / fl, f[1] / fl, f[2] / fl];
+
+  let r = [-f[2], 0, f[0]];
+  const rl = Math.hypot(r[0], r[1], r[2]) || 1;
+  r = [r[0] / rl, r[1] / rl, r[2] / rl];
+
+  const u = [
+    r[1] * f[2] - r[2] * f[1],
+    r[2] * f[0] - r[0] * f[2],
+    r[0] * f[1] - r[1] * f[0]
+  ];
+  return { pos, f, r, u };
+}
+
+/* ==========================================================
+   4. 参数 + 音频特征
+   ========================================================== */
+const P = {
+  height: 2.0, kx: 20, ky: 14, disp: 0.05,
+  setbackY: 0.72, setback: 0.13,
+  voidX: -0.14, voidY: 0.705, voidR: 0.30, voidH: 0.085,
+  glass: 0.62, expo: 0.9
+};
+const P_TARGET = Object.assign({}, P);
+
+let srcMode = 'demo';
+let audioCtx = null, analyser = null, freq = null, timeBuf = null;
+let prevMag = null;
+
+const FEAT   = { cent: 0, loud: 0, pitch: 0, flat: 0, flux: 0, low: 0 };
+const FEAT_T = { cent: 0, loud: 0, pitch: 0, flat: 0, flux: 0, low: 0 };
+
+const clamp01 = v => (v < 0 ? 0 : (v > 1 ? 1 : v));
+const follow = (cur, tgt, up, dn) => cur + (tgt - cur) * (tgt > cur ? up : dn);
+
+const AC = new Float32Array(1024);
+
+function estimatePitch(buf, sr) {
+  const N = Math.min(buf.length, 1024);
+  let rms = 0;
+  for (let i = 0; i < N; i++) rms += buf[i] * buf[i];
+  rms = Math.sqrt(rms / N);
+  if (rms < 0.008) return 0;
+
+  const thres = 0.2 * rms;
+  let a = 0, b = N - 1;
+  for (let i = 0; i < N / 2; i++) if (Math.abs(buf[i]) < thres) { a = i; break; }
+  for (let i = 1; i < N / 2; i++) if (Math.abs(buf[N - i]) < thres) { b = N - i; break; }
+  const seg = buf.subarray(a, Math.max(a + 128, b));
+  const n = seg.length;
+
+  const ac = AC;
+  for (let lag = 0; lag < n; lag++) {
+    let sum = 0;
+    for (let i = 0; i < n - lag; i++) sum += seg[i] * seg[i + lag];
+    ac[lag] = sum;
+  }
+  let d = 0;
+  while (d < n - 1 && ac[d] > ac[d + 1]) d++;
+  let best = -1, pos = -1;
+  for (let i = d; i < n; i++) if (ac[i] > best) { best = ac[i]; pos = i; }
+  if (pos <= 0) return 0;
+
+  let T = pos;
+  if (pos > 0 && pos < n - 1) {
+    const y0 = ac[pos - 1], y1 = ac[pos], y2 = ac[pos + 1];
+    const den = y0 + y2 - 2 * y1;
+    if (Math.abs(den) > 1e-9) T = pos - (y2 - y0) / (2 * den);
+  }
+  const f0 = sr / T;
+  return (f0 > 60 && f0 < 1500) ? f0 : 0;
+}
+
+async function startMic() {
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') await audioCtx.resume();
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+  });
+  const src = audioCtx.createMediaStreamSource(stream);
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 2048;
+  analyser.smoothingTimeConstant = 0.55;
+  src.connect(analyser);
+  const mute = audioCtx.createGain();
+  mute.gain.value = 0;
+  analyser.connect(mute);
+  mute.connect(audioCtx.destination);
+  freq = new Uint8Array(analyser.frequencyBinCount);
+  timeBuf = new Float32Array(analyser.fftSize);
+  srcMode = 'mic';
+}
+
+function readAudio() {
+  if (!analyser) return;
+  analyser.getByteFrequencyData(freq);
+  analyser.getFloatTimeDomainData(timeBuf);
+
+  const sr = audioCtx.sampleRate;
+  const binHz = sr / analyser.fftSize;
+  const nBin = freq.length;
+
+  let msum = 0, wsum = 0, logSum = 0, linSum = 0, cnt = 0;
+  for (let i = 1; i < nBin; i++) {
+    const m = freq[i] / 255;
+    msum += m;
+    wsum += m * i * binHz;
+    if (m > 0.012) { logSum += Math.log(m); linSum += m; cnt++; }
+  }
+  const cent = msum > 1e-6 ? wsum / msum : 300;
+  const flat = (cnt > 4 && linSum > 0) ? Math.exp(logSum / cnt) / (linSum / cnt) : 0;
+
+  if (!prevMag) prevMag = new Float32Array(nBin);
+  let flux = 0;
+  for (let i = 1; i < nBin; i++) {
+    const m = freq[i] / 255;
+    const d = m - prevMag[i];
+    if (d > 0) flux += d;
+    prevMag[i] = m;
+  }
+  flux /= nBin;
+
+  let s2 = 0;
+  for (let i = 0; i < timeBuf.length; i++) s2 += timeBuf[i] * timeBuf[i];
+  const rms = Math.sqrt(s2 / timeBuf.length);
+
+  const f0 = estimatePitch(timeBuf, sr);
+
+  const k500 = Math.min(nBin - 1, Math.round(500 / binHz));
+  let lowE = 0, allE = 0;
+  for (let i = 1; i < nBin; i++) {
+    const m = freq[i] / 255;
+    allE += m;
+    if (i <= k500) lowE += m;
+  }
+  const lowR = allE > 1e-6 ? lowE / allE : 0;
+
+  FEAT_T.cent  = clamp01(Math.log2(Math.max(cent, 30) / 30) / Math.log2(12000 / 30));
+  FEAT_T.loud  = clamp01((20 * Math.log10(rms + 1e-9) + 55) / 50);
+  FEAT_T.pitch = clamp01(Math.log2(Math.max(f0, 60) / 60) / Math.log2(1200 / 60));
+  FEAT_T.flat  = clamp01(flat);
+  FEAT_T.flux  = clamp01(flux * 12);
+  FEAT_T.low   = clamp01(lowR);
+
+  FEAT.cent  = follow(FEAT.cent,  FEAT_T.cent,  0.50, 0.10);
+  FEAT.loud  = follow(FEAT.loud,  FEAT_T.loud,  0.60, 0.08);
+  FEAT.pitch = follow(FEAT.pitch, FEAT_T.pitch, 0.35, 0.06);
+  FEAT.flat  = follow(FEAT.flat,  FEAT_T.flat,  0.30, 0.05);
+  FEAT.flux  = follow(FEAT.flux,  FEAT_T.flux,  0.75, 0.20);
+  FEAT.low   = follow(FEAT.low,   FEAT_T.low,   0.25, 0.05);
+}
+
+function mapFeatures() {
+//音频映射不要了                          
+P_TARGET.glass   = 0.35 + 0.45 * FEAT.cent;         
+P_TARGET.disp    = 0.004 + 0.030 * FEAT.flat;       
+P_TARGET.setback = 0.04 + 0.16 * FEAT.flux;         
+P_TARGET.height  = 1.40 + 0.90 * FEAT.pitch;        
+P_TARGET.expo    = 0.78 + 0.35 * FEAT.loud;         
+}
+
+function demoAudio(t) {
+  FEAT.cent  = 0.5 + 0.5 * Math.sin(t * 0.35);
+  FEAT.loud  = 0.5 + 0.5 * Math.sin(t * 0.23 + 1.1);
+  FEAT.pitch = 0.5 + 0.5 * Math.sin(t * 0.17);
+  FEAT.flat  = 0.5 + 0.5 * Math.sin(t * 0.50);
+  FEAT.flux  = Math.pow(Math.max(0, Math.sin(t * 2.10)), 3);
+  FEAT.low   = 0.5 + 0.5 * Math.sin(t * 0.31 + 2.0);
+  mapFeatures();
+}
+
+/* ==========================================================
+   5. 尺寸 / 渲染目标
+   ========================================================== */
+const MAXPIX = 3.2e6;      // 输出像素预算：4K 屏也不会把 GPU 拖死
+let canvasW = 0, canvasH = 0;
+let sceneW  = 0, sceneH  = 0;
+let renderScale = 1.0;     // 场景内部渲染比例（相对输出）
+let qualityCap  = 1.0;     // 画质档上限
+let adaptive    = true;
+let sharp       = 0.10;
+
+/* 调试/演示用：?scale=1.75 固定渲染比例（关掉自适应） */
+(function () {
+  const q = new URLSearchParams(location.search);
+  const sp = parseFloat(q.get('scale'));
+  if (sp > 0.3 && sp <= 2.0) {
+    renderScale = sp;
+    qualityCap  = Math.max(sp, 0.55);
+    adaptive    = false;
+  }
+})();
+
+const extFloat = gl.getExtension('EXT_color_buffer_float');
+const TEX_IFMT  = extFloat ? gl.RGBA16F : gl.RGBA8;
+const TEX_TYPE  = extFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+
+const fbo    = gl.createFramebuffer();
+let sceneTex = null;
+
+/* 镜面倒影：半分辨率的第二个渲染目标（需要浮点才能存线性 HDR） */
+const haveMirror = !!extFloat;
+const mirrorFbo  = gl.createFramebuffer();
+let mirrorTex = null, mirrorW = 0, mirrorH = 0;
+
+function makeTex(tex, w, h, unit) {
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, TEX_IFMT, w, h, 0, gl.RGBA, TEX_TYPE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+
+function resizeTargets() {
+  let w = Math.max(2, Math.round(canvasW * renderScale));
+  let h = Math.max(2, Math.round(canvasH * renderScale));
+  const MAX_SCENE_PIX = 8.0e6;              // 超采样时也别把显存/带宽吃满
+  if (w * h > MAX_SCENE_PIX) {
+    const s = Math.sqrt(MAX_SCENE_PIX / (w * h));
+    w = Math.round(w * s);
+    h = Math.round(h * s);
+  }
+  if (w === sceneW && h === sceneH && sceneTex) return;
+  sceneW = w; sceneH = h;
+
+  if (!sceneTex) sceneTex = gl.createTexture();
+  makeTex(sceneTex, sceneW, sceneH, 4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
+                          gl.TEXTURE_2D, sceneTex, 0);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+    fail('离屏渲染目标不可用（' + (extFloat ? 'RGBA16F' : 'RGBA8') + '）');
+  }
+
+  // 镜面目标：一半分辨率够用（倒影本来就是糊的）
+  mirrorW = Math.max(2, Math.round(sceneW * 0.5));
+  mirrorH = Math.max(2, Math.round(sceneH * 0.5));
+  if (!mirrorTex) mirrorTex = gl.createTexture();
+  makeTex(mirrorTex, mirrorW, mirrorH, 5);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, mirrorFbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
+                          gl.TEXTURE_2D, mirrorTex, 0);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+    // 没有浮点附件就退回“只反射天空”的老效果
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    console.warn('[倒影] 镜面目标创建失败，退回无倒影');
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+
+function layout() {
+  const cw = Math.max(2, cvs.clientWidth  || window.innerWidth);
+  const ch = Math.max(2, cvs.clientHeight || window.innerHeight);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let w = Math.round(cw * dpr);
+  let h = Math.round(ch * dpr);
+  if (w * h > MAXPIX) {
+    const s = Math.sqrt(MAXPIX / (w * h));
+    w = Math.round(w * s);
+    h = Math.round(h * s);
+  }
+  if (w === canvasW && h === canvasH) return;
+  canvasW = w; canvasH = h;
+  cvs.width = w; cvs.height = h;   // 只在尺寸真的变了才写，避免每帧重排
+  resizeTargets();
+}
+
+/* 只在真正变化时重建，不在主循环里读 clientWidth */
+new ResizeObserver(() => layout()).observe(cvs);
+window.addEventListener('orientationchange', () => setTimeout(layout, 150));
+
+/* ----------------------------------------------------------
+   GPU 计时器：判断“还有没有余量”必须看 GPU 真实耗时。
+   用帧间隔判断在 60Hz 垂直同步下永远等于 16.7ms，
+   分不清“刚好 60 帧”和“轻松 200 帧”——原版就是这样只降不升的。
+   ---------------------------------------------------------- */
+const tqExt = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+let qPending = [];
+let gpuMs = 0;
+
+function tqBegin() {
+  if (!tqExt || qPending.length > 2) return null;
+  const q = gl.createQuery();
+  gl.beginQuery(tqExt.TIME_ELAPSED_EXT, q);
+  return q;
+}
+
+function tqEnd(q) {
+  if (!q) return;
+  gl.endQuery(tqExt.TIME_ELAPSED_EXT);
+  qPending.push(q);
+}
+
+function tqPoll() {
+  if (!tqExt) return;
+  const disjoint = gl.getParameter(tqExt.GPU_DISJOINT_EXT);
+  while (qPending.length) {
+    const q = qPending[0];
+    if (!gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) break;
+    if (!disjoint) {
+      const ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+      if (ms > 0 && ms < 200) gpuMs = gpuMs ? gpuMs * 0.8 + ms * 0.2 : ms;
+    }
+    gl.deleteQuery(q);
+    qPending.shift();
+  }
+}
+
+/* ==========================================================
+   6. 交互
+   ========================================================== */
+const pointers = new Map();
+const pinch = { d: 0, dist: 0 };
+
+cvs.addEventListener('pointerdown', e => {
+  cvs.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinch.d = Math.hypot(a.x - b.x, a.y - b.y);
+    pinch.dist = cam.dist;
+  }
+});
+
+cvs.addEventListener('pointermove', e => {
+  const p = pointers.get(e.pointerId);
+  if (!p) return;
+
+  const dx = e.clientX - p.x;
+  const dy = e.clientY - p.y;
+  p.x = e.clientX;
+  p.y = e.clientY;
+
+  if (pointers.size === 1) {
+    cam.theta -= dx * 0.006;
+    cam.phi = Math.min(1.15, Math.max(-0.12, cam.phi + dy * 0.005));
+  } else if (pointers.size === 2 && pinch.d > 0) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1);
+    cam.dist = Math.min(14, Math.max(2.2, pinch.dist * (pinch.d / d)));
+  }
+});
+
+function endPointer(e) {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinch.d = 0;
+}
+cvs.addEventListener('pointerup', endPointer);
+cvs.addEventListener('pointercancel', endPointer);
+
+cvs.addEventListener('wheel', e => {
+  e.preventDefault();
+  cam.dist = Math.min(14, Math.max(2.2, cam.dist + e.deltaY * 0.0022));
+}, { passive: false });
+
+/* ==========================================================
+   7. 主循环
+   ========================================================== */
+const elFps   = document.getElementById('v-fps');
+const elMs    = document.getElementById('v-ms');
+const elRes   = document.getElementById('v-res');
+const elOut   = document.getElementById('v-out');
+const elScale = document.getElementById('v-scale');
+const elSharp = document.getElementById('v-sharp');
+const elSrc   = document.getElementById('v-src');
+const elFeat  = document.getElementById('v-feat');
+
+let last = performance.now();
+let t0   = performance.now();
+let acc = 0, frames = 0, fps = 0, msAvg = 0;
+let perfAcc = 0, perfN = 0;
+let warmup = 40;
+
+function setSceneUniforms(c, w, h, mirror) {
+  gl.uniform2f(US.uRes, w, h);
+  gl.uniform3f(US.uCamPos, c.pos[0], c.pos[1], c.pos[2]);
+  gl.uniform3f(US.uCamRight, c.r[0], c.r[1], c.r[2]);
+  gl.uniform3f(US.uCamUp, c.u[0], c.u[1], c.u[2]);
+  gl.uniform3f(US.uCamFwd, c.f[0], c.f[1], c.f[2]);
+  gl.uniform1f(US.uTanHalf, Math.tan(cam.fov * 0.5));
+
+  gl.uniform1f(US.uHeight, P.height);
+  gl.uniform1f(US.uKx, P.kx);
+  gl.uniform1f(US.uKy, P.ky);
+  gl.uniform1f(US.uDisp, P.disp);
+  gl.uniform1f(US.uSetbackY, P.setbackY);
+  gl.uniform1f(US.uSetback, P.setback);
+  gl.uniform1f(US.uVoidX, P.voidX);
+  gl.uniform1f(US.uVoidY, P.voidY);
+  gl.uniform1f(US.uVoidR, P.voidR);
+  gl.uniform1f(US.uVoidH, P.voidH);
+  gl.uniform1f(US.uGlass, P.glass);
+  gl.uniform1f(US.uExpo, P.expo);
+
+  gl.uniform1f(US.uMirror, mirror);
+  gl.uniform1f(US.uMirrorOn, (mirror < 0.5 && haveMirror && qualityCap >= 0.8) ? 1.0 : 0.0);
+  gl.uniform2f(US.uMirrorRes, mirrorW, mirrorH);
+}
+
+function drawScene(now) {
+  const dtRaw = (now - last) / 1000;
+  last = now;
+  const dt = Math.min(dtRaw, 0.1);
+  const t = (now - t0) / 1000;
+
+  if (srcMode === 'mic') { readAudio(); mapFeatures(); } else { demoAudio(t); }
+
+  // 与帧率无关的指数平滑：低帧率时不会“跳”，高帧率时也不会过冲
+  const k = 1 - Math.exp(-dt * 6);
+  for (const key in P) P[key] += (P_TARGET[key] - P[key]) * k;
+
+  const cb = camBasis();
+  const tq = tqBegin();
+
+  /* ---- 镜面 pass：相机翻到地面以下，只画建筑和天空 ---- */
+  if (haveMirror && qualityCap >= 0.8) {
+    const mb = {
+      pos: [cb.pos[0], -cb.pos[1], cb.pos[2]],
+      f:   [cb.f[0],   -cb.f[1],   cb.f[2]],
+      r:   cb.r,
+      u:   [cb.u[0],   -cb.u[1],   cb.u[2]]
+    };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, mirrorFbo);
+    gl.viewport(0, 0, mirrorW, mirrorH);
+    gl.useProgram(progScene);
+    gl.bindVertexArray(vao);
+    // 渲染目标不能同时被采样，先解绑 5 号单元
+    gl.activeTexture(gl.TEXTURE0 + 5);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    setSceneUniforms(mb, mirrorW, mirrorH, 1.0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindTexture(gl.TEXTURE_2D, mirrorTex);
+  }
+
+  /* ---- 场景 pass：画到离屏纹理（可以是低分辨率）---- */
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.viewport(0, 0, sceneW, sceneH);
+  gl.useProgram(progScene);
+  gl.bindVertexArray(vao);
+  setSceneUniforms(cb, sceneW, sceneH, 0.0);
+
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  /* ---- 后处理 pass：锐化上采样 + 暗角 + 抖动，画到屏幕 ---- */
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvasW, canvasH);
+  gl.useProgram(progPost);
+  gl.bindVertexArray(vao);
+
+  gl.activeTexture(gl.TEXTURE0 + 4);
+  gl.bindTexture(gl.TEXTURE_2D, sceneTex);
+  gl.uniform2f(UP.uOut, canvasW, canvasH);
+  gl.uniform2f(UP.uTexel, 1 / sceneW, 1 / sceneH);
+  gl.uniform1f(UP.uSharp, sharp);
+  gl.uniform1f(UP.uSS, renderScale);
+  gl.uniform1f(UP.uVig, 0.32);
+  gl.uniform1f(UP.uGrain, 0.010);
+
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  tqEnd(tq);
+  tqPoll();
+  acc += dt; frames++;
+  msAvg += (Math.min(dtRaw, 0.5) * 1000 - msAvg) * 0.1;
+
+  if (acc > 0.5 || frames >= 60) {
+    if (acc > 0.05) fps = Math.round(frames / acc);
+    elFps.textContent = fps;
+    elMs.textContent = msAvg.toFixed(1) + ' ms' + (tqExt ? '　GPU ' + gpuMs.toFixed(1) : '');
+    elRes.textContent = sceneW + '×' + sceneH;
+    elOut.textContent = canvasW + '×' + canvasH;
+    elScale.textContent = renderScale.toFixed(2);
+    elSharp.textContent = sharp.toFixed(2);
+    elSrc.textContent = srcMode;
+    elFeat.textContent =
+      `质心 ${(FEAT.cent * 100) | 0}　响度 ${(FEAT.loud * 100) | 0}　音高 ${(FEAT.pitch * 100) | 0}` +
+      `　噪声 ${(FEAT.flat * 100) | 0}　通量 ${(FEAT.flux * 100) | 0}　低频 ${(FEAT.low * 100) | 0}`;
+    acc = 0; frames = 0;
+  }
+
+  /* ---- 自适应分辨率：用 GPU 真实耗时判断，不用被 vsync 夹住的帧间隔 ---- */
+  if (adaptive && tqExt) {
+    if (warmup > 0) {
+      warmup--;
+    } else if (gpuMs > 0) {
+      if (gpuMs > 15.0 && renderScale > 0.55) {
+        renderScale = Math.max(0.55, renderScale * 0.85);
+        resizeTargets();
+        warmup = 12;
+      } else if (gpuMs < 8.0 && renderScale < qualityCap) {
+        renderScale = Math.min(qualityCap, renderScale * 1.06);
+        resizeTargets();
+        warmup = 40;
+      }
+    }
+  }
+
+  // 降得越多，锐化补得越狠（补偿上采样的软）；超采样时不需要锐化
+  const want = renderScale >= 1.0
+    ? 0.15
+    : clamp01((1 / renderScale - 1) * 1.1) * 0.70 + 0.08;
+  sharp += (want - sharp) * 0.15;
+
+  requestAnimationFrame(drawScene);
+}
+
+/* ==========================================================
+   8. 按钮
+   ========================================================== */
+document.getElementById('b-mic').addEventListener('click', async e => {
+  const b = e.currentTarget;
+  if (srcMode === 'mic') {
+    srcMode = 'demo';
+    b.classList.remove('on');
+    b.textContent = '开启麦克风';
+    return;
+  }
+  try {
+    await startMic();
+    b.classList.add('on');
+    b.textContent = '麦克风已开';
+  } catch (err) {
+    fail('麦克风失败：' + err.message);
+  }
+});
+
+document.getElementById('b-auto').addEventListener('click', e => {
+  adaptive = !adaptive;
+  e.currentTarget.classList.toggle('on', adaptive);
+  warmup = 20;
+});
+
+const QUALITY = [
+  { cap: 1.00, name: '高清' },
+  { cap: 1.40, name: '超清' },
+  { cap: 0.85, name: '均衡' },
+  { cap: 0.70, name: '流畅' }
+];
+let qIdx = 0;
+document.getElementById('b-quality').addEventListener('click', e => {
+  qIdx = (qIdx + 1) % QUALITY.length;
+  qualityCap = QUALITY[qIdx].cap;
+  e.currentTarget.textContent = '画质 ' + QUALITY[qIdx].name;
+  renderScale = Math.min(renderScale, qualityCap);
+  resizeTargets();
+  warmup = 20;
+});
+
+document.getElementById('b-tex').addEventListener('click', async e => {
+  const b = e.currentTarget;
+  if (!texReady) {
+    const ok = await loadTextures();
+    b.classList.toggle('on', ok);
+    b.textContent = ok ? '贴图 开' : '贴图 关';
+    return;
+  }
+  texOn = !texOn;
+  gl.useProgram(progScene);
+  gl.uniform1f(US.uTexOn, texOn ? 1.0 : 0.0);
+  b.classList.toggle('on', texOn);
+  b.textContent = texOn ? '贴图 开' : '贴图 关';
+});
+
+document.getElementById('b-reset').addEventListener('click', () => {
+  cam.theta = CAM_DEFAULT.theta;
+  cam.phi = CAM_DEFAULT.phi;
+  cam.dist = CAM_DEFAULT.dist;
+});
+
+
+
+layout();
+loadTextures();
+
+if (!tqExt) {
+  adaptive = false;
+  const b = document.getElementById('b-auto');
+  b.classList.remove('on');
+  b.textContent = '自适应 不可用';
+  b.disabled = true;
+}
+
+requestAnimationFrame(drawScene);
+
+})();
+</script>
+</body>
+</html>

@@ -88,3 +88,38 @@ button:disabled{opacity:.45;cursor:not-allowed}
 @media (prefers-reduced-motion:reduce){
   button{transition:none}
 }
+
+
+/* ==========================================================
+   模式选择页
+   ========================================================== */
+#modepick{position:fixed;inset:0;z-index:20;display:flex;align-items:center;
+  justify-content:center;
+  background:radial-gradient(ellipse at 50% 38%,#131c29 0%,#04060b 72%);
+  transition:opacity .38s ease,visibility .38s ease}
+#modepick.hide{opacity:0;visibility:hidden;pointer-events:none}
+
+.mp-inner{text-align:center;padding:20px}
+.mp-inner h1{font-size:34px;font-weight:300;letter-spacing:.5em;
+  color:#cfe6ff;margin-bottom:8px;text-shadow:0 2px 24px rgba(120,170,230,.45)}
+.mp-sub{color:#5f86b3;font-size:12px;letter-spacing:.35em;margin-bottom:40px}
+
+.mp-modes{display:flex;gap:22px;justify-content:center;flex-wrap:wrap}
+.mp-card{width:238px;padding:28px 22px;border-radius:15px;cursor:pointer;
+  background:rgba(18,26,42,.82);border:1px solid rgba(140,190,255,.22);
+  display:flex;flex-direction:column;gap:12px;text-align:center;
+  transition:transform .2s ease,border-color .2s ease,background .2s ease,box-shadow .2s ease}
+.mp-card:hover{transform:translateY(-4px);border-color:rgba(140,190,255,.75);
+  background:rgba(28,44,70,.92);box-shadow:0 14px 36px rgba(60,120,220,.28)}
+.mp-card:active{transform:translateY(-1px)}
+.mp-name{font-size:19px;color:#dcecff;letter-spacing:.28em;font-weight:600}
+.mp-desc{font-size:11px;color:#5f86b3;line-height:1.9}
+
+.mp-hint{margin-top:30px;font-size:11px;color:#3f5a78;letter-spacing:.1em}
+
+@media (max-width:560px){
+  .mp-inner h1{font-size:24px;letter-spacing:.3em}
+  .mp-card{width:min(80vw,240px);padding:20px 16px}
+  .mp-sub{margin-bottom:26px}
+  .mp-hint{display:none}
+}

@@ -23,7 +23,9 @@ import urllib.parse
 import webbrowser
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ENTRY = "arch-webgl.html"
+# 入口：优先新版 Three.js 版，回退到 SDF 版
+ENTRY = next((f for f in ("arch-three.html", "arch-webgl.html")
+              if os.path.isfile(os.path.join(HERE, f))), "arch-webgl.html")
 NEED = "Concrete031_2K-PNG_Color.png"
 
 MIME_EXTRA = {
@@ -92,15 +94,36 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             sys.stderr.write("  [%s] %s\n" % (args[1], args[0]))
 
 
-def free_port(start):
+class DualStackServer(socketserver.ThreadingTCPServer):
+    """同时监听 IPv6(::) 与 IPv4。
+    Windows 上 localhost 常先解析成 ::1，只绑 127.0.0.1 会导致「拒绝连接」。"""
+    address_family = socket.AF_INET6
+    daemon_threads = True
+
+    def server_bind(self):
+        try:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except OSError:
+            pass
+        super().server_bind()
+
+
+def make_server(port):
+    """优先双栈；系统不支持 IPv6 时退回 IPv4 全网卡。"""
+    socketserver.TCPServer.allow_reuse_address = True
+    try:
+        return DualStackServer(("::", port), Handler), True
+    except OSError:
+        return socketserver.ThreadingTCPServer(("0.0.0.0", port), Handler), False
+
+
+def open_server(start):
     for port in range(start, start + 30):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
+        try:
+            srv, dual = make_server(port)
+            return srv, port, dual
+        except OSError:
+            continue
     raise SystemExit("找不到可用端口，换个起始端口试试")
 
 
@@ -111,9 +134,10 @@ def main():
     want = int(args[0]) if args and args[0].isdigit() else 8000
     explicit = args[1] if len(args) > 1 else None
 
-    port = free_port(want)
+    srv, port, dual = open_server(want)
     Handler.tex_dir, why = find_tex_dir(explicit)
-    url = "http://localhost:%d/" % port
+    url = "http://127.0.0.1:%d/" % port
+    url2 = "http://localhost:%d/" % port
 
     print("=" * 66)
     print("  声 · 画  ·  本地预览")
@@ -133,7 +157,12 @@ def main():
         print("  [警告] 同目录下没找到 %s" % ENTRY)
 
     print("-" * 66)
-    print("  打开地址 : %s" % url)
+    print("  监听     : %s" % ("IPv6+IPv4 双栈" if dual else "仅 IPv4"))
+    print("  入口文件 : %s" % ENTRY)
+    print("  打开地址 : %s   ← 推荐" % url)
+    print("             %s" % url2)
+    if ENTRY != "arch-three.html":
+        print("  (若想打开新版：%sarch-three.html )" % url)
     print("  贴图测试 : %stex/%s" % (url, NEED))
     print("  退出     : Ctrl+C")
     print("=" * 66)
@@ -141,12 +170,12 @@ def main():
     if not no_open:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
 
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.ThreadingTCPServer(("127.0.0.1", port), Handler) as httpd:
-        try:
-            httpd.serve_forever()
-        except KeyboardInterrupt:
-            print("\n  已停止")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n  已停止")
+    finally:
+        srv.server_close()
 
 
 if __name__ == "__main__":
