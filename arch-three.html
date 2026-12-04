@@ -1011,6 +1011,93 @@ function buildSkyline() {
   console.info('[剪影] 340 个远景体量');
 }
 
+/* ==========================================================
+   方案 A：Kenney 整栋绘制
+   画布上的 4 栋 = 直接取 Kenney 模型，音频驱动体量 + 施工出场
+   模型原点归到底面中心，scale.y 从 0 开始 = 从地里长出来
+   ========================================================== */
+const penGroup = new THREE.Group();
+penGroup.visible = false;
+penGroup.position.y = 0.058;          // 抬到画布表面
+root.add(penGroup);
+
+const PEN_SLOTS = [
+  { x: -1.02, z: -1.02, h: 2.00, w: 1.05, seed: 1.3 },
+  { x:  1.02, z: -0.92, h: 2.40, w: 0.95, seed: 2.7 },
+  { x: -0.92, z:  1.02, h: 1.72, w: 1.10, seed: 3.9 },
+  { x:  1.02, z:  1.02, h: 1.40, w: 0.90, seed: 5.1 },
+];
+
+/* 画笔库：商业 + 工业混合 */
+const PEN_POOL = [
+  [KN_COM, 'building-b'],        [KN_COM, 'building-d'],
+  [KN_COM, 'building-g'],        [KN_COM, 'building-i'],
+  [KN_COM, 'building-skyscraper-a'], [KN_COM, 'building-skyscraper-c'],
+  [KN_COM, 'building-skyscraper-e'], [KN_COM, 'building-l'],
+  [KN_IND, 'building-c'],        [KN_IND, 'building-h'],
+  [KN_IND, 'building-j'],        [KN_IND, 'building-n'],
+  [KN_IND, 'building-q'],        [KN_IND, 'building-t'],
+];
+
+const PEN = [];
+let penReady = false;
+
+function buildPens() {
+  if (penReady) return;
+  penReady = true;
+  const loader = new GLTFLoader();
+  PEN_SLOTS.forEach((slot, i) => {
+    const pick = PEN_POOL[(i * 3 + Math.floor(h1(slot.seed * 2.7) * 5)) % PEN_POOL.length];
+    loader.loadAsync(pick[0] + pick[1] + '.glb').then(g => {
+      const m = g.scene;
+      /* 量原始包围盒，后面按目标高度/宽度归一 */
+      const bb = new THREE.Box3().setFromObject(m);
+      const rawH = Math.max(0.01, bb.max.y - bb.min.y);
+      const rawW = Math.max(0.01, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
+      m.position.y = -bb.min.y;                 // 底面归到 y=0
+      m.traverse(o => {
+        if (o.isMesh) {
+          o.castShadow = true;
+          o.receiveShadow = true;
+          if (o.material) { o.material.envMapIntensity = 0; o.material.needsUpdate = true; }
+        }
+      });
+      const wrap = new THREE.Group();
+      wrap.position.set(slot.x, 0, slot.z);
+      wrap.add(m);
+      penGroup.add(wrap);
+      PEN[i] = { wrap, mesh: m, rawH, rawW, slot };
+    }).catch(e => console.warn('[绘制] ' + pick[1], e && e.message));
+  });
+  console.info('[绘制] Kenney 整栋绘制 · ' + PEN_SLOTS.length + ' 个槽位');
+}
+
+function rebuildPens() {
+  const bH = easeBar(buildT, 0.10, 0.52);
+  for (let i = 0; i < PEN_SLOTS.length; i++) {
+    const p = PEN[i];
+    if (!p) continue;
+    const slot = p.slot;
+
+    /* 逐栋出场：每栋错开 0.16 */
+    const t0 = 0.08 + i * 0.15;
+    const ap = easeBar(buildT, t0, t0 + 0.30);
+    p.wrap.visible = ap > 0.01;
+    if (!p.wrap.visible) continue;
+
+    /* 高度：音高驱动；宽度：频谱平坦度驱动 */
+    const h = slot.h * (0.78 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
+    const w = slot.w * (0.86 + 0.30 * FEAT.flat);
+
+    const sy  = Math.max(0.001, h / p.rawH);
+    const sxz = w / p.rawW;
+    p.wrap.scale.set(sxz, sy, sxz);
+
+    /* 朝向：错开 + 随频谱通量轻微摆动 */
+    p.wrap.rotation.y = i * 0.72 + FEAT.flux * 0.30;
+  }
+}
+
 function buildCity() {
   if (cityReady) return;
   cityReady = true;
@@ -1362,7 +1449,13 @@ function rebuildOne(b, pix) {
 
 function rebuildBuilding() {
   const pix = (mode === 'pixel');
-  for (const b of BUILDINGS) rebuildOne(b, pix);
+  if (pix) {
+    /* 像素风：Kenney 模型整栋绘制，程序化建筑完全不动 */
+    rebuildPens();
+  } else {
+    /* 写实：程序化 PBR 建筑 */
+    for (const b of BUILDINGS) rebuildOne(b, false);
+  }
   renderer.toneMappingExposure = 0.78 + 0.38 * (P.expo - 0.72) / 0.45;
 }
 
@@ -1666,6 +1759,9 @@ function setMode(m) {
   cityGroup.visible   = isPix;
   if (typeof roadGroup !== 'undefined') roadGroup.visible = isPix;
   if (typeof skylineGroup !== 'undefined') skylineGroup.visible = isPix;
+  /* 像素风：用 Kenney 整栋绘制；写实：用程序化建筑 */
+  if (typeof penGroup !== 'undefined') penGroup.visible = isPix;
+  buildingGroup.visible = !isPix;
   buildingGroup.position.y = isPix ? 0.058 : 0;   // 像素风抬到画布表面
   reflPlane.visible   = !isPix;                   // 像素风不做平面反射
 
@@ -1680,6 +1776,7 @@ function setMode(m) {
     fill.intensity = 0.45;
     renderer.toneMappingExposure = 1.02;
     buildCity();
+    buildPens();
     setTexStatus('像素风');
     /* 异步把 HDR 天空挂上背景 */
     ensureSkyTex().then(tex => {
