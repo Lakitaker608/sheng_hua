@@ -1144,36 +1144,74 @@ const NATURE_PEN_SLOTS = [
 const NATURE_PENS = [];
 let natureReady = false;
 
+/* ==========================================================
+   GLTF 多部件实例化
+   Nature Kit 的树有 2~3 个 primitive（树干 woodBark / 树冠 leafsGreen），
+   GLTFLoader 会拆成多个 Mesh。若只取第一个 Mesh 的几何体，
+   会只剩树干或只剩树冠；且 node 上的 T=[0,-0.05,0] 偏移也会丢失。
+   正确做法：每个部件单独一个 InstancedMesh，共享同一批实例矩阵，
+   并把节点世界变换烘焙进几何体。
+   ========================================================== */
+function gltfParts(scene) {
+  scene.updateMatrixWorld(true);
+  const parts = [];
+  let minY = Infinity;
+  scene.traverse(o => {
+    if (!o.isMesh) return;
+    const geo = o.geometry.clone();
+    geo.applyMatrix4(o.matrixWorld);     // 烘焙节点变换（含 -0.05 偏移）
+    if (geo.computeBoundingBox) {
+      geo.computeBoundingBox();
+      const bb = geo.boundingBox;
+      if (bb && isFinite(bb.min.y) && bb.min.y < minY) minY = bb.min.y;
+    }
+    parts.push({ geo, mat: o.material });
+  });
+  /* 整体底部归零：否则 -0.05 的节点偏移会让树/草陷进地面 */
+  if (isFinite(minY) && Math.abs(minY) > 1e-6) {
+    for (const p of parts) {
+      if (p.geo.translate) p.geo.translate(0, -minY, 0);
+    }
+  }
+  return parts;
+}
+
+function instanceModel(loader, url, count, matrixGen, parent, opts) {
+  const o = opts || {};
+  return loader.loadAsync(url).then(g => {
+    const parts = gltfParts(g.scene);
+    if (!parts.length) { console.warn('[实例化] 无几何体 ' + url); return false; }
+    const mats = [];
+    for (let i = 0; i < count; i++) mats.push(matrixGen(i));
+    for (const p of parts) {
+      const im = new THREE.InstancedMesh(p.geo, p.mat, count);
+      im.castShadow = !!o.castShadow;
+      im.receiveShadow = !!o.receiveShadow;
+      for (let i = 0; i < count; i++) im.setMatrixAt(i, mats[i]);
+      im.instanceMatrix.needsUpdate = true;
+      parent.add(im);
+    }
+    return true;
+  }).catch(e => { console.warn('[实例化] ' + url, e && e.message); return false; });
+}
+
 function buildNatureScene() {
   if (natureReady) return;
   natureReady = true;
   const loader = new GLTFLoader();
 
-  /* ① 草地：铺满 ±32 的实例网格，只占 1 个 draw call */
-  loader.loadAsync(KN_NAT + 'ground_grass.glb').then(g => {
-    let geo = null, mat = null;
-    g.scene.updateMatrixWorld(true);
-    g.scene.traverse(o => { if (o.isMesh && !geo) { geo = o.geometry; mat = o.material; } });
-    if (!geo) { console.warn('[自然] 草地几何体缺失'); return; }
+  /* ① 草地：ground_grass 铺满 ±32，实例化 */
+  {
     const N = 64, HALF = 32;
-    const im = new THREE.InstancedMesh(geo, mat, N * N);
-    im.receiveShadow = true;
-    const m4 = new THREE.Matrix4();
-    const pos = new THREE.Vector3();
-    const q = new THREE.Quaternion();
-    const sc = new THREE.Vector3(1, 1, 1);
-    let k = 0;
-    for (let a = 0; a < N; a++) {
-      for (let b = 0; b < N; b++) {
-        pos.set(-HALF + (a + 0.5), 0.002, -HALF + (b + 0.5));
-        m4.compose(pos, q, sc);
-        im.setMatrixAt(k++, m4);
-      }
-    }
-    im.instanceMatrix.needsUpdate = true;
-    grassGroup.add(im);
-    grassGroup.visible = (mode === 'nature');
-  }).catch(e => console.warn('[自然] 草地加载失败', e && e.message));
+    instanceModel(loader, KN_NAT + 'ground_grass.glb', N * N,
+      (k) => {
+        const a = k % N, b = Math.floor(k / N);
+        return new THREE.Matrix4().makeTranslation(
+          -HALF + (a + 0.5), 0.004, -HALF + (b + 0.5));
+      },
+      grassGroup, { receiveShadow: true }
+    ).then(ok => { if (ok) grassGroup.visible = (mode === 'nature'); });
+  }
 
   /* ② 绘制槽位：6 棵树 */
   NATURE_PEN_SLOTS.forEach((slot, i) => {
@@ -1215,32 +1253,17 @@ const NATURE_BG_TREES = {
 };
 
 function natureTreeRing(loader, model, count, rMin, rMax, sMin, sMax, seed) {
-  loader.loadAsync(KN_NAT + model + '.glb').then(g => {
-    let geo = null, mat = null;
-    g.scene.updateMatrixWorld(true);
-    g.scene.traverse(o => { if (o.isMesh && !geo) { geo = o.geometry; mat = o.material; } });
-    if (!geo) { console.warn('[自然背景] 缺几何体 ' + model); return; }
-    const im = new THREE.InstancedMesh(geo, mat, count);
-    im.castShadow = false;
-    im.receiveShadow = false;
-    const m4 = new THREE.Matrix4();
-    const pos = new THREE.Vector3();
-    const q = new THREE.Quaternion();
-    const sc = new THREE.Vector3();
-    const Y = new THREE.Vector3(0, 1, 0);
-    for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2 + h1(i * 1.7 + seed) * 0.22;
-      const r = rMin + h1(i * 2.3 + seed) * (rMax - rMin);
-      const s0 = sMin + h1(i * 3.1 + seed) * (sMax - sMin);
-      pos.set(Math.cos(a) * r, 0.002, Math.sin(a) * r);
-      q.setFromAxisAngle(Y, h1(i * 4.7 + seed) * Math.PI * 2);
-      sc.set(s0, s0, s0);
-      m4.compose(pos, q, sc);
-      im.setMatrixAt(i, m4);
-    }
-    im.instanceMatrix.needsUpdate = true;
-    natureBgGroup.add(im);
-  }).catch(e => console.warn('[自然背景] ' + model, e && e.message));
+  const GEN = (i) => {
+    const a = (i / count) * Math.PI * 2 + h1(i * 1.7 + seed) * 0.22;
+    const r = rMin + h1(i * 2.3 + seed) * (rMax - rMin);
+    const s0 = sMin + h1(i * 3.1 + seed) * (sMax - sMin);
+    const pos = new THREE.Vector3(Math.cos(a) * r, 0.002, Math.sin(a) * r);
+    const q = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0), h1(i * 4.7 + seed) * Math.PI * 2);
+    const sc = new THREE.Vector3(s0, s0, s0);
+    return new THREE.Matrix4().compose(pos, q, sc);
+  };
+  instanceModel(loader, KN_NAT + model + '.glb', count, GEN, natureBgGroup, {});
 }
 
 function natureMountainRing(count, rMin, rMax, hMin, hMax, seed, color) {
