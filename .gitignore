@@ -12,3 +12,11 @@ desktop.ini
 
 # ===== 日志 =====
 *.log
+# ===== Kenney 素材：只要 GLB，其他格式不入库 =====
+assets/**/FBX format/
+assets/**/OBJ format/
+assets/**/Previews/
+*.fbx
+*.obj
+*.mtl
+*.blend

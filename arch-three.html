@@ -1022,6 +1022,11 @@ const roadGroup = new THREE.Group();
 roadGroup.visible = false;
 root.add(roadGroup);
 
+/* 道路细节（路灯 / 红绿灯 / 路牌 / 电线杆）单独一组 */
+const roadDetailGroup = new THREE.Group();
+roadDetailGroup.visible = false;
+root.add(roadDetailGroup);
+
 /* ---- 远景城市剪影：两圈纯 unlit 体量，压住地平线 ---- */
 const skylineGroup = new THREE.Group();
 skylineGroup.visible = false;
@@ -1148,6 +1153,83 @@ function rebuildPens() {
   }
 }
 
+/* ==========================================================
+   道路细节：路灯 / 红绿灯 / 路牌 / 电线杆
+   全部 clone 原型，共享几何体与材质
+   ========================================================== */
+function buildRoadDetails(loader) {
+  const FILES = {
+    light:   'light-square.glb',
+    traffic: 'traffic-light.glb',
+    sign:    'road-sign-street.glb',
+    pole:    'electricity-pole.glb',
+  };
+  const protos = {};
+  Promise.all(Object.keys(FILES).map(k =>
+    loader.loadAsync(KN_ROAD + FILES[k])
+      .then(g => { protos[k] = g.scene; })
+      .catch(e => console.warn('[街道细节] ' + FILES[k], e && e.message))
+  )).then(() => {
+    let cnt = 0;
+    const put = (key, x, z, rotY, sc) => {
+      const src = protos[key];
+      if (!src) return;
+      const m = src.clone();
+      m.position.set(x, 0.014, z);
+      m.rotation.y = rotY || 0;
+      if (sc) m.scale.setScalar(sc);
+      m.traverse(c => {
+        if (c.isMesh) {
+          c.castShadow = false;
+          c.receiveShadow = true;
+          if (c.material) c.material.envMapIntensity = 0;
+        }
+      });
+      roadDetailGroup.add(m);
+      cnt++;
+    };
+
+    const IN  = [-GS, GS];              // ±2.8
+    const MID = [-2 * GS, 2 * GS];      // ±5.6
+    const HALF = Math.PI / 2;
+
+    /* ① 路灯：内圈四条道路，每段中点一盏 */
+    for (const L of IN) {
+      for (let k = -3; k <= 2; k++) {
+        const t = (k + 0.5) * GS;
+        put('light', L + 0.78, t, -HALF, 1.15);
+        put('light', t, L - 0.78, Math.PI, 1.15);
+      }
+    }
+
+    /* ② 红绿灯：内圈十字路口 */
+    for (const X of IN) {
+      for (const Z of IN.concat(MID)) put('traffic', X + 0.62, Z + 0.62, -HALF, 1.10);
+    }
+    for (const Z of IN) {
+      for (const X of MID) put('traffic', X + 0.62, Z + 0.62, HALF, 1.10);
+    }
+
+    /* ③ 路牌：几个路口角 */
+    const SIGNS = [
+      [-GS - 0.72, -GS - 0.72], [GS + 0.72, -GS - 0.72],
+      [-GS - 0.72,  GS + 0.72], [GS + 0.72,  GS + 0.72],
+      [-2*GS - 0.72, -2*GS - 0.72], [2*GS + 0.72, 2*GS + 0.72],
+    ];
+    SIGNS.forEach(([x, z], i) => put('sign', x, z, i * HALF, 1.15));
+
+    /* ④ 电线杆：外圈道路 */
+    for (const L of MID) {
+      for (let k = -3; k <= 2; k++) {
+        put('pole', L + 0.85, (k + 0.5) * GS, -HALF, 1.0);
+      }
+    }
+
+    roadDetailGroup.visible = (mode === 'pixel');
+    console.info('[街道细节] ' + cnt + ' 件（路灯/红绿灯/路牌/电线杆）');
+  });
+}
+
 function buildCity() {
   if (cityReady) return;
   cityReady = true;
@@ -1244,6 +1326,8 @@ function buildCity() {
 
   buildSkyline();
   skylineGroup.visible = (mode === 'pixel');
+  buildRoadDetails(loader);
+
   console.info('[城市] 网格布局，' + idx + ' 个街区');
 }
 
@@ -1816,6 +1900,7 @@ function setMode(m, opts) {
   cityGroup.visible   = isPix;
   if (typeof roadGroup !== 'undefined') roadGroup.visible = isPix;
   if (typeof skylineGroup !== 'undefined') skylineGroup.visible = isPix;
+  if (typeof roadDetailGroup !== 'undefined') roadDetailGroup.visible = isPix;
   /* 像素风：用 Kenney 整栋绘制；写实：用程序化建筑 */
   if (typeof penGroup !== 'undefined') penGroup.visible = isPix;
   buildingGroup.visible = !isPix;
