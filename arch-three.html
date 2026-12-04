@@ -2104,7 +2104,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === '2') enterMode('pixel');
 });
 
-/* 切换风格：回到选择页 */
+/* 切换风格：回到选择页（当前画面留着当虚化底图） */
 document.getElementById('b-mode').addEventListener('click', () => {
   const mp = document.getElementById('modepick');
   if (mp) mp.classList.remove('hide');
