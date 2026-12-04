@@ -1,0 +1,15 @@
+﻿# ===== 本地大素材，从 ambientcg.com 自行下载 =====
+ambientCG/
+tex/
+
+# ===== 编辑备份 =====
+*.bak_*
+*.bak
+
+# ===== 系统文件 =====
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# ===== 日志 =====
+*.log
