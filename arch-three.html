@@ -22,23 +22,23 @@
     <p class="mp-sub">让声音，长成一座城</p>
 
     <div class="mp-modes">
-      <button class="mp-card" data-mode="real">
+      <button class="mp-card" data-mode="city">
         <span class="mp-idx">01</span>
         <span class="mp-accent"></span>
-        <div class="mp-name">写 实</div>
-        <div class="mp-en">REALISTIC</div>
-        <p class="mp-desc">玻璃幕墙、混凝土与地面倒影，<br>城市的黄昏质感。</p>
-        <div class="mp-chips"><span>PBR 材质</span><span>HDR 天光</span><span>平面反射</span></div>
+        <div class="mp-name">城 市 风</div>
+        <div class="mp-en">CITY</div>
+        <p class="mp-desc">低多边形城市沙盘，路网、街灯与车流，<br>声音在中央画布上生成楼群。</p>
+   <div class="mp-chips"><span>Kenney 素材</span><span>路网车流</span><span>网格街区</span></div>/div>
         <span class="mp-go">进入<svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg></span>
       </button>
 
-      <button class="mp-card" data-mode="pixel">
+      <button class="mp-card" data-mode="nature">
         <span class="mp-idx">02</span>
         <span class="mp-accent"></span>
-        <div class="mp-name">像 素 风</div>
-        <div class="mp-en">PIXEL</div>
-        <p class="mp-desc">方块堆出的俯视沙盘，<br>干净、明快，带点旧游戏味。</p>
-        <div class="mp-chips"><span>低多边形</span><span>平涂色块</span><span>俯视沙盘</span></div>
+        <div class="mp-name">自 然 风</div>
+        <div class="mp-en">NATURE</div>
+        <p class="mp-desc">森林与草地，树影随声音生长，<br>天地之间只有自然的呼吸。</p>
+<div class="mp-chips"><span>Nature Kit</span><span>草地地表</span><span>HDR 天空</span></div>n></div>
         <span class="mp-go">进入<svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg></span>
       </button>
     </div>
@@ -179,11 +179,8 @@ const MH = 0.30;   // 层间距
    ========================================================== */
 /* 两种模式的相机预设 —— 都是「侧方位俯视」 */
 const CAM_PRESET = {
-  real:  { theta: 0.42, phi: 0.38, dist: 6.6,  fov: 38, target: [0.0, 1.15, 0.0] },
-  /* 像素风：抬高俯角 → 不再被前景楼挡住画布
-     FOV 加到 52°（半角 26°）→ 即使 phi=0.38 也能看到天空
-     地平线位置 ≈ tan(0.38)/tan(0.4538) = 0.82 → 画面上方约 18% 是天空 */
-  pixel: { theta: 0.42, phi: 0.38, dist: 15.0, fov: 52, target: [0.0, 0.95, 0.0] },
+  city:   { theta: 0.42, phi: 0.38, dist: 15.0, fov: 52, target: [0.0, 0.95, 0.0] },
+  nature: { theta: 0.42, phi: 0.34, dist: 11.5, fov: 50, target: [0.0, 1.05, 0.0] },
 };
 const cam = {
   theta: 0.42, phi: 0.38, dist: 6.6,
@@ -192,7 +189,7 @@ const cam = {
 };
 const CAM_DEFAULT = { theta: 0.42, phi: 0.38, dist: 6.6 };
 
-let mode = null;          // 'real' | 'pixel' | null(未选择)
+let mode = null;          // 'city' | 'nature' | null(未选择)
 
 function camBasis() {
   const cp = Math.cos(cam.phi), sp = Math.sin(cam.phi);
@@ -622,6 +619,11 @@ const PIX = {
               color: 0xF3EDE2, roughness: 0.95, metalness: 0.0 }),
   frame:    new THREE.MeshStandardMaterial({
               color: 0x2E333A, roughness: 0.8, metalness: 0.1 }),
+  /* 自然风：草地与泥土 */
+  grass:    new THREE.MeshStandardMaterial({
+              color: 0x7BA05B, roughness: 1.0, metalness: 0.0 }),
+  dirt:     new THREE.MeshStandardMaterial({
+              color: 0x8A7455, roughness: 1.0, metalness: 0.0 }),
 };
 
 async function loadTextures() {
@@ -1242,7 +1244,7 @@ function buildNature(loader, parkCells) {
           h1(i * 2.1) * 6.28, 0.95 + h1(i * 4.4) * 0.40, false);
     }
 
-    natureGroup.visible = (mode === 'pixel');
+    natureGroup.visible = (mode === 'city');
     console.info('[绿化] ' + cnt + ' 株（公园 ' + parkCells.length +
                  ' 个 + 外围 ' + BELT_N + ' 棵）');
   });
@@ -1320,7 +1322,7 @@ function buildRoadDetails(loader) {
       }
     }
 
-    roadDetailGroup.visible = (mode === 'pixel');
+    roadDetailGroup.visible = (mode === 'city');
     console.info('[街道细节] ' + cnt + ' 件（路灯/红绿灯/路牌/电线杆）');
   });
 }
@@ -1387,9 +1389,111 @@ function buildCars(loader) {
       for (const b of NEAR) put(a * 1.9, b * 1.9, (a * b > 0 ? 0 : Math.PI), k++);
     }
 
-    carGroup.visible = (mode === 'pixel');
+    carGroup.visible = (mode === 'city');
     console.info('[车辆] ' + cnt + ' 辆（缩放 ' + CAR_SCALE + '）');
   });
+}
+
+/* ==========================================================
+   自然风：Nature Kit 草地 + 绘制
+   草地 = ground_grass.glb（1×1 平铺瓦片）实例化铺满
+   绘制 = 6 棵树从地面长出来，音频驱动高度与朝向
+   ========================================================== */
+const grassGroup = new THREE.Group();
+grassGroup.visible = false;
+root.add(grassGroup);
+
+const naturePenGroup = new THREE.Group();
+naturePenGroup.visible = false;
+root.add(naturePenGroup);
+
+const NATURE_PEN_TREES = [
+  'tree_default', 'tree_oak', 'tree_tall', 'tree_fat', 'tree_thin',
+  'tree_detailed', 'tree_blocks', 'tree_cone', 'tree_simple',
+];
+const NATURE_PEN_SLOTS = [
+  { x: -1.05, z: -0.95, s: 0.95, seed: 1.1 },
+  { x:  1.00, z: -1.10, s: 1.10, seed: 2.3 },
+  { x: -1.10, z:  0.90, s: 1.05, seed: 3.7 },
+  { x:  0.95, z:  1.05, s: 0.90, seed: 4.9 },
+  { x:  0.00, z: -0.05, s: 1.20, seed: 6.1 },
+  { x: -0.35, z:  0.35, s: 0.75, seed: 7.3 },
+];
+const NATURE_PENS = [];
+let natureReady = false;
+
+function buildNatureScene() {
+  if (natureReady) return;
+  natureReady = true;
+  const loader = new GLTFLoader();
+
+  /* ① 草地：铺满 ±32 的实例网格，只占 1 个 draw call */
+  loader.loadAsync(KN_NAT + 'ground_grass.glb').then(g => {
+    let geo = null, mat = null;
+    g.scene.updateMatrixWorld(true);
+    g.scene.traverse(o => { if (o.isMesh && !geo) { geo = o.geometry; mat = o.material; } });
+    if (!geo) { console.warn('[自然] 草地几何体缺失'); return; }
+    const N = 64, HALF = 32;
+    const im = new THREE.InstancedMesh(geo, mat, N * N);
+    im.receiveShadow = true;
+    const m4 = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const sc = new THREE.Vector3(1, 1, 1);
+    let k = 0;
+    for (let a = 0; a < N; a++) {
+      for (let b = 0; b < N; b++) {
+        pos.set(-HALF + (a + 0.5), 0.002, -HALF + (b + 0.5));
+        m4.compose(pos, q, sc);
+        im.setMatrixAt(k++, m4);
+      }
+    }
+    im.instanceMatrix.needsUpdate = true;
+    grassGroup.add(im);
+    grassGroup.visible = (mode === 'nature');
+  }).catch(e => console.warn('[自然] 草地加载失败', e && e.message));
+
+  /* ② 绘制槽位：6 棵树 */
+  NATURE_PEN_SLOTS.forEach((slot, i) => {
+    const name = NATURE_PEN_TREES[(i * 3 + Math.floor(h1(slot.seed * 2.1) * 4)) % NATURE_PEN_TREES.length];
+    loader.loadAsync(KN_NAT + name + '.glb').then(g => {
+      const m = g.scene;
+      const bb = new THREE.Box3().setFromObject(m);
+      const rawH = Math.max(0.01, bb.max.y - bb.min.y);
+      m.position.y = -bb.min.y;
+      m.traverse(o => {
+        if (o.isMesh) {
+          o.castShadow = true;
+          o.receiveShadow = true;
+          if (o.material) o.material.envMapIntensity = 0;
+        }
+      });
+      const wrap = new THREE.Group();
+      wrap.position.set(slot.x, 0, slot.z);
+      wrap.add(m);
+      naturePenGroup.add(wrap);
+      NATURE_PENS[i] = { wrap, rawH, slot };
+    }).catch(e => console.warn('[自然] ' + name, e && e.message));
+  });
+
+  console.info('[自然] 草地实例 + ' + NATURE_PEN_SLOTS.length + ' 个绘制槽位');
+}
+
+function rebuildNaturePens() {
+  const bH = easeBar(buildT, 0.10, 0.52);
+  for (let i = 0; i < NATURE_PEN_SLOTS.length; i++) {
+    const p = NATURE_PENS[i];
+    if (!p) continue;
+    const sl = p.slot;
+    const t0 = 0.06 + i * 0.11;
+    const ap = easeBar(buildT, t0, t0 + 0.28);
+    p.wrap.visible = ap > 0.01;
+    if (!p.wrap.visible) continue;
+    const h = 1.75 * sl.s * (0.72 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
+    const sc = Math.max(0.001, h / p.rawH);
+    p.wrap.scale.set(sc, sc, sc);
+    p.wrap.rotation.y = i * 0.9 + FEAT.flux * 0.40;
+  }
 }
 
 function buildCity() {
@@ -1490,12 +1594,12 @@ function buildCity() {
         }
       }
     }
-    roadGroup.visible = (mode === 'pixel');
+    roadGroup.visible = (mode === 'city');
     console.info('[道路] ' + cnt + ' 块路网');
   });
 
   buildSkyline();
-  skylineGroup.visible = (mode === 'pixel');
+  skylineGroup.visible = (mode === 'city');
   buildRoadDetails(loader);
   buildCars(loader);
   buildNature(loader, parkCells);
@@ -1754,13 +1858,10 @@ function rebuildOne(b, pix) {
 }
 
 function rebuildBuilding() {
-  const pix = (mode === 'pixel');
-  if (pix) {
-    /* 像素风：Kenney 模型整栋绘制，程序化建筑完全不动 */
-    rebuildPens();
-  } else {
-    /* 写实：程序化 PBR 建筑 */
-    for (const b of BUILDINGS) rebuildOne(b, false);
+  if (mode === 'city') {
+    rebuildPens();                 // Kenney 整栋绘制
+  } else if (mode === 'nature') {
+    rebuildNaturePens();           // Nature Kit 树木绘制
   }
   renderer.toneMappingExposure = 0.78 + 0.38 * (P.expo - 0.72) / 0.45;
 }
@@ -1871,11 +1972,7 @@ function layout() {
   // 反射目标用半分辨率
   if (composer) { composer.setPixelRatio(pixelRatio); composer.setSize(w, h); }
 
-  if (mode !== 'pixel') {
-    const rw = Math.max(2, Math.round(w * pixelRatio * 0.5));
-    const rh = Math.max(2, Math.round(h * pixelRatio * 0.5));
-    reflRT.setSize(rw, rh);
-  }
+  /* 反射图已随写实模式停用 */
 }
 
 let _resizeTimer = 0;
@@ -1915,7 +2012,6 @@ function applyQuality() {
   if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
   layout();
   elSharp.textContent = q.name;
-  if (typeof reflPlane !== 'undefined' && mode === 'real') reflPlane.visible = true;
 }
 
 function drawScene(now) {
@@ -1948,20 +2044,7 @@ function drawScene(now) {
   camera.updateMatrixWorld(true);
 
   /* ---- 镜像 pass：先渲染地面倒影 ---- */
-  if (mode === 'real' && pixelRatio >= 0.6) {
-    updateReflection({ pos });
-    reflPlane.visible = false;
-    ground.visible = false;
-    const fogBak = scene.fog;
-    scene.fog = null;                 // 倒影里不要雾，否则会发糊
-    renderer.setRenderTarget(reflRT);
-    renderer.clear();
-    renderer.render(scene, reflCam);
-    renderer.setRenderTarget(null);
-    scene.fog = fogBak;
-    ground.visible = true;
-    reflPlane.visible = true;
-  }
+  /* 平面反射已随写实模式移除 */
 
   /* 太阳跟随目标，保证阴影贴图覆盖 */
   sun.target.position.set(0, 1.0, 0);
@@ -2018,105 +2101,79 @@ function drawScene(now) {
    12.5 模式切换
    ========================================================== */
 function applyModeMaterials() {
-  const pix = (mode === 'pixel');
-  for (const b of BUILDINGS) {
-    const p = b.p;
-    if (pix) {
-      /* 像素风：塔身=窗（蓝），层板+竖挺=墙（橙），屋顶=深灰 */
-      p.lower.material  = PIX.window;
-      p.mid.material    = PIX.window;
-      p.upper.material  = PIX.window;
-      p.core.material   = PIX.dark;
-      p.antenna.material = PIX.dark;
-      p.glassL.visible  = false;
-      p.glassU.visible  = false;
-      p.podium.material = PIX.concrete;
-      p.void.material   = PIX.dark;
-      b.slabs.material  = PIX.concrete;
-      b.mulls.material  = PIX.concrete;
-      b.roof.visible    = true;
-    } else {
-      p.lower.material  = MAT.concrete;
-      p.mid.material    = MAT.concrete;
-      p.upper.material  = MAT.concrete;
-      p.core.material   = MAT.dark;
-      p.antenna.material = MAT.metal;
-      p.glassL.material = MAT.glass; p.glassL.visible = true;
-      p.glassU.material = MAT.glass; p.glassU.visible = true;
-      p.podium.material = MAT.paving;
-      p.void.material   = MAT.dark;
-      b.slabs.material  = MAT.concrete;
-      b.mulls.material  = MAT.metal;
-      b.roof.visible    = false;
-    }
+  /* 城市风：灰色铺装地表；自然风：草地绿 */
+  if (typeof ground !== 'undefined') {
+    ground.material = (mode === 'city') ? PIX.paving : PIX.grass;
   }
-  ground.material = pix ? PIX.paving : MAT.paving;
 }
 
 function setMode(m, opts) {
-  const keepPicker = !!(opts && opts.keepPicker);   // 预建背景时不关选择页
+  const keepPicker = !!(opts && opts.keepPicker);
   mode = m;
-  const isPix = (m === 'pixel');
+  const isCity   = (m === 'city');
+  const isNature = (m === 'nature');
   const pr = CAM_PRESET[m];
 
-  // 相机预设
   cam.theta = pr.theta; cam.phi = pr.phi; cam.dist = pr.dist;
   cam.target = pr.target.slice();
-  if (pr.fov) cam.fov = pr.fov * Math.PI / 180;     // 像素风用更广的视角
+  if (pr.fov) cam.fov = pr.fov * Math.PI / 180;
   CAM_DEFAULT.theta = pr.theta; CAM_DEFAULT.phi = pr.phi; CAM_DEFAULT.dist = pr.dist;
   if (pr.fov) CAM_DEFAULT.fov = pr.fov * Math.PI / 180;
 
-  // 材质与可见性
   applyModeMaterials();
-  canvasGroup.visible = isPix;
-  cityGroup.visible   = isPix;
-  if (typeof roadGroup !== 'undefined') roadGroup.visible = isPix;
-  if (typeof skylineGroup !== 'undefined') skylineGroup.visible = isPix;
-  if (typeof roadDetailGroup !== 'undefined') roadDetailGroup.visible = isPix;
-  if (typeof carGroup !== 'undefined') carGroup.visible = isPix;
-  if (typeof natureGroup !== 'undefined') natureGroup.visible = isPix;
-  /* 像素风：用 Kenney 整栋绘制；写实：用程序化建筑 */
-  if (typeof penGroup !== 'undefined') penGroup.visible = isPix;
-  buildingGroup.visible = !isPix;
-  buildingGroup.position.y = isPix ? 0.058 : 0;   // 像素风抬到画布表面
-  reflPlane.visible   = !isPix;                   // 像素风不做平面反射
 
-  if (isPix) {
-    // 像素风：背景用 sky.hdr，但不做 IBL（保持平涂感）
-    scene.environment = null;
-    scene.background  = new THREE.Color(0x9AAFC7);
-    scene.backgroundIntensity = 1.0;
+  /* ---- 城市风 ---- */
+  canvasGroup.visible = isCity;
+  cityGroup.visible   = isCity;
+  penGroup.visible    = isCity;
+  buildingGroup.visible = false;
+  if (typeof roadGroup !== 'undefined')       roadGroup.visible       = isCity;
+  if (typeof roadDetailGroup !== 'undefined') roadDetailGroup.visible = isCity;
+  if (typeof carGroup !== 'undefined')        carGroup.visible        = isCity;
+  if (typeof natureGroup !== 'undefined')     natureGroup.visible     = isCity;
+  if (typeof skylineGroup !== 'undefined')    skylineGroup.visible    = isCity;
+
+  /* ---- 自然风 ---- */
+  grassGroup.visible     = isNature;
+  naturePenGroup.visible = isNature;
+
+  /* ---- 旧写实资产全部停用 ---- */
+  if (typeof reflPlane !== 'undefined') reflPlane.visible = false;
+
+  /* ---- 背景天空：两种模式都用 sky.hdr ---- */
+  scene.environment = null;
+  ensureSkyTex().then(tex => {
+    if (!tex || mode !== m) return;
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    tex.colorSpace = THREE.LinearSRGBColorSpace;
+    scene.background = tex;
+    scene.backgroundIntensity = isNature ? 0.88 : 0.78;
+  }).catch(() => {});
+
+  if (isCity) {
     scene.fog = new THREE.Fog(0x9AAFC7, 26, 68);
     sun.intensity  = 2.9;
-    hemi.intensity = 1.0;
+    hemi.intensity = 1.00;
     fill.intensity = 0.45;
     renderer.toneMappingExposure = 1.02;
     buildCity();
     buildPens();
-    setTexStatus('像素风');
-    /* 异步把 HDR 天空挂上背景 */
-    ensureSkyTex().then(tex => {
-      if (!tex || mode !== 'pixel') return;
-      tex.mapping = THREE.EquirectangularReflectionMapping;
-      tex.colorSpace = THREE.LinearSRGBColorSpace;
-      scene.background = tex;
-      scene.backgroundIntensity = 0.78;
-    }).catch(() => {});
+    setTexStatus('城市风');
   } else {
-    scene.fog = new THREE.Fog(0x4a3f36, 14, 52);
-    sun.intensity  = 3.4;
-    hemi.intensity = 0.55;
-    fill.intensity = 0.85;
-    // setupEnv 由调用方触发一次即可，避免重复解析 18MB HDR
+    scene.fog = new THREE.Fog(0xAEC4A0, 30, 82);
+    sun.intensity  = 3.6;
+    hemi.intensity = 1.20;
+    fill.intensity = 0.50;
+    renderer.toneMappingExposure = 1.06;
+    buildNatureScene();
+    setTexStatus('自然风');
   }
 
-  // 隐藏选择页
   if (!keepPicker) {
     const mp = document.getElementById('modepick');
     if (mp) mp.classList.add('hide');
-
     const bm = document.getElementById('b-mode');
-    if (bm) bm.textContent = isPix ? '切换：写实' : '切换：像素风';
+    if (bm) bm.textContent = isCity ? '切换：自然风' : '切换：城市风';
   }
 }
 
@@ -2341,14 +2398,8 @@ elSharp.textContent = QUALITY[qIdx].name;
 
 /* 模式选择：点击卡片进入对应场景 */
 function enterMode(m) {
-  if (m !== 'real' && m !== 'pixel') return;
+  if (m !== 'city' && m !== 'nature') return;
   setMode(m);
-  if (m === 'real') {
-    setupEnv()
-      .then(ok => { if (!ok) console.info('[环境] 未加载 HDR，已使用降级方案'); })
-      .catch(e => console.warn('[环境] 初始化异常：', e && e.message));
-    loadTextures();
-  }
 }
 
 document.querySelectorAll('.mp-card').forEach(btn => {
@@ -2359,8 +2410,8 @@ document.querySelectorAll('.mp-card').forEach(btn => {
 window.addEventListener('keydown', e => {
   const mp = document.getElementById('modepick');
   if (!mp || mp.classList.contains('hide')) return;
-  if (e.key === '1') enterMode('real');
-  else if (e.key === '2') enterMode('pixel');
+  if (e.key === '1') enterMode('city');
+  else if (e.key === '2') enterMode('nature');
 });
 
 /* 切换风格：回到选择页（当前画面留着当虚化底图） */
@@ -2372,7 +2423,7 @@ document.getElementById('b-mode').addEventListener('click', () => {
 
 /* 选择页背景：先把像素风城市立起来，遮罩的 backdrop-filter 会把它虚化当底图 */
 try {
-  setMode('pixel', { keepPicker: true });
+  setMode('nature', { keepPicker: true });
 } catch (e) {
   console.warn('[选择页] 背景预建失败：', e && e.message);
 }
