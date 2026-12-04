@@ -11,20 +11,43 @@
 
 <!-- ============ 模式选择 ============ -->
 <div id="modepick">
-  <div class="mp-inner">
-    <h1>声 · 画</h1>
-    <p class="mp-sub">选择绘制风格</p>
+  <div class="mp-top">
+    <div class="mp-brand"><i></i><b>声 · 画</b></div>
+    <div class="mp-tag">三维 · 双模式</div>
+  </div>
+
+  <div class="mp-wrap">
+    <p class="mp-eyebrow">SHENG · HUA</p>
+    <h1 class="mp-title">声 · 画</h1>
+    <p class="mp-sub">让声音，长成一座城</p>
+
     <div class="mp-modes">
       <button class="mp-card" data-mode="real">
-        <span class="mp-name">写 实</span>
-        <span class="mp-desc">PBR 材质 · HDR 环境光<br>平面反射 · 软阴影</span>
+        <span class="mp-idx">01</span>
+        <span class="mp-accent"></span>
+        <div class="mp-name">写 实</div>
+        <div class="mp-en">REALISTIC</div>
+        <p class="mp-desc">玻璃幕墙、混凝土与地面倒影，<br>城市的黄昏质感。</p>
+        <div class="mp-chips"><span>PBR 材质</span><span>HDR 天光</span><span>平面反射</span></div>
+        <span class="mp-go">进入<svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg></span>
       </button>
+
       <button class="mp-card" data-mode="pixel">
-        <span class="mp-name">像 素 风</span>
-        <span class="mp-desc">低多边形城市 · 中央画布<br>平涂材质 · 俯视沙盘</span>
+        <span class="mp-idx">02</span>
+        <span class="mp-accent"></span>
+        <div class="mp-name">像 素 风</div>
+        <div class="mp-en">PIXEL</div>
+        <p class="mp-desc">方块堆出的俯视沙盘，<br>干净、明快，带点旧游戏味。</p>
+        <div class="mp-chips"><span>低多边形</span><span>平涂色块</span><span>俯视沙盘</span></div>
+        <span class="mp-go">进入<svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg></span>
       </button>
     </div>
-    <p class="mp-hint">进入后可用「切换风格」随时返回</p>
+
+    <div class="mp-hint">
+      <span><span class="mp-kbd">1</span> <span class="mp-kbd">2</span> 快速选择</span>
+      <span>·</span>
+      <span>进入后顶栏「切换风格」可随时回来</span>
+    </div>
   </div>
 </div>
 
@@ -44,14 +67,22 @@
 <div id="tip">拖动旋转 · 右键/Shift 拖动平移<br>滚轮缩放 · WASD 移动 · QE 俯仰</div>
 
 <div id="bar">
-  <button id="b-mic">开启麦克风</button>
-  <button id="b-auto" class="on">自适应</button>
-  <button id="b-quality">画质 高</button>
-  <button id="b-reset">复位视角</button>
-  <button id="b-tex">贴图</button>
-  <button id="b-file">导入音频</button>
-  <button id="b-build">重绘</button>
-  <button id="b-mode">切换风格</button>
+  <div class="bar-grp">
+    <button id="b-mic">开启麦克风</button>
+    <button id="b-auto" class="on">自适应</button>
+    <button id="b-quality">画质 高</button>
+  </div>
+  <div class="bar-grp">
+    <button id="b-reset">复位视角</button>
+    <button id="b-tex">贴图</button>
+  </div>
+  <div class="bar-grp">
+    <button id="b-file">导入音频</button>
+    <button id="b-build">重绘</button>
+  </div>
+  <div class="bar-grp">
+    <button id="b-mode">切换风格</button>
+  </div>
 </div>
 
 <div id="fbar">
@@ -1648,7 +1679,8 @@ function applyModeMaterials() {
   ground.material = pix ? PIX.paving : MAT.paving;
 }
 
-function setMode(m) {
+function setMode(m, opts) {
+  const keepPicker = !!(opts && opts.keepPicker);   // 预建背景时不关选择页
   mode = m;
   const isPix = (m === 'pixel');
   const pr = CAM_PRESET[m];
@@ -1698,11 +1730,12 @@ function setMode(m) {
   }
 
   // 隐藏选择页
-  const mp = document.getElementById('modepick');
-  if (mp) mp.classList.add('hide');
-
-  const bm = document.getElementById('b-mode');
-  if (bm) bm.textContent = isPix ? '切换：写实' : '切换：像素风';
+  if (!keepPicker) {
+    const mp = document.getElementById('modepick');
+    if (mp) mp.classList.add('hide');
+    const bm = document.getElementById('b-mode');
+    if (bm) bm.textContent = isPix ? '切换：写实' : '切换：像素风';
+  }
 }
 
 /* ==========================================================
@@ -1812,25 +1845,41 @@ applyQuality();
 elSharp.textContent = QUALITY[qIdx].name;
 
 /* 模式选择：点击卡片进入对应场景 */
+function enterMode(m) {
+  if (m !== 'real' && m !== 'pixel') return;
+  setMode(m);
+  if (m === 'real') {
+    setupEnv()
+      .then(ok => { if (!ok) console.info('[环境] 未加载 HDR，已使用降级方案'); })
+      .catch(e => console.warn('[环境] 初始化异常：', e && e.message));
+    loadTextures();
+  }
+}
+
 document.querySelectorAll('.mp-card').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const m = btn.dataset.mode;
-    setMode(m);
-    if (m === 'real') {
-      setupEnv()
-        .then(ok => { if (!ok) console.info('[环境] 未加载 HDR，已使用降级方案'); })
-        .catch(e => console.warn('[环境] 初始化异常：', e && e.message));
-      loadTextures();
-    }
-  });
+  btn.addEventListener('click', () => enterMode(btn.dataset.mode));
 });
 
-/* 切换风格：回到选择页 */
+/* 键盘 1 / 2 快速选择 */
+window.addEventListener('keydown', e => {
+  const mp = document.getElementById('modepick');
+  if (!mp || mp.classList.contains('hide')) return;
+  if (e.key === '1') enterMode('real');
+  else if (e.key === '2') enterMode('pixel');
+});
+
+/* 切换风格：回到选择页（当前画面留着当虚化底图） */
 document.getElementById('b-mode').addEventListener('click', () => {
   const mp = document.getElementById('modepick');
   if (mp) mp.classList.remove('hide');
-  mode = null;
 });
+
+/* 选择页背景：先把像素风城市立起来，遮罩的 backdrop-filter 会把它虚化当底图 */
+try {
+  setMode('pixel', { keepPicker: true });
+} catch (e) {
+  console.warn('[选择页] 背景预建失败：', e && e.message);
+}
 
 /* 先跑渲染循环（选择页期间画面是空的，但不报错） */
 requestAnimationFrame(drawScene);
