@@ -990,6 +990,7 @@ let cityReady = false;
 const KN_COM  = 'assets/kenney/commercial/';
 const KN_IND  = 'assets/kenney/industrial/';
 const KN_ROAD = 'assets/kenney/roads/';
+const KN_CAR  = 'assets/kenney/cars/Models/GLB format/';
 
 const GS = 2.8;                                   // 格距
 const ROAD_LINES = [-8.4, -5.6, -2.8, 2.8, 5.6, 8.4];
@@ -1026,6 +1027,11 @@ root.add(roadGroup);
 const roadDetailGroup = new THREE.Group();
 roadDetailGroup.visible = false;
 root.add(roadDetailGroup);
+
+/* 车辆单独一组 */
+const carGroup = new THREE.Group();
+carGroup.visible = false;
+root.add(carGroup);
 
 /* ---- 远景城市剪影：两圈纯 unlit 体量，压住地平线 ---- */
 const skylineGroup = new THREE.Group();
@@ -1230,6 +1236,73 @@ function buildRoadDetails(loader) {
   });
 }
 
+/* ==========================================================
+   车辆：沿道路两侧摆放
+   注意：Kenney Car Kit 的车身长约 2.55 单位，而 City Kit 的路宽只有
+   1 单位 —— 直接放会大得离谱。缩到 0.16 倍才和城市比例一致。
+   车的长轴是 Z，所以纵向道路 rotY=0，横向道路 rotY=±π/2。
+   ========================================================== */
+const CAR_SCALE = 0.16;
+const CAR_POOL = [
+  'sedan', 'sedan-sports', 'suv', 'suv-luxury', 'hatchback-sports',
+  'van', 'taxi', 'truck', 'truck-flat', 'delivery',
+];
+
+function buildCars(loader) {
+  const protos = [];
+  Promise.all(CAR_POOL.map(n =>
+    loader.loadAsync(KN_CAR + n + '.glb')
+      .then(g => {
+        const m = g.scene;
+        const bb = new THREE.Box3().setFromObject(m);
+        protos.push({ scene: m, minY: bb.min.y });
+      })
+      .catch(e => console.warn('[车辆] ' + n, e && e.message))
+  )).then(() => {
+    if (!protos.length) { console.warn('[车辆] 原型全部加载失败'); return; }
+    let cnt = 0;
+    const put = (x, z, rotY, idx) => {
+      const src = protos[idx % protos.length];
+      const m = src.scene.clone();
+      m.scale.setScalar(CAR_SCALE);
+      m.position.set(x, -src.minY * CAR_SCALE + 0.014, z);
+      m.rotation.y = rotY;
+      m.traverse(c => {
+        if (c.isMesh) {
+          c.castShadow = false;
+          c.receiveShadow = true;
+          if (c.material) c.material.envMapIntensity = 0;
+        }
+      });
+      carGroup.add(m);
+      cnt++;
+    };
+
+    const LANE = 0.24;                      // 车道中心偏移（路宽 1.0，双向各 0.5）
+    const LINES = [-2 * GS, -GS, GS, 2 * GS];   // ±5.6 / ±2.8
+    let k = 0;
+    for (const L of LINES) {
+      for (let seg = -3; seg <= 2; seg += 2) {
+        const t = (seg + 0.5) * GS;
+        /* 纵向道路 x=L：车头沿 ±z */
+        if (k % 2 === 0) put(L + LANE, t + 0.32 * GS, 0, k++);
+        else             put(L - LANE, t - 0.32 * GS, Math.PI, k++);
+        /* 横向道路 z=L：车头沿 ±x */
+        if (k % 2 === 0) put(t - 0.32 * GS, L + LANE, Math.PI / 2, k++);
+        else             put(t + 0.32 * GS, L - LANE, -Math.PI / 2, k++);
+      }
+    }
+    /* 画布周边再停几辆，强化"广场"感 */
+    const NEAR = [-1.55, 1.55];
+    for (const a of NEAR) {
+      for (const b of NEAR) put(a * 1.9, b * 1.9, (a * b > 0 ? 0 : Math.PI), k++);
+    }
+
+    carGroup.visible = (mode === 'pixel');
+    console.info('[车辆] ' + cnt + ' 辆（缩放 ' + CAR_SCALE + '）');
+  });
+}
+
 function buildCity() {
   if (cityReady) return;
   cityReady = true;
@@ -1327,6 +1400,7 @@ function buildCity() {
   buildSkyline();
   skylineGroup.visible = (mode === 'pixel');
   buildRoadDetails(loader);
+  buildCars(loader);
 
   console.info('[城市] 网格布局，' + idx + ' 个街区');
 }
@@ -1901,6 +1975,7 @@ function setMode(m, opts) {
   if (typeof roadGroup !== 'undefined') roadGroup.visible = isPix;
   if (typeof skylineGroup !== 'undefined') skylineGroup.visible = isPix;
   if (typeof roadDetailGroup !== 'undefined') roadDetailGroup.visible = isPix;
+  if (typeof carGroup !== 'undefined') carGroup.visible = isPix;
   /* 像素风：用 Kenney 整栋绘制；写实：用程序化建筑 */
   if (typeof penGroup !== 'undefined') penGroup.visible = isPix;
   buildingGroup.visible = !isPix;
