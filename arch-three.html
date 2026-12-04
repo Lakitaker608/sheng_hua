@@ -67,16 +67,24 @@
 <div id="tip">拖动旋转 · 右键/Shift 拖动平移<br>滚轮缩放 · WASD 移动 · QE 俯仰</div>
 
 <div id="bar">
-  <button id="b-mic">开启麦克风</button>
-  <button id="b-auto" class="on">自适应</button>
-  <button id="b-quality">画质 高</button>
-  <button id="b-reset">复位视角</button>
-  <button id="b-tex">贴图</button>
-  <button id="b-shadow">阴影 PCF</button>
-  <button id="b-ssao">SSAO</button>
-  <button id="b-file">导入音频</button>
-  <button id="b-build">重绘</button>
-  <button id="b-mode">切换风格</button>
+  <div class="bar-grp">
+    <button id="b-mic">开启麦克风</button>
+    <button id="b-auto" class="on">自适应</button>
+    <button id="b-quality">画质 高</button>
+  </div>
+  <div class="bar-grp">
+    <button id="b-reset">复位视角</button>
+    <button id="b-tex">贴图</button>
+    <button id="b-shadow">阴影 PCF</button>
+    <button id="b-ssao">SSAO</button>
+  </div>
+  <div class="bar-grp">
+    <button id="b-file">导入音频</button>
+    <button id="b-build">重绘</button>
+  </div>
+  <div class="bar-grp">
+    <button id="b-mode">切换风格</button>
+  </div>
 </div>
 
 <div id="fbar">
@@ -1789,7 +1797,8 @@ function applyModeMaterials() {
   ground.material = pix ? PIX.paving : MAT.paving;
 }
 
-function setMode(m) {
+function setMode(m, opts) {
+  const keepPicker = !!(opts && opts.keepPicker);   // 预建背景时不关选择页
   mode = m;
   const isPix = (m === 'pixel');
   const pr = CAM_PRESET[m];
@@ -1843,11 +1852,13 @@ function setMode(m) {
   }
 
   // 隐藏选择页
-  const mp = document.getElementById('modepick');
-  if (mp) mp.classList.add('hide');
+  if (!keepPicker) {
+    const mp = document.getElementById('modepick');
+    if (mp) mp.classList.add('hide');
 
-  const bm = document.getElementById('b-mode');
-  if (bm) bm.textContent = isPix ? '切换：写实' : '切换：像素风';
+    const bm = document.getElementById('b-mode');
+    if (bm) bm.textContent = isPix ? '切换：写实' : '切换：像素风';
+  }
 }
 
 /* ==========================================================
@@ -2099,6 +2110,13 @@ document.getElementById('b-mode').addEventListener('click', () => {
   if (mp) mp.classList.remove('hide');
   mode = null;
 });
+
+/* 选择页背景：先把像素风城市立起来，遮罩的 backdrop-filter 会把它虚化当底图 */
+try {
+  setMode('pixel', { keepPicker: true });
+} catch (e) {
+  console.warn('[选择页] 背景预建失败：', e && e.message);
+}
 
 /* 先跑渲染循环（选择页期间画面是空的，但不报错） */
 requestAnimationFrame(drawScene);
