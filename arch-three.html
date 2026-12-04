@@ -149,8 +149,8 @@ const MH = 0.30;   // 层间距
    ========================================================== */
 /* 两种模式的相机预设 —— 都是「侧方位俯视」 */
 const CAM_PRESET = {
-  city:   { theta: 0.42, phi: 0.38, dist: 15.0, fov: 52, target: [0.0, 0.95, 0.0] },
-  nature: { theta: 0.42, phi: 0.34, dist: 11.5, fov: 50, target: [0.0, 1.05, 0.0] },
+  city:   { theta: 0.42, phi: 0.34, dist: 15.0, fov: 54, target: [0.0, 0.95, 0.0] },
+  nature: { theta: 0.42, phi: 0.20, dist: 13.0, fov: 58, target: [0.0, 1.00, 0.0] },
 };
 const cam = {
   theta: 0.42, phi: 0.38, dist: 6.6,
@@ -1302,8 +1302,8 @@ function buildNatureBackdrop(loader) {
   natureTreeRing(loader, NATURE_BG_TREES.far,  74, 35.0, 50.0, 1.60, 2.60, 4.7);
 
   /* 山峰两圈：内圈深、外圈浅 */
-  natureMountainRing(16, 46, 66,  9.0, 18.0, 1.1, 0x5C6E7C);
-  natureMountainRing(20, 72, 108, 16.0, 32.0, 3.9, 0x7E8F9C);
+  natureMountainRing(16, 52, 74,  6.0, 12.0, 1.1, 0x5C6E7C);
+  natureMountainRing(20, 86, 135, 10.0, 20.0, 3.9, 0x7E8F9C);
 
   /* 近景点缀：石头 + 草丛 */
   const deco = ['rock_smallA', 'rock_smallFlatA', 'plant_bush', 'grass', 'grass_large'];
@@ -1769,11 +1769,11 @@ function setMode(m, opts) {
     tex.mapping = THREE.EquirectangularReflectionMapping;
     tex.colorSpace = THREE.LinearSRGBColorSpace;
     scene.background = tex;
-    scene.backgroundIntensity = SKY_BG * (isNature ? 1.95 : 1.73);
+    scene.backgroundIntensity = SKY_BG * (isNature ? 2.60 : 2.10);
   }).catch(() => {});
 
   if (isCity) {
-    scene.fog = new THREE.Fog(0x9AAFC7, 26, 68);
+    scene.fog = new THREE.Fog(0x9AAFC7, 45, 170);   // 雾后移，城市不再发白
     sun.intensity  = 2.9;
     hemi.intensity = 1.00;
     fill.intensity = 0.45;
@@ -1782,7 +1782,7 @@ function setMode(m, opts) {
     buildPens();
     setModeLabel('城市风');
   } else {
-    scene.fog = new THREE.Fog(0xB4C8A8, 34, 135);   // 雾拉远，让山峰露出来
+    scene.fog = new THREE.Fog(0xC2D0C6, 62, 300);   // 雾大幅后移，森林清晰、远山渐变
     sun.intensity  = 3.6;
     hemi.intensity = 1.20;
     fill.intensity = 0.50;
