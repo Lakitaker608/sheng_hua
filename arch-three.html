@@ -991,6 +991,7 @@ const KN_COM  = 'assets/kenney/commercial/';
 const KN_IND  = 'assets/kenney/industrial/';
 const KN_ROAD = 'assets/kenney/roads/';
 const KN_CAR  = 'assets/kenney/cars/Models/GLB format/';
+const KN_NAT  = 'assets/kenney/nature/Models/GLTF format/';
 
 const GS = 2.8;                                   // 格距
 const ROAD_LINES = [-8.4, -5.6, -2.8, 2.8, 5.6, 8.4];
@@ -1032,6 +1033,11 @@ root.add(roadDetailGroup);
 const carGroup = new THREE.Group();
 carGroup.visible = false;
 root.add(carGroup);
+
+/* 绿化单独一组 */
+const natureGroup = new THREE.Group();
+natureGroup.visible = false;
+root.add(natureGroup);
 
 /* ---- 远景城市剪影：两圈纯 unlit 体量，压住地平线 ---- */
 const skylineGroup = new THREE.Group();
@@ -1157,6 +1163,89 @@ function rebuildPens() {
     /* 朝向：错开 + 随频谱通量轻微摆动 */
     p.wrap.rotation.y = i * 0.72 + FEAT.flux * 0.30;
   }
+}
+
+/* ==========================================================
+   城市绿化：Nature Kit
+   Nature Kit 的树约 1.7 单位高，和 City Kit 建筑（1.3–2.9）比例一致，
+   不需要缩放（车辆才需要缩到 0.16）。
+   ========================================================== */
+const NAT_TREES = [
+  'tree_default', 'tree_simple', 'tree_thin', 'tree_oak', 'tree_tall',
+  'tree_fat', 'tree_detailed', 'tree_blocks', 'tree_cone',
+  'tree_pineTallA', 'tree_pineRoundA', 'tree_small',
+];
+const NAT_BUSH   = ['plant_bush', 'plant_bushLarge', 'plant_bushDetailed'];
+const NAT_GRASS  = ['grass', 'grass_large'];
+const NAT_FLOWER = ['flower_purpleA', 'flower_redA', 'flower_yellowA'];
+
+function buildNature(loader, parkCells) {
+  const files = NAT_TREES.concat(NAT_BUSH, NAT_GRASS, NAT_FLOWER);
+  const protos = {};
+  Promise.all(files.map(n =>
+    loader.loadAsync(KN_NAT + n + '.glb')
+      .then(g => { protos[n] = g.scene; })
+      .catch(() => {})
+  )).then(() => {
+    let cnt = 0;
+    const put = (name, x, z, rotY, sc, shadow) => {
+      const src = protos[name];
+      if (!src) return;
+      const m = src.clone();
+      m.position.set(x, 0.013, z);
+      m.rotation.y = rotY || 0;
+      if (sc) m.scale.setScalar(sc);
+      m.traverse(c => {
+        if (c.isMesh) {
+          c.castShadow = !!shadow;
+          c.receiveShadow = true;
+          if (c.material) c.material.envMapIntensity = 0;
+        }
+      });
+      natureGroup.add(m);
+      cnt++;
+    };
+
+    const pick = (arr, k) => arr[Math.floor(h1(k) * arr.length) % arr.length];
+
+    /* ① 公园街区：树 + 灌木 + 草花（投影开启） */
+    for (const p of parkCells) {
+      for (let t = 0; t < 2; t++) {
+        const a = h1(p.i * 3.1 + t) * Math.PI * 2;
+        const r = 0.22 + h1(p.i * 4.2 + t) * 0.36;
+        put(pick(NAT_TREES, p.i * 7 + t),
+            p.x + Math.cos(a) * r, p.z + Math.sin(a) * r,
+            h1(p.i * 5.5 + t) * Math.PI * 2,
+            0.85 + h1(p.i * 6.3 + t) * 0.30, true);
+      }
+      {
+        const a = h1(p.i * 8.1) * Math.PI * 2;
+        const r = 0.30 + h1(p.i * 9.4) * 0.34;
+        put(pick(NAT_BUSH, p.i * 11),
+            p.x + Math.cos(a) * r, p.z + Math.sin(a) * r, h1(p.i) * 6.28, 1.0, true);
+      }
+      for (let g = 0; g < 2; g++) {
+        const a = h1(p.i * 12.7 + g) * Math.PI * 2;
+        const r = 0.18 + h1(p.i * 13.9 + g) * 0.42;
+        put(pick(g === 0 ? NAT_FLOWER : NAT_GRASS, p.i * 15 + g),
+            p.x + Math.cos(a) * r, p.z + Math.sin(a) * r, 0, 1.0, false);
+      }
+    }
+
+    /* ② 外围绿化带：城市外一圈树（近深远浅，不投影） */
+    const BELT_N = 40;
+    for (let i = 0; i < BELT_N; i++) {
+      const a = (i / BELT_N) * Math.PI * 2 + h1(i * 1.3) * 0.06;
+      const r = 12.5 + h1(i * 1.7) * 4.5;
+      put(pick(NAT_TREES, i * 3.3),
+          Math.cos(a) * r, Math.sin(a) * r,
+          h1(i * 2.1) * 6.28, 0.95 + h1(i * 4.4) * 0.40, false);
+    }
+
+    natureGroup.visible = (mode === 'pixel');
+    console.info('[绿化] ' + cnt + ' 株（公园 ' + parkCells.length +
+                 ' 个 + 外围 ' + BELT_N + ' 棵）');
+  });
 }
 
 /* ==========================================================
@@ -1310,12 +1399,20 @@ function buildCity() {
 
   /* ---------- 1. 街区建筑：每格一栋，绝不重叠 ---------- */
   let idx = 0;
+  const parkCells = [];
   for (let i = -4; i <= 3; i++) {
     for (let j = -4; j <= 3; j++) {
       const cx = (i + 0.5) * GS;          // ±1.4 / ±4.2 / ±7.0 / ±9.8
       const cz = (j + 0.5) * GS;
       if (Math.abs(cx) < GS && Math.abs(cz) < GS) continue;   // 中心格留给画布
       if (inViewCorridor(cx, cz)) continue;                   // 相机方向留空
+
+      /* 约 22% 的街区改成公园：只种树，不放楼 */
+      if (h1(idx * 9.3) > 0.78) {
+        parkCells.push({ x: cx, z: cz, i: idx });
+        idx++;
+        continue;
+      }
 
       const useInd = h1(idx * 3.1) > 0.62;                    // 约 38% 工业
       const pool = useInd ? POOL_IND : POOL_COM;
@@ -1401,6 +1498,7 @@ function buildCity() {
   skylineGroup.visible = (mode === 'pixel');
   buildRoadDetails(loader);
   buildCars(loader);
+  buildNature(loader, parkCells);
 
   console.info('[城市] 网格布局，' + idx + ' 个街区');
 }
@@ -1976,6 +2074,7 @@ function setMode(m, opts) {
   if (typeof skylineGroup !== 'undefined') skylineGroup.visible = isPix;
   if (typeof roadDetailGroup !== 'undefined') roadDetailGroup.visible = isPix;
   if (typeof carGroup !== 'undefined') carGroup.visible = isPix;
+  if (typeof natureGroup !== 'undefined') natureGroup.visible = isPix;
   /* 像素风：用 Kenney 整栋绘制；写实：用程序化建筑 */
   if (typeof penGroup !== 'undefined') penGroup.visible = isPix;
   buildingGroup.visible = !isPix;
