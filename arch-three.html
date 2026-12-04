@@ -1124,6 +1124,11 @@ const naturePenGroup = new THREE.Group();
 naturePenGroup.visible = false;
 root.add(naturePenGroup);
 
+/* 自然风远景：森林带 + 山峰剪影 */
+const natureBgGroup = new THREE.Group();
+natureBgGroup.visible = false;
+root.add(natureBgGroup);
+
 const NATURE_PEN_TREES = [
   'tree_default', 'tree_oak', 'tree_tall', 'tree_fat', 'tree_thin',
   'tree_detailed', 'tree_blocks', 'tree_cone', 'tree_simple',
@@ -1193,7 +1198,122 @@ function buildNatureScene() {
     }).catch(e => console.warn('[自然] ' + name, e && e.message));
   });
 
+  /* ③ 远景：森林带 + 山峰 + 近景点缀 */
+  buildNatureBackdrop(loader);
+
   console.info('[自然] 草地实例 + ' + NATURE_PEN_SLOTS.length + ' 个绘制槽位');
+}
+
+/* ==========================================================
+   自然风远景：森林带（3 圈实例化）+ 山峰剪影（2 圈）+ 近景点缀
+   全部用 InstancedMesh / clone，控制 draw call
+   ========================================================== */
+const NATURE_BG_TREES = {
+  near: 'tree_oak',
+  mid:  'tree_pineTallA',
+  far:  'tree_cone',
+};
+
+function natureTreeRing(loader, model, count, rMin, rMax, sMin, sMax, seed) {
+  loader.loadAsync(KN_NAT + model + '.glb').then(g => {
+    let geo = null, mat = null;
+    g.scene.updateMatrixWorld(true);
+    g.scene.traverse(o => { if (o.isMesh && !geo) { geo = o.geometry; mat = o.material; } });
+    if (!geo) { console.warn('[自然背景] 缺几何体 ' + model); return; }
+    const im = new THREE.InstancedMesh(geo, mat, count);
+    im.castShadow = false;
+    im.receiveShadow = false;
+    const m4 = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const sc = new THREE.Vector3();
+    const Y = new THREE.Vector3(0, 1, 0);
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + h1(i * 1.7 + seed) * 0.22;
+      const r = rMin + h1(i * 2.3 + seed) * (rMax - rMin);
+      const s0 = sMin + h1(i * 3.1 + seed) * (sMax - sMin);
+      pos.set(Math.cos(a) * r, 0.002, Math.sin(a) * r);
+      q.setFromAxisAngle(Y, h1(i * 4.7 + seed) * Math.PI * 2);
+      sc.set(s0, s0, s0);
+      m4.compose(pos, q, sc);
+      im.setMatrixAt(i, m4);
+    }
+    im.instanceMatrix.needsUpdate = true;
+    natureBgGroup.add(im);
+  }).catch(e => console.warn('[自然背景] ' + model, e && e.message));
+}
+
+function natureMountainRing(count, rMin, rMax, hMin, hMax, seed, color) {
+  const geo = new THREE.ConeGeometry(1, 1, 5);   // 5 边圆锥 = 低多边形山峰
+  geo.translate(0, 0.5, 0);                       // 底面贴地
+  const mat = new THREE.MeshStandardMaterial({
+    color, roughness: 1.0, metalness: 0.0, flatShading: true,
+  });
+  const im = new THREE.InstancedMesh(geo, mat, count);
+  im.castShadow = false;
+  im.receiveShadow = false;
+  const m4 = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  const sc = new THREE.Vector3();
+  const Y = new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2 + h1(i * 1.9 + seed) * 0.30;
+    const r = rMin + h1(i * 2.7 + seed) * (rMax - rMin);
+    const h = hMin + h1(i * 3.3 + seed) * (hMax - hMin);
+    const w = h * (0.75 + h1(i * 4.1 + seed) * 0.85);
+    pos.set(Math.cos(a) * r, 0, Math.sin(a) * r);
+    q.setFromAxisAngle(Y, h1(i * 5.7 + seed) * Math.PI * 2);
+    sc.set(w, h, w);
+    m4.compose(pos, q, sc);
+    im.setMatrixAt(i, m4);
+  }
+  im.instanceMatrix.needsUpdate = true;
+  natureBgGroup.add(im);
+}
+
+function buildNatureBackdrop(loader) {
+  /* 森林带三圈：近 / 中 / 远，越远越高越暗（靠雾做大气透视） */
+  natureTreeRing(loader, NATURE_BG_TREES.near, 42, 12.5, 19.0, 0.85, 1.25, 0.0);
+  natureTreeRing(loader, NATURE_BG_TREES.mid,  56, 21.0, 33.0, 1.10, 1.70, 2.3);
+  natureTreeRing(loader, NATURE_BG_TREES.far,  74, 35.0, 50.0, 1.60, 2.60, 4.7);
+
+  /* 山峰两圈：内圈深、外圈浅 */
+  natureMountainRing(16, 46, 66,  9.0, 18.0, 1.1, 0x5C6E7C);
+  natureMountainRing(20, 72, 108, 16.0, 32.0, 3.9, 0x7E8F9C);
+
+  /* 近景点缀：石头 + 草丛 */
+  const deco = ['rock_smallA', 'rock_smallFlatA', 'plant_bush', 'grass', 'grass_large'];
+  Promise.all(deco.map(n =>
+    loader.loadAsync(KN_NAT + n + '.glb')
+      .then(g => ({ n, scene: g.scene }))
+      .catch(() => null)
+  )).then(list => {
+    const pool = list.filter(Boolean);
+    if (!pool.length) return;
+    let cnt = 0;
+    for (let i = 0; i < 26; i++) {
+      const src = pool[Math.floor(h1(i * 2.9) * pool.length) % pool.length];
+      const a = h1(i * 3.7) * Math.PI * 2;
+      const r = 2.6 + h1(i * 4.3) * 3.6;          // 环绕中央 2.6–6.2
+      const m = src.scene.clone();
+      m.position.set(Math.cos(a) * r, 0.008, Math.sin(a) * r);
+      m.rotation.y = h1(i * 5.1) * Math.PI * 2;
+      m.scale.setScalar(0.85 + h1(i * 6.3) * 0.5);
+      m.traverse(o => {
+        if (o.isMesh) {
+          o.castShadow = false;
+          o.receiveShadow = true;
+          if (o.material) o.material.envMapIntensity = 0;
+        }
+      });
+      natureBgGroup.add(m);
+      cnt++;
+    }
+    console.info('[自然背景] 森林 172 棵 + 山峰 36 座 + 点缀 ' + cnt + ' 件');
+  });
+
+  natureBgGroup.visible = (mode === 'nature');
 }
 
 function rebuildNaturePens() {
@@ -1613,8 +1733,9 @@ function setMode(m, opts) {
   if (typeof skylineGroup !== 'undefined')    skylineGroup.visible    = isCity;
 
   /* ---- 自然风 ---- */
-  grassGroup.visible     = isNature;
-  naturePenGroup.visible = isNature;
+  grassGroup.visible        = isNature;
+  naturePenGroup.visible    = isNature;
+  natureBgGroup.visible     = isNature;
 
   /* ---- 旧写实资产全部停用 ---- */
 
@@ -1638,7 +1759,7 @@ function setMode(m, opts) {
     buildPens();
     setModeLabel('城市风');
   } else {
-    scene.fog = new THREE.Fog(0xAEC4A0, 30, 82);
+    scene.fog = new THREE.Fog(0xB4C8A8, 34, 135);   // 雾拉远，让山峰露出来
     sun.intensity  = 3.6;
     hemi.intensity = 1.20;
     fill.intensity = 0.50;
