@@ -49,6 +49,7 @@
   <button id="b-quality">画质 高</button>
   <button id="b-reset">复位视角</button>
   <button id="b-tex">贴图</button>
+  <button id="b-ssao">SSAO</button>
   <button id="b-file">导入音频</button>
   <button id="b-build">重绘</button>
   <button id="b-mode">切换风格</button>
@@ -94,7 +95,6 @@ function fail(msg) {
    ========================================================== */
 const TEX_SCALE = 1.8;      // 贴图每米重复次数
 const TEX_GAIN  = 1.05;     // albedo 提亮
-const TEX_BASES = ['ambientCG/', 'tex/'];
 
 /* 天空亮度旋钮（网址后可临时覆盖：?sky=0.3&env=0.8）
    SKY_BG  : 背景天空亮度（不影响光照）
@@ -108,17 +108,33 @@ const _num = (k, def, lo, hi) => {
 const SKY_BG  = _num('sky', 0.45, 0.02, 2.0);
 const SKY_ENV = _num('env', 0.85, 0.02, 2.0);
 
-const TEX_FILES = {
-  concColor:  'Concrete031_2K-PNG_Color.png',
-  concRough:  'Concrete031_2K-PNG_Roughness.png',
-  concNormal: 'Concrete031_2K-PNG_NormalGL.png',
-  metalColor: 'Metal009_2K-PNG_Color.png',
-  metalRough: 'Metal009_2K-PNG_Roughness.png',
-  metalNormal:'Metal009_2K-PNG_NormalGL.png',
-  metalMetal: 'Metal009_2K-PNG_Metalness.png',
-  paveColor:  'PavingStones152_2K-PNG_Color.png',
-  paveRough:  'PavingStones152_2K-PNG_Roughness.png',
-};
+/* 贴图候选集（按优先级）：
+   ① ambientCG/ 全分辨率 2K PNG —— 本地开发用，不进仓库
+   ② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
+const TEX_SETS = [
+  { base: 'ambientCG/', files: {
+      concColor:  'Concrete031_2K-PNG_Color.png',
+      concRough:  'Concrete031_2K-PNG_Roughness.png',
+      concNormal: 'Concrete031_2K-PNG_NormalGL.png',
+      metalColor: 'Metal009_2K-PNG_Color.png',
+      metalRough: 'Metal009_2K-PNG_Roughness.png',
+      metalNormal:'Metal009_2K-PNG_NormalGL.png',
+      metalMetal: 'Metal009_2K-PNG_Metalness.png',
+      paveColor:  'PavingStones152_2K-PNG_Color.png',
+      paveRough:  'PavingStones152_2K-PNG_Roughness.png',
+  }},
+  { base: 'textures/', files: {
+      concColor:  'Concrete031_Color.webp',
+      concRough:  'Concrete031_Roughness.webp',
+      concNormal: 'Concrete031_NormalGL.webp',
+      metalColor: 'Metal009_Color.webp',
+      metalRough: 'Metal009_Roughness.webp',
+      metalNormal:'Metal009_NormalGL.webp',
+      metalMetal: 'Metal009_Metalness.webp',
+      paveColor:  'PavingStones152_Color.webp',
+      paveRough:  'PavingStones152_Roughness.webp',
+  }},
+];
 
 /* 建筑尺寸（与 SDF 版保持一致） */
 const BW = 0.76;   // 半宽
@@ -578,23 +594,23 @@ async function loadTextures() {
   if (texReady) return true;
   setTexStatus('加载中…');
   let base = null;
-  for (const b of TEX_BASES) {
+  for (const set of TEX_SETS) {
     try {
-      await loadTex(b + TEX_FILES.concColor, true);
-      base = b; break;
+      await loadTex(set.base + set.files.concColor, true);
+      base = set; break;
     } catch (e) { /* 试下一个 */ }
   }
   if (!base) { setTexStatus('未找到贴图'); return false; }
 
   try {
     const [cC, cR, cN, mC, mR, mN, mM] = await Promise.all([
-      loadTex(base + TEX_FILES.concColor,  true),
-      loadTex(base + TEX_FILES.concRough,  false),
-      loadTex(base + TEX_FILES.concNormal, false).catch(() => null),
-      loadTex(base + TEX_FILES.metalColor, true),
-      loadTex(base + TEX_FILES.metalRough, false),
-      loadTex(base + TEX_FILES.metalNormal,false).catch(() => null),
-      loadTex(base + TEX_FILES.metalMetal, false).catch(() => null),
+      loadTex(base.base + base.files.concColor,  true),
+      loadTex(base.base + base.files.concRough,  false),
+      loadTex(base.base + base.files.concNormal, false).catch(() => null),
+      loadTex(base.base + base.files.metalColor, true),
+      loadTex(base.base + base.files.metalRough, false),
+      loadTex(base.base + base.files.metalNormal,false).catch(() => null),
+      loadTex(base.base + base.files.metalMetal, false).catch(() => null),
     ]);
 
     TEX_STORE.cMap = cC; TEX_STORE.cRough = cR; TEX_STORE.cNorm = cN || null;
@@ -604,8 +620,8 @@ async function loadTextures() {
 
     try {
       const [pC, pR] = await Promise.all([
-        loadTex(base + TEX_FILES.paveColor, true),
-        loadTex(base + TEX_FILES.paveRough, false),
+        loadTex(base.base + base.files.paveColor, true),
+        loadTex(base.base + base.files.paveRough, false),
       ]);
       TEX_STORE.pMap = pC; TEX_STORE.pRough = pR;
       pC.repeat.set(6, 6); pR.repeat.set(6, 6);
@@ -1563,6 +1579,8 @@ function layout() {
   camera.updateProjectionMatrix();
 
   // 反射目标用半分辨率
+  if (composer) { composer.setPixelRatio(pixelRatio); composer.setSize(w, h); }
+
   if (mode !== 'pixel') {
     const rw = Math.max(2, Math.round(w * pixelRatio * 0.5));
     const rh = Math.max(2, Math.round(h * pixelRatio * 0.5));
@@ -1659,7 +1677,11 @@ function drawScene(now) {
   sun.target.position.set(0, 1.0, 0);
   sun.position.set(-6.2, 8.0, 6.6);
 
-  renderer.render(scene, camera);
+  if (ssaoOn && composer) {
+    composer.render();
+  } else {
+    renderer.render(scene, camera);
+  }
 
   /* 统计 */
   acc += dtRaw; frames++;
@@ -1805,6 +1827,71 @@ function setMode(m) {
 /* ==========================================================
    13. 按钮
    ========================================================== */
+/* ==========================================================
+   SSAO 后处理（EffectComposer + SSAOPass）
+   动态导入：addon 文件缺失时只打印警告，不影响主程序
+   ========================================================== */
+let ssaoOn = false, composer = null, ssaoPass = null, outputPass = null;
+
+async function initSSAO() {
+  if (composer) return true;
+  try {
+    const [ecMod, rpMod, ssaoMod, opMod] = await Promise.all([
+      import('three/addons/postprocessing/EffectComposer.js'),
+      import('three/addons/postprocessing/RenderPass.js'),
+      import('three/addons/postprocessing/SSAOPass.js'),
+      import('three/addons/postprocessing/OutputPass.js'),
+    ]);
+    const EffectComposer = ecMod.EffectComposer;
+    const RenderPass     = rpMod.RenderPass;
+    const SSAOPass       = ssaoMod.SSAOPass;
+    const OutputPass     = opMod.OutputPass;
+
+    const w = cvs.clientWidth || window.innerWidth;
+    const h = cvs.clientHeight || window.innerHeight;
+
+    composer = new EffectComposer(renderer);
+    composer.setPixelRatio(pixelRatio);
+    composer.setSize(w, h);
+    composer.addPass(new RenderPass(scene, camera));
+
+    ssaoPass = new SSAOPass(scene, camera, w, h);
+    ssaoPass.kernelRadius = 0.28;
+    ssaoPass.minDistance  = 0.0015;
+    ssaoPass.maxDistance  = 0.07;
+    ssaoPass.output = SSAOPass.OUTPUT.Default;
+    composer.addPass(ssaoPass);
+
+    outputPass = new OutputPass();
+    composer.addPass(outputPass);
+
+    console.info('[SSAO] 后处理链已建立');
+    return true;
+  } catch (e) {
+    console.warn('[SSAO] addon 缺失或加载失败：', e && e.message);
+    composer = null;
+    return false;
+  }
+}
+
+document.getElementById('b-ssao').addEventListener('click', async e => {
+  const btn = e.currentTarget;
+  if (!composer) {
+    btn.textContent = 'SSAO 加载中…';
+    const ok = await initSSAO();
+    if (!ok) {
+      btn.textContent = 'SSAO 缺失';
+      btn.title = '缺少 addon 文件，请查看控制台';
+      return;
+    }
+  }
+  ssaoOn = !ssaoOn;
+  if (ssaoPass)   ssaoPass.enabled   = ssaoOn;
+  if (outputPass) outputPass.enabled = ssaoOn;
+  btn.classList.toggle('on', ssaoOn);
+  btn.textContent = ssaoOn ? 'SSAO 开' : 'SSAO';
+  console.info('[SSAO] ' + (ssaoOn ? '开启' : '关闭'));
+});
 document.getElementById('b-mic').addEventListener('click', async e => {
   const b = e.currentTarget;
   if (srcMode === 'mic') {
