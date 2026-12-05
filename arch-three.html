@@ -1004,6 +1004,7 @@ function cityZone(cx, cz) {
 const COLORMAPS = { sub: [null, null, null], com: [null, null, null] };
 const CM_NAMES = ['colormap-warm', 'colormap-cool', 'colormap-sage'];
 
+/* 预留：配色变体贴图（当前装饰建筑不使用，供画布绘制物后续使用） */
 function loadColormaps() {
   const TL = new THREE.TextureLoader();
   const SUB = 'assets/kenney/suburban/Models/GLB format/Textures/';
@@ -2057,7 +2058,6 @@ function buildCity() {
   if (cityReady) return;
   cityReady = true;
   const loader = new GLTFLoader();
-  loadColormaps();
 
   /* ---------- 1. 分区街区 ---------- */
   let idx = 0;
@@ -2082,7 +2082,6 @@ function buildCity() {
 
       const pool = Z.base === 'com' ? POOL_COM : (Z.base === 'ind' ? POOL_IND : SUBURB_HOUSES);
       const basePath = Z.base === 'com' ? KN_COM : (Z.base === 'ind' ? KN_IND : KN_SUB);
-      const variants = Z.base === 'sub' ? COLORMAPS.sub : (Z.base === 'com' ? COLORMAPS.com : null);
       const perCell = Z.perCell;
 
       for (let n = 0; n < perCell; n++) {
@@ -2099,23 +2098,17 @@ function buildCity() {
         const rot  = (h1(idx * 2.3 + n * 1.9) > 0.5 ? 0 : Math.PI / 2)
                    + (h1(idx * 5.9 + n * 1.1) - 0.5) * 0.14;
         const sc   = Z.sc[0] + h1(idx * 4.4 + n * 2.7) * (Z.sc[1] - Z.sc[0]);
-        const vIdx = variants ? Math.floor(h1(idx * 11.1 + n * 4.3) * 3) : -1;
 
         loader.loadAsync(basePath + name + '.glb').then(g => {
           const m = g.scene;
           m.position.set(bx, 0, bz);
           m.rotation.y = rot;
           m.scale.setScalar(sc);
-          const vtex = (variants && vIdx >= 0) ? variants[vIdx % 3] : null;
           m.traverse(o => {
             if (!o.isMesh) return;
             o.castShadow = false;
             o.receiveShadow = true;
             if (o.material) {
-              if (vtex && o.material.map) {
-                o.material = o.material.clone();
-                o.material.map = vtex;
-              }
               o.material.envMapIntensity = 0;
               o.material.needsUpdate = true;
             }
