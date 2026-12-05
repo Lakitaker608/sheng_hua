@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- 声 · 画  favicon —— 米白纸底 + 朱红印章 + 白色电平波形 -->
+  <rect width="64" height="64" fill="#fafaf7"/>
+  <rect x="5" y="5" width="54" height="54" fill="#c3272b"/>
+  <g fill="#fafaf7">
+    <rect x="12" y="28" width="6" height="20"/>
+    <rect x="23" y="18" width="6" height="30"/>
+    <rect x="34" y="24" width="6" height="24"/>
+    <rect x="45" y="31" width="6" height="17"/>
+  </g>
+</svg>

@@ -32,6 +32,8 @@ MIME_EXTRA = {
     ".js": "text/javascript",
     ".css": "text/css",
     ".glsl": "text/plain",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
 }
 
 
