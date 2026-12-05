@@ -1004,24 +1004,28 @@ function cityZone(cx, cz) {
 const COLORMAPS = { sub: [null, null, null], com: [null, null, null] };
 const CM_NAMES = ['colormap-warm', 'colormap-cool', 'colormap-sage'];
 
-/* 预留：配色变体贴图（当前装饰建筑不使用，供画布绘制物后续使用） */
+let _cmPromise = null;
+
 function loadColormaps() {
+  if (_cmPromise) return _cmPromise;
   const TL = new THREE.TextureLoader();
   const SUB = 'assets/kenney/suburban/Models/GLB format/Textures/';
   const COM = 'assets/kenney/commercial/Textures/';
+  const jobs = [];
   CM_NAMES.forEach((nm, i) => {
-    TL.load(SUB + nm + '.png', t => {
-      t.colorSpace = THREE.SRGBColorSpace;
-      t.anisotropy = 4;
-      COLORMAPS.sub[i] = t;
-    }, undefined, () => {});
-    TL.load(COM + nm + '.png', t => {
-      t.colorSpace = THREE.SRGBColorSpace;
-      t.anisotropy = 4;
-      COLORMAPS.com[i] = t;
-    }, undefined, () => {});
+    jobs.push(new Promise(res => TL.load(SUB + nm + '.png',
+      t => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; COLORMAPS.sub[i] = t; res(t); },
+      undefined, () => res(null))));
+    jobs.push(new Promise(res => TL.load(COM + nm + '.png',
+      t => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; COLORMAPS.com[i] = t; res(t); },
+      undefined, () => res(null))));
   });
-  console.info('[配色] 住宅/商业 各 3 套 colormap 变体');
+  _cmPromise = Promise.all(jobs).then(() => {
+    console.info('[配色] 绘制物变体：住宅 ' + COLORMAPS.sub.filter(Boolean).length +
+                 ' 套 / 商业 ' + COLORMAPS.com.filter(Boolean).length + ' 套');
+    return COLORMAPS;
+  });
+  return _cmPromise;
 }
 
 function h1(i) { const x = Math.sin(i * 127.1) * 43758.5453; return x - Math.floor(x); }
@@ -1135,26 +1139,40 @@ function buildPens() {
   if (penReady) return;
   penReady = true;
   const loader = new GLTFLoader();
-  PEN_SLOTS.forEach((slot, i) => {
-    const pick = PEN_POOL[(i * 3 + Math.floor(h1(slot.seed * 2.7) * 5)) % PEN_POOL.length];
-    loader.loadAsync(pick[0] + pick[1] + '.glb').then(g => {
-      const m = g.scene;
-      /* 量原始包围盒，后面按目标高度/宽度归一 */
-      const bb = new THREE.Box3().setFromObject(m);
-      const rawH = Math.max(0.01, bb.max.y - bb.min.y);
-      const rawW = Math.max(0.01, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
-      m.position.y = -bb.min.y;                 // 底面归到 y=0
-      m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-      const mats = [];
-      const clipPlane = attachLayerClip(m, mats);   // 逐层搭建裁剪面 + 收集材质
-      const wrap = new THREE.Group();
-      wrap.position.set(slot.x, 0, slot.z);
-      wrap.add(m);
-      penGroup.add(wrap);
-      PEN[i] = { wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false };
-    }).catch(e => console.warn('[绘制] ' + pick[1], e && e.message));
+
+  loadColormaps().then(() => {
+    PEN_SLOTS.forEach((slot, i) => {
+      const pick = PEN_POOL[(i * 3 + Math.floor(h1(slot.seed * 2.7) * 5)) % PEN_POOL.length];
+      loader.loadAsync(pick[0] + pick[1] + '.glb').then(g => {
+        const m = g.scene;
+        const bb = new THREE.Box3().setFromObject(m);
+        const rawH = Math.max(0.01, bb.max.y - bb.min.y);
+        const rawW = Math.max(0.01, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
+        m.position.y = -bb.min.y;
+
+        /* 配色变体：商业楼每栋换一套墙面色（工业楼保持原色） */
+        const variant = (pick[0] === KN_COM) ? COLORMAPS.com[i % 3] : null;
+        if (variant) {
+          m.traverse(o => {
+            if (o.isMesh && o.material && o.material.map) {
+              o.material = o.material.clone();
+              o.material.map = variant;
+            }
+          });
+        }
+
+        m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+        const mats = [];
+        const clipPlane = attachLayerClip(m, mats);
+        const wrap = new THREE.Group();
+        wrap.position.set(slot.x, 0, slot.z);
+        wrap.add(m);
+        penGroup.add(wrap);
+        PEN[i] = { wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false };
+      }).catch(e => console.warn('[绘制] ' + pick[1], e && e.message));
+    });
+    console.info('[绘制] Kenney 绘制物池 · ' + PEN_SLOTS.length + ' 个槽位');
   });
-  console.info('[绘制] Kenney 整栋绘制 · ' + PEN_SLOTS.length + ' 个槽位');
 }
 
 function rebuildPens() {
@@ -1673,7 +1691,7 @@ function buildNatureScene() {
   /* ① 地表草地：材质在 applyModeMaterials 里挂上（程序化贴图） */
 
   /* ② 绘制槽位：郊区房舍 + 树木 */
-  NATURE_PEN_SLOTS.forEach((slot, i) => {
+  loadColormaps().then(() => NATURE_PEN_SLOTS.forEach((slot, i) => {
     const isHouse = (slot.kind === 'house');
     const pool = isHouse ? NATURE_PEN_HOUSES : NATURE_PEN_TREES;
     const name = pool[(i * 3 + Math.floor(h1(slot.seed * 2.1) * 4)) % pool.length];
@@ -1683,16 +1701,26 @@ function buildNatureScene() {
       const rawH = Math.max(0.01, bb.max.y - bb.min.y);
       const rawW = Math.max(0.01, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
       m.position.y = -bb.min.y;
+      /* 配色变体：住宅换一套墙面色（树保持原色） */
+      const variant = isHouse ? COLORMAPS.sub[i % 3] : null;
+      if (variant) {
+        m.traverse(o => {
+          if (o.isMesh && o.material && o.material.map) {
+            o.material = o.material.clone();
+            o.material.map = variant;
+          }
+        });
+      }
       m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
       const mats = [];
-      const clipPlane = attachLayerClip(m, mats);   // 逐层搭建裁剪面 + 收集材质
+      const clipPlane = attachLayerClip(m, mats);
       const wrap = new THREE.Group();
       wrap.position.set(slot.x, 0, slot.z);
       wrap.add(m);
       naturePenGroup.add(wrap);
       NATURE_PENS[i] = { wrap, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false };
     }).catch(e => console.warn('[自然] ' + name, e && e.message));
-  });
+  }));
 
   /* ③ 远景：森林带 + 山峰 + 近景点缀 */
   buildNatureBackdrop(loader);
