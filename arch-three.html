@@ -28,7 +28,7 @@
         <div class="mp-name">城 市 风</div>
         <div class="mp-en">CITY</div>
         <p class="mp-desc">低多边形城市沙盘，路网、街灯与车流，<br>声音在中央画布上生成楼群。</p>
-   <div class="mp-chips"><span>Kenney 素材</span><span>路网车流</span><span>网格街区</span></div>/div>
+        <div class="mp-chips"><span>Kenney 素材</span><span>路网车流</span><span>网格街区</span></div>
         <span class="mp-go">进入<svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg></span>
       </button>
 
@@ -38,7 +38,7 @@
         <div class="mp-name">自 然 风</div>
         <div class="mp-en">NATURE</div>
         <p class="mp-desc">森林与草地，树影随声音生长，<br>天地之间只有自然的呼吸。</p>
-<div class="mp-chips"><span>Nature Kit</span><span>草地地表</span><span>HDR 天空</span></div>n></div>
+        <div class="mp-chips"><span>Nature Kit</span><span>草地地表</span><span>HDR 天空</span></div>
         <span class="mp-go">进入<svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg></span>
       </button>
     </div>
@@ -1216,8 +1216,8 @@ function makeGrassTexture() {
     const x = Math.random() * S, y = Math.random() * S;
     const w = 16 + Math.random() * 48, h = 16 + Math.random() * 48;
     g.fillStyle = (Math.random() < 0.5)
-      ? 'rgba(92,120,56,0.20)'      // 暗斑
-      : 'rgba(156,188,106,0.18)';   // 亮斑
+      ? 'rgba(92,120,56,0.15)'      // 暗斑
+      : 'rgba(156,188,106,0.12)';   // 亮斑
     g.fillRect(x - w / 2, y - h / 2, w, h);
   }
 

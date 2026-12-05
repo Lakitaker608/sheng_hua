@@ -120,6 +120,13 @@ button{appearance:none;border:0;background:transparent;color:inherit;
   backdrop-filter:blur(20px) saturate(1.15) brightness(.72);
   transition:opacity .38s ease,visibility .38s ease}
 #modepick.hide{opacity:0;visibility:hidden;pointer-events:none}
+
+/* 顶部微光 + 底部压暗，让内容"落"在画面上 */
+#modepick::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:
+    radial-gradient(70% 38% at 50% 0%,rgba(120,170,240,.10),transparent 72%),
+    radial-gradient(95% 58% at 50% 102%,rgba(0,0,0,.62),transparent 68%)}
+
 /* 细颗粒，压掉渐变的塑料感 */
 #modepick::after{content:"";position:absolute;inset:0;pointer-events:none;opacity:.055;
   background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>")}
@@ -130,29 +137,46 @@ button{appearance:none;border:0;background:transparent;color:inherit;
   font-size:11px;letter-spacing:.24em;color:#7f9dc0}
 .mp-brand{display:flex;align-items:center;gap:10px}
 .mp-brand i{width:6px;height:6px;border-radius:50%;background:#8fc0ff;
-  box-shadow:0 0 12px 2px rgba(143,192,255,.75)}
+  animation:mpPulse 2.8s ease-in-out infinite}
+@keyframes mpPulse{
+  0%,100%{box-shadow:0 0 12px 2px rgba(143,192,255,.78)}
+  50%{box-shadow:0 0 18px 5px rgba(143,192,255,.26)}}
 .mp-brand b{font-weight:500;color:#cfe4ff;letter-spacing:.34em}
-.mp-tag{border:1px solid rgba(150,190,240,.22);border-radius:999px;
+.mp-tag{display:inline-flex;align-items:center;gap:8px;
+  border:1px solid rgba(150,190,240,.22);border-radius:999px;
   padding:5px 12px;color:#7f9dc0;letter-spacing:.18em;background:rgba(10,18,30,.35)}
+.mp-tag::before{content:"";width:4px;height:4px;border-radius:50%;
+  background:#8fc0ff;box-shadow:0 0 8px 1px rgba(143,192,255,.6)}
 
 /* ---------- 主区 ---------- */
 .mp-wrap{position:relative;z-index:2;width:100%;height:100%;display:flex;
   flex-direction:column;align-items:center;justify-content:center;
   padding:80px 24px 64px;text-align:center}
-.mp-eyebrow{font-size:11px;letter-spacing:.42em;color:#5f86b3;margin-bottom:22px}
-.mp-title{font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","SimSun",serif;font-size:clamp(34px,5.0vw,58px);font-weight:500;
+
+/* 眉标两侧细线 */
+.mp-eyebrow{display:inline-flex;align-items:center;gap:16px;
+  font-size:11px;letter-spacing:.42em;color:#5f86b3;margin-bottom:22px}
+.mp-eyebrow::before,.mp-eyebrow::after{content:"";width:40px;height:1px}
+.mp-eyebrow::before{background:linear-gradient(90deg,transparent,rgba(110,160,220,.55))}
+.mp-eyebrow::after{background:linear-gradient(90deg,rgba(110,160,220,.55),transparent)}
+
+.mp-title{font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","SimSun",serif;
+  font-size:clamp(34px,5.0vw,58px);font-weight:500;
   letter-spacing:.34em;color:#eef6ff;text-indent:.34em;
   text-shadow:0 6px 44px rgba(110,170,240,.34),0 1px 0 rgba(255,255,255,.06)}
-.mp-sub{font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","SimSun",serif;margin-top:16px;font-size:13.5px;letter-spacing:.30em;color:#93aecb}
+.mp-sub{font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","SimSun",serif;
+  margin-top:16px;font-size:13.5px;letter-spacing:.30em;color:#93aecb}
 
 /* ---------- 模式卡片 ---------- */
 .mp-modes{display:flex;gap:26px;justify-content:center;flex-wrap:wrap;
-  margin-top:46px;width:100%;max-width:860px}
-.mp-modes .mp-card{position:relative;display:flex;flex-direction:column;align-items:flex-start;
-  flex:1 1 320px;max-width:372px;min-height:272px;margin:0;
-  padding:26px 26px 20px;text-align:left;cursor:pointer;overflow:hidden;
+  margin-top:46px;width:100%;max-width:880px}
+
+.mp-modes .mp-card{--accent:#8fc0ff;                 /* 兜底主色 */
+  position:relative;display:flex;flex-direction:column;align-items:flex-start;
+  flex:1 1 320px;max-width:378px;min-height:286px;margin:0;
+  padding:28px 26px 20px;text-align:left;cursor:pointer;overflow:hidden;
   font-family:inherit;font-size:13px;letter-spacing:0;color:#e8f2ff;
-  border-radius:16px;border:1px solid rgba(150,190,240,.14);
+  border-radius:17px;border:1px solid rgba(150,190,240,.14);
   background:linear-gradient(160deg,rgba(18,28,44,.58),rgba(8,13,22,.50));
   -webkit-backdrop-filter:blur(16px) saturate(1.1);backdrop-filter:blur(16px) saturate(1.1);
   transition:transform .28s cubic-bezier(.2,.8,.2,1),border-color .28s ease,
@@ -162,30 +186,41 @@ button{appearance:none;border:0;background:transparent;color:inherit;
 .mp-modes .mp-card:nth-child(2){animation-delay:.22s}
 @keyframes mpUp{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:none}}
 
-.mp-modes .mp-card::after{content:"";position:absolute;inset:0;pointer-events:none;
-  background:
-    radial-gradient(150% 100% at 10% -10%,color-mix(in srgb,var(--accent) 20%,transparent),transparent 58%),
-    radial-gradient(140% 90% at 12% 0%,rgba(255,255,255,.08),transparent 60%);
-  opacity:.65;transition:opacity .28s ease}
-.mp-modes .mp-card:hover{transform:translateY(-6px);
-  background:linear-gradient(160deg,rgba(24,36,56,.66),rgba(10,16,26,.56));
-  border-color:rgba(160,205,255,.55);
-  box-shadow:0 24px 60px -18px rgba(70,130,220,.55),0 0 0 1px rgba(160,205,255,.10) inset}
-.mp-modes .mp-card:hover::after{opacity:1}
+/* 卡片顶沿的强调光带 */
+.mp-card::before{content:"";position:absolute;left:0;right:0;top:0;height:1px;
+  background:linear-gradient(90deg,transparent,var(--accent) 30%,var(--accent) 70%,transparent);
+  opacity:.45;transition:opacity .28s ease}
+.mp-card:hover::before{opacity:.95}
 
-.mp-card[data-mode="real"]{--accent:#ffb877}
-.mp-card[data-mode="pixel"]{--accent:#7fd8e8}
+/* 卡片内的氛围光 */
+.mp-card::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:
+    radial-gradient(150% 100% at 10% -10%,var(--accent),transparent 58%),
+    radial-gradient(140% 90% at 12% 0%,rgba(255,255,255,.08),transparent 60%);
+  opacity:.10;transition:opacity .28s ease}
+
+.mp-card:hover{transform:translateY(-6px);
+  background:linear-gradient(160deg,rgba(24,36,56,.66),rgba(10,16,26,.56));
+  border-color:rgba(160,205,255,.42);
+  box-shadow:0 26px 64px -20px rgba(70,130,220,.55),0 0 0 1px rgba(160,205,255,.10) inset}
+.mp-card:hover::after{opacity:.20}
+
+/* 每种模式的主色 */
+.mp-card[data-mode="city"]{--accent:#ffb877}     /* 城市：黄昏暖光 */
+.mp-card[data-mode="nature"]{--accent:#8fd9a4}   /* 自然：草地新绿 */
+
 .mp-accent{display:block;width:30px;height:2px;border-radius:2px;background:var(--accent);
-  box-shadow:0 0 14px 1px color-mix(in srgb,var(--accent) 55%,transparent);
-  transition:width .3s ease}
-.mp-card:hover .mp-accent{width:56px}
+  box-shadow:0 0 14px 1px var(--accent);opacity:.9;
+  transition:width .3s ease,opacity .3s ease}
+.mp-card:hover .mp-accent{width:58px;opacity:1}
 
 .mp-idx{position:absolute;right:18px;top:6px;font-size:88px;font-weight:200;
-  color:rgba(190,220,255,.06);line-height:1;pointer-events:none;
-  font-variant-numeric:tabular-nums}
+  color:rgba(190,220,255,.07);line-height:1;pointer-events:none;
+  font-variant-numeric:tabular-nums;transition:color .28s ease,opacity .28s ease}
+.mp-card:hover .mp-idx{color:var(--accent);opacity:.18}
 
-.mp-name{font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","SimSun",serif;margin-top:16px;font-size:25px;font-weight:500;
-  letter-spacing:.18em;color:#f2f8ff}
+.mp-name{font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","SimSun",serif;
+  margin-top:16px;font-size:25px;font-weight:500;letter-spacing:.18em;color:#f2f8ff}
 .mp-en{margin-top:7px;font-size:10px;letter-spacing:.34em;color:#5f86b3}
 .mp-desc{margin-top:16px;font-size:12.5px;line-height:1.95;color:#93b0cf;font-weight:300;
   letter-spacing:.05em}
@@ -193,25 +228,37 @@ button{appearance:none;border:0;background:transparent;color:inherit;
 .mp-chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:18px}
 .mp-chips span{font-size:10.5px;letter-spacing:.10em;color:#9dbcdd;
   padding:4px 9px;border-radius:999px;border:1px solid rgba(150,190,240,.16);
-  background:rgba(140,190,255,.05)}
+  background:rgba(140,190,255,.05);
+  transition:color .28s ease,border-color .28s ease,background .28s ease}
+.mp-card:hover .mp-chips span{color:#dcecff;border-color:rgba(160,205,255,.30)}
 
 .mp-go{margin-top:auto;padding-top:18px;display:flex;align-items:center;gap:8px;
-  font-size:11.5px;letter-spacing:.22em;color:#7095bb;transition:color .28s ease,gap .28s ease}
+  font-size:11.5px;letter-spacing:.22em;color:#7095bb;
+  transition:color .28s ease,gap .28s ease}
 .mp-card:hover .mp-go{color:#dcecff;gap:13px}
 .mp-go svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6;
-  stroke-linecap:round;stroke-linejoin:round}
+  stroke-linecap:round;stroke-linejoin:round;transition:transform .28s ease}
+.mp-card:hover .mp-go svg{transform:translateX(3px)}
+
+/* 焦点可见 / 按压 */
+.mp-modes .mp-card:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.mp-modes .mp-card:active{transform:translateY(-2px)}
 
 /* ---------- 底部提示 ---------- */
 .mp-hint{margin-top:34px;font-size:11px;letter-spacing:.20em;color:#4f6d8d;
   display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:center}
+.mp-hint > span{display:inline-flex;align-items:center;gap:6px}
 .mp-kbd{display:inline-flex;align-items:center;justify-content:center;
   min-width:20px;height:20px;padding:0 6px;border-radius:5px;font-size:10.5px;
-  color:#a8c6e4;border:1px solid rgba(150,190,240,.24);background:rgba(150,190,240,.07)}
+  color:#a8c6e4;border:1px solid rgba(150,190,240,.24);background:rgba(150,190,240,.07);
+  box-shadow:0 2px 0 rgba(0,0,0,.30)}
 
+/* ---------- 响应式 ---------- */
 @media (max-width:720px){
   .mp-top{padding:16px 18px}
   .mp-tag{display:none}
   .mp-wrap{padding:64px 18px 40px}
+  .mp-eyebrow::before,.mp-eyebrow::after{width:24px}
   .mp-title{letter-spacing:.18em;text-indent:.18em}
   .mp-modes{flex-direction:column;align-items:stretch;gap:12px;margin-top:30px;
     width:100%;max-width:520px}
@@ -224,10 +271,11 @@ button{appearance:none;border:0;background:transparent;color:inherit;
   .mp-go{display:none}
   .mp-hint{display:none}
 }
+
+/* ---------- 无障碍：减少动效 ---------- */
 @media (prefers-reduced-motion:reduce){
   .mp-modes .mp-card{animation:none}
+  .mp-brand i{animation:none}
+  button{transition:none}
 }
-/* ---------- 焦点可见与按压反馈（并入重做版时补回，旧版曾有） ---------- */
-.mp-modes .mp-card:focus-visible{outline:2px solid #8fc0ff;outline-offset:3px}
-.mp-modes .mp-card:active{transform:translateY(-2px)}
 #fbar button:focus-visible{outline:2px solid #8fc0ff;outline-offset:2px}
