@@ -524,7 +524,9 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(
-  cam.fov * 180 / Math.PI, window.innerWidth / window.innerHeight, 0.05, 200);
+  cam.fov * 180 / Math.PI, window.innerWidth / window.innerHeight, 0.05, 320);
+/* far=320：自然风第三层远山在 205~265，原来的 200 会把它裁掉；
+   320 略大于雾的 far(310)，保证雾外没有可见几何 */
 
 scene.background = new THREE.Color(0x0a1018);
 scene.fog = new THREE.Fog(0x0a1018, 12, 46);
@@ -2226,7 +2228,7 @@ function applyShadowMode() {
    SSAO 后处理（EffectComposer + SSAOPass）
    动态导入：addon 文件缺失时只打印警告，不影响主程序
    ========================================================== */
-let ssaoOn = false, composer = null, ssaoPass = null, outputPass = null;
+let ssaoOn = true, composer = null, ssaoPass = null, outputPass = null;   // 默认开启
 
 async function initSSAO() {
   if (composer) return true;
@@ -2252,8 +2254,10 @@ async function initSSAO() {
 
     ssaoPass = new SSAOPass(scene, camera, w, h);
     ssaoPass.kernelRadius = 0.28;
-    ssaoPass.minDistance  = 0.0015;
-    ssaoPass.maxDistance  = 0.07;
+    /* min/maxDistance 是「归一化深度」比例（相对 near..far 区间）。
+       far 从 200 改到 320 后，同样世界半径对应的比例要乘 200/320=0.625 */
+    ssaoPass.minDistance  = 0.00094;
+    ssaoPass.maxDistance  = 0.044;
     ssaoPass.output = SSAOPass.OUTPUT.Default;
     composer.addPass(ssaoPass);
 
@@ -2392,6 +2396,31 @@ syncFileUI();
 layout();
 applyQuality();
 elSharp.textContent = QUALITY[qIdx].name;
+
+/* ---- SSAO 默认开启 ----
+   addon 文件缺失 / 初始化失败时自动降级为关闭，不阻塞主流程 */
+(async () => {
+  const btn = document.getElementById('b-ssao');
+  const ok = await initSSAO();
+  if (!ok) {
+    ssaoOn = false;
+    if (btn) {
+      btn.classList.remove('on');
+      btn.textContent = 'SSAO 缺失';
+      btn.title = '缺少 addon 文件，详见控制台';
+    }
+    return;
+  }
+  ssaoOn = true;
+  if (ssaoPass)   ssaoPass.enabled   = true;
+  if (outputPass) outputPass.enabled = true;
+  if (btn) {
+    btn.classList.add('on');
+    btn.textContent = 'SSAO ✓';
+    btn.title = '屏幕空间环境光遮蔽（点击关闭）';
+  }
+  console.info('[SSAO] 默认开启');
+})();
 
 /* 模式选择：点击卡片进入对应场景 */
 function enterMode(m) {
