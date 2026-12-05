@@ -1206,6 +1206,7 @@ const GRASS_BASE_HEX = 0x7EA24F;    // 同一颜色的数值形式（材质兜�
 let grassMat = null;
 
 function makeGrassTexture() {
+  try {
   const S = 256;
   const cv = document.createElement('canvas');
   cv.width = S; cv.height = S;
@@ -1245,6 +1246,11 @@ function makeGrassTexture() {
     tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
   }
   return tex;
+  } catch (e) {
+    /* 2D 上下文不可用（极老浏览器 / 隐私模式）→ 退回纯色，不影响渲染 */
+    console.warn('[草地] 贴图生成失败，使用纯色：', e && e.message);
+    return null;
+  }
 }
 
 function ensureGrassMat() {
@@ -2048,6 +2054,13 @@ function drawScene(now) {
     renderer.render(scene, camera);
   }
 
+  /* 开始页背景切换：本帧画面已画完，正好抓帧做交叉淡化 */
+  if (snapPending) {
+    const nextMode = snapPending;
+    snapPending = null;
+    commitPreviewSwap(nextMode);
+  }
+
   /* 统计 */
   acc += dtRaw; frames++;
   if (acc > 0.4) {
@@ -2391,13 +2404,58 @@ function enterMode(m) {
    场景构建函数都有 Ready 保护，重复 setMode 只切显隐/光照，很轻。 */
 let previewMode = 'city';
 
+/* ==========================================================
+   开始页背景交叉淡化
+   切换场景时硬切会很突兀。做法：
+     1) 在 renderer.render() 之后把当前帧抓到一张 2D 离屏 canvas
+        （同一帧内抓，无需 preserveDrawingBuffer）
+     2) 立刻 setMode 切到新场景
+     3) 让这张「旧帧」以 0.46s 淡出，露出下面的新场景
+   ========================================================== */
+let snapCv = null, snapCtx = null, snapPending = null;
+
+function ensureSnapLayer() {
+  if (snapCv || typeof document.createElement !== 'function' || !document.body) return snapCv;
+  snapCv = document.createElement('canvas');
+  snapCv.id = 'snap';
+  snapCv.style.cssText =
+    'position:fixed;inset:0;width:100vw;height:100vh;' +
+    'pointer-events:none;z-index:1;opacity:0;transition:opacity .46s ease';
+  document.body.appendChild(snapCv);
+  snapCtx = snapCv.getContext('2d');
+  return snapCv;
+}
+
+/* 真正的切换动作，在 drawScene 渲染完之后执行 */
+function commitPreviewSwap(m) {
+  try {
+    const cv = ensureSnapLayer();
+    if (!cv || !snapCtx || !cvs || !cvs.width) throw new Error('no snap layer');
+    snapCv.width  = cvs.width;
+    snapCv.height = cvs.height;
+    snapCtx.drawImage(cvs, 0, 0);        // 抓当前（旧场景）帧
+    cv.style.transition = 'none';
+    cv.style.opacity = '1';              // 立刻盖住
+    void cv.offsetWidth;                 // 强制样式刷新
+    setMode(m, { keepPicker: true });    // 底下换成新场景
+    cv.style.transition = 'opacity .46s ease';
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => { cv.style.opacity = '0'; });  // 下一帧再开始淡出
+    });
+  } catch (e) {
+    /* 抓帧失败（老浏览器 / 无 2D 上下文）→ 退回直接切换 */
+    try { setMode(m, { keepPicker: true }); } catch (e2) { /* 忽略 */ }
+  }
+}
+
 function previewTo(m) {
   if (m !== 'city' && m !== 'nature') return;
   if (previewMode === m) return;
   const mp = document.getElementById('modepick');
   if (!mp || mp.classList.contains('hide')) return;   // 已经进入场景就不再预览
   previewMode = m;
-  try { setMode(m, { keepPicker: true }); } catch (e) { /* 忽略 */ }
+  /* 不在这里直接切 —— 交给下一帧 render 之后做交叉淡化 */
+  snapPending = m;
 }
 
 document.querySelectorAll('.mp-card').forEach(btn => {
