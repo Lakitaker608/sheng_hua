@@ -189,6 +189,36 @@ let prevMag = null;
 const FEAT   = { cent: 0, loud: 0, pitch: 0, flat: 0, flux: 0, low: 0 };
 const FEAT_T = { cent: 0, loud: 0, pitch: 0, flat: 0, flux: 0, low: 0 };
 
+/* ==========================================================
+   已播放音频的累积平均
+   与 FEAT（瞬时）不同，AVG 是长时间窗口的指数滑动平均，
+   半衰期 1.2 秒 —— 听久了会稳定在整段音频的平均水平。
+   用途：驱动绘制的整体比例（平均响度越大，画面整体越大）。
+   ========================================================== */
+const AVG = { cent: 0, loud: 0, pitch: 0, flat: 0, flux: 0, low: 0, frames: 0 };
+const AVG_HALF_LIFE = 1.2;      // 秒
+
+function updateAvg(dt) {
+  const k = 1 - Math.pow(0.5, Math.max(1e-4, Math.min(dt, 0.2)) / AVG_HALF_LIFE);
+  AVG.cent  += (FEAT.cent  - AVG.cent)  * k;
+  AVG.loud  += (FEAT.loud  - AVG.loud)  * k;
+  AVG.pitch += (FEAT.pitch - AVG.pitch) * k;
+  AVG.flat  += (FEAT.flat  - AVG.flat)  * k;
+  AVG.flux  += (FEAT.flux  - AVG.flux)  * k;
+  AVG.low   += (FEAT.low   - AVG.low)   * k;
+  AVG.frames++;
+}
+
+function resetAvg() {
+  AVG.cent = AVG.loud = AVG.pitch = AVG.flat = AVG.flux = AVG.low = 0;
+  AVG.frames = 0;
+}
+
+/* 平均响度 → 整体绘制比例：0.90（安静）~ 1.80（高潮）*/
+function avgScale() {
+  return 0.90 + 0.90 * AVG.loud;
+}
+
 const clamp01 = v => (v < 0 ? 0 : (v > 1 ? 1 : v));
 const follow = (cur, tgt, up, dn) => cur + (tgt - cur) * (tgt > cur ? up : dn);
 
@@ -860,6 +890,8 @@ function buildPens() {
 
 function rebuildPens() {
   const bH = easeBar(buildT, 0.10, 0.52);
+  /* 整体比例：由「已播放音频的平均响度」驱动，安静 0.9 倍、高潮 1.8 倍 */
+  const k0 = avgScale();
   for (let i = 0; i < PEN_SLOTS.length; i++) {
     const p = PEN[i];
     if (!p) continue;
@@ -871,9 +903,12 @@ function rebuildPens() {
     p.wrap.visible = ap > 0.01;
     if (!p.wrap.visible) continue;
 
-    /* 高度：音高驱动；宽度：频谱平坦度驱动 */
-    const h = slot.h * (0.78 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
-    const w = slot.w * (0.86 + 0.30 * FEAT.flat);
+    /* 位置随平均响度向外扩 */
+    p.wrap.position.set(slot.x * k0, 0, slot.z * k0);
+
+    /* 高度：音高驱动；宽度：频谱平坦度驱动；两者都乘整体比例 */
+    const h = slot.h * k0 * (0.78 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
+    const w = slot.w * k0 * (0.86 + 0.30 * FEAT.flat);
 
     const sy  = Math.max(0.001, h / p.rawH);
     const sxz = w / p.rawW;
@@ -1239,6 +1274,9 @@ function buildNatureScene() {
   /* ③ 远景：森林带 + 山峰 + 近景点缀 */
   buildNatureBackdrop(loader);
 
+  /* ④ 草地植被：草丛/野花/灌木大面积散布 */
+  natureVegetation(loader);
+
   console.info('[自然] 草地实例 + ' + NATURE_PEN_SLOTS.length + ' 个绘制槽位');
 }
 
@@ -1295,6 +1333,37 @@ function natureMountainRing(count, rMin, rMax, hMin, hMax, seed, color) {
   natureBgGroup.add(im);
 }
 
+/* ==========================================================
+   自然风草地植被：草丛 / 野花 / 灌木 大面积散布
+   全部 InstancedMesh，每个模型 1~2 个 draw call
+   ========================================================== */
+const NATURE_VEG = [
+  { model: 'grass',          count: 150, sMin: 0.9, sMax: 1.9, seed: 1.1 },
+  { model: 'grass_large',    count: 100, sMin: 0.8, sMax: 1.6, seed: 2.7 },
+  { model: 'flower_redA',    count: 70,  sMin: 0.8, sMax: 1.7, seed: 4.3 },
+  { model: 'flower_purpleA', count: 60,  sMin: 0.8, sMax: 1.7, seed: 5.9 },
+  { model: 'plant_bush',     count: 45,  sMin: 0.9, sMax: 1.7, seed: 7.1 },
+];
+
+function natureVegetation(loader) {
+  const Y = new THREE.Vector3(0, 1, 0);
+  for (const it of NATURE_VEG) {
+    instanceModel(loader, KN_NAT + it.model + '.glb', it.count,
+      (k) => {
+        const a = h1(k * 1.7 + it.seed) * Math.PI * 2;
+        /* sqrt 让半径分布均匀，3.2–28 之间铺开，避开中央空地 */
+        const r = 3.2 + Math.sqrt(h1(k * 2.3 + it.seed)) * 24.8;
+        const sc = it.sMin + h1(k * 3.1 + it.seed) * (it.sMax - it.sMin);
+        const pos = new THREE.Vector3(Math.cos(a) * r, 0.006, Math.sin(a) * r);
+        const q = new THREE.Quaternion().setFromAxisAngle(
+          Y, h1(k * 4.7 + it.seed) * Math.PI * 2);
+        return new THREE.Matrix4().compose(pos, q, new THREE.Vector3(sc, sc, sc));
+      },
+      natureBgGroup, { receiveShadow: false }
+    );
+  }
+}
+
 function buildNatureBackdrop(loader) {
   /* 森林带三圈：近 / 中 / 远，越远越高越暗（靠雾做大气透视） */
   natureTreeRing(loader, NATURE_BG_TREES.near, 42, 12.5, 19.0, 0.85, 1.25, 0.0);
@@ -1341,6 +1410,8 @@ function buildNatureBackdrop(loader) {
 
 function rebuildNaturePens() {
   const bH = easeBar(buildT, 0.10, 0.52);
+  /* 整体比例：平均响度驱动 */
+  const k0 = avgScale();
   for (let i = 0; i < NATURE_PEN_SLOTS.length; i++) {
     const p = NATURE_PENS[i];
     if (!p) continue;
@@ -1349,7 +1420,9 @@ function rebuildNaturePens() {
     const ap = easeBar(buildT, t0, t0 + 0.28);
     p.wrap.visible = ap > 0.01;
     if (!p.wrap.visible) continue;
-    const h = 1.75 * sl.s * (0.72 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
+    /* 位置外扩 */
+    p.wrap.position.set(sl.x * k0, 0, sl.z * k0);
+    const h = 1.75 * sl.s * k0 * (0.72 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
     const sc = Math.max(0.001, h / p.rawH);
     p.wrap.scale.set(sc, sc, sc);
     p.wrap.rotation.y = i * 0.9 + FEAT.flux * 0.40;
@@ -1651,6 +1724,7 @@ function drawScene(now) {
   /* 音频 → 目标参数 */
   if (srcMode === 'mic' || srcMode === 'file') { readAudio(); mapFeatures(); }
   else { demoAudio(t); }
+  updateAvg(dt);                        // 累积平均（驱动整体比例）
 
   const k = 1 - Math.exp(-dt * 6);
   for (const key in P) P[key] += (P_TARGET[key] - P[key]) * k;
@@ -1694,7 +1768,7 @@ function drawScene(now) {
     elFeat.textContent =
       `质心 ${(FEAT.cent * 100) | 0}　响度 ${(FEAT.loud * 100) | 0}　音高 ${(FEAT.pitch * 100) | 0}` +
       `　噪声 ${(FEAT.flat * 100) | 0}　通量 ${(FEAT.flux * 100) | 0}　低频 ${(FEAT.low * 100) | 0}` +
-      `　施工 ${(buildT * 100) | 0}% · 分辨率 ${pixelRatio.toFixed(2)}`;
+      `　均响度 ${(AVG.loud * 100) | 0}% · 整体 ${avgScale().toFixed(2)}× · 施工 ${(buildT * 100) | 0}% · 分辨率 ${pixelRatio.toFixed(2)}`;
     acc = 0; frames = 0;
   }
 
@@ -1956,6 +2030,7 @@ document.getElementById('b-reset').addEventListener('click', () => {
 
 /* ---- 重绘 ---- */
 document.getElementById('b-build').addEventListener('click', () => {
+  resetAvg();                          // 重绘时平均参数归零，重新累计
   if (srcMode === 'file' && fileBuf) {
     fileOff = 0;
     if (fileRun) playFile(); else syncFileUI();
