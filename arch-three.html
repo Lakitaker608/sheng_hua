@@ -18,7 +18,7 @@
 
   <div class="mp-wrap">
     <p class="mp-eyebrow">SHENG · HUA</p>
-    <h1 class="mp-title">声 · 画</h1>
+    <h1 class="mp-title">声 · 画<span class="mp-seal" aria-hidden="true">声画</span></h1>
     <p class="mp-sub">让声音，长成一座城</p>
 
     <div class="mp-wave" aria-hidden="true">
@@ -828,8 +828,8 @@ function buildSkyline() {
   };
 
   /* 近层：深一点、矮一点；远层：浅一点、高一点（大气透视） */
-  skylineGroup.add(makeLayer(150, 17, 29, 2.2, 7.0,  0x46566C, 0.0, 1.0, 3.2));
-  skylineGroup.add(makeLayer(190, 30, 52, 4.0, 13.0, 0x607089, 3.3, 1.4, 4.2));
+  skylineGroup.add(makeLayer(150, 17, 29, 2.2, 7.0,  0x4C4B45, 0.0, 1.0, 3.2));
+  skylineGroup.add(makeLayer(190, 30, 52, 4.0, 13.0, 0x6E6C64, 3.3, 1.4, 4.2));
   console.info('[剪影] 340 个远景体量');
 }
 
@@ -1656,8 +1656,10 @@ function buildNatureBackdrop(loader) {
   natureTreeRing(loader, NATURE_BG_TREES.far,  116, 76.0, 96.0, 2.60, 3.40, 4.7);
 
   /* 山峰两圈：内圈深、外圈浅 */
-  natureMountainRing(18, 105, 140,  8.0, 15.0, 1.1, 0x5C6E7C);
-  natureMountainRing(22, 150, 195, 14.0, 26.0, 3.9, 0x7E8F9C);
+  /* 水墨远山：三层，由近及远逐渐变淡、变灰（近深远浅才有空气感） */
+  natureMountainRing(18, 105, 140,  8.0, 15.0, 1.1, 0x6C6B62);
+  natureMountainRing(22, 150, 195, 14.0, 26.0, 3.9, 0x928E84);
+  natureMountainRing(26, 205, 265, 18.0, 34.0, 5.7, 0xB0ABA0);
 
   /* 近景点缀：石头 + 草丛 */
   const deco = ['rock_smallA', 'rock_smallFlatA', 'plant_bush', 'grass', 'grass_large'];
@@ -1693,7 +1695,7 @@ function buildNatureBackdrop(loader) {
       natureBgGroup.add(m);
       cnt++;
     }
-    console.info('[自然背景] 森林 72+94+116 棵 + 山峰 18+22 座 + 点缀 ' + cnt + ' 件');
+    console.info('[自然背景] 森林 72+94+116 棵 + 远山 18+22+26 座 + 点缀 ' + cnt + ' 件');
   });
 
   natureBgGroup.visible = (mode === 'nature');
@@ -2144,7 +2146,7 @@ function setMode(m, opts) {
   }).catch(() => {});
 
   if (isCity) {
-    scene.fog = new THREE.Fog(0x9AAFC7, 45, 170);   // 雾后移，城市不再发白
+    scene.fog = new THREE.Fog(0xA9A9A3, 45, 175);   // 和纸暖灰，衔接天际
     sun.intensity  = 2.20;
     hemi.intensity = 0.85;
     fill.intensity = 0.38;
@@ -2153,7 +2155,7 @@ function setMode(m, opts) {
     buildPens();
     setModeLabel('城市风');
   } else {
-    scene.fog = new THREE.Fog(0xC2D0C6, 62, 300);   // 雾大幅后移，森林清晰、远山渐变
+    scene.fog = new THREE.Fog(0xC6C6BC, 62, 310);   // 和纸暖灰，远山如水墨渐隐
     /* 材质改为非金属后漫反射全部生效，原来按"金属"调的高光强会让地面直接烧白 */
     sun.intensity  = 1.85;
     hemi.intensity = 0.62;
