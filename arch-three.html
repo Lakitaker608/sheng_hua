@@ -584,7 +584,7 @@ const PIX = {
               color: 0x2E333A, roughness: 0.8, metalness: 0.1 }),
   /* 自然风：草地与泥土 */
   grass:    new THREE.MeshStandardMaterial({
-              color: 0x7BA05B, roughness: 1.0, metalness: 0.0 }),
+              color: 0x86A85C, roughness: 1.0, metalness: 0.0 }),
   dirt:     new THREE.MeshStandardMaterial({
               color: 0x8A7455, roughness: 1.0, metalness: 0.0 }),
 };
@@ -1190,6 +1190,10 @@ const grassGroup = new THREE.Group();
 grassGroup.visible = false;
 root.add(grassGroup);
 
+/* 内外草地共用同一个材质实例，从根上消除接缝色差 */
+let grassMat = null;
+const GRASS_TINT = 0x86A85C;      // 自然草绿（Kenney 原色偏青，这里压成草色）
+
 const naturePenGroup = new THREE.Group();
 naturePenGroup.visible = false;
 root.add(naturePenGroup);
@@ -1240,6 +1244,14 @@ function gltfParts(scene) {
     if (!o.isMesh) return;
     const geo = o.geometry.clone();
     geo.applyMatrix4(o.matrixWorld);     // 烘焙节点变换（含 -0.05 偏移）
+    /* Kenney Nature Kit 的 glTF 全部写着 metallicFactor=1 却没有金属度贴图。
+       纯金属没有漫反射项，而本场景 scene.environment = null，
+       结果只剩一点点高光 —— 草地/树木会明显发暗，和 PIX.* 材质的地面对不上。
+       低多边形风格本来就该是非金属，这里统一归零。 */
+    if (o.material && o.material.metalness !== undefined && o.material.metalness > 0.5) {
+      o.material.metalness = 0.0;
+      o.material.roughness = 1.0;
+    }
     if (geo.computeBoundingBox) {
       geo.computeBoundingBox();
       const bb = geo.boundingBox;
@@ -1271,6 +1283,7 @@ function instanceModel(loader, url, count, matrixGen, parent, opts) {
       im.instanceMatrix.needsUpdate = true;
       parent.add(im);
     }
+    if (typeof o.onParts === 'function') o.onParts(parts);
     return true;
   }).catch(e => { console.warn('[实例化] ' + url, e && e.message); return false; });
 }
@@ -1289,7 +1302,20 @@ function buildNatureScene() {
         return new THREE.Matrix4().makeTranslation(
           -HALF + (a + 0.5), 0.004, -HALF + (b + 0.5));
       },
-      grassGroup, { receiveShadow: true }
+      grassGroup, {
+        receiveShadow: true,
+        onParts: (parts) => {
+          const m = parts[0] && parts[0].mat;
+          if (!m) return;
+          /* 统一色温 + 保证非金属（gltfParts 已归零，这里再兜一次底） */
+          m.metalness = 0.0;
+          m.roughness = 1.0;
+          if (m.color) m.color.setHex(GRASS_TINT);
+          grassMat = m;
+          /* 大地平面直接复用同一材质 → 内外零色差 */
+          if (mode === 'nature') ground.material = grassMat;
+        },
+      }
     ).then(ok => { if (ok) grassGroup.visible = (mode === 'nature'); });
   }
 
@@ -1307,7 +1333,14 @@ function buildNatureScene() {
         if (o.isMesh) {
           o.castShadow = true;
           o.receiveShadow = true;
-          if (o.material) o.material.envMapIntensity = 0;
+          if (o.material) {
+            o.material.envMapIntensity = 0;
+            /* 同 gltfParts：Kenney 写死 metallicFactor=1，必须归零 */
+            if (o.material.metalness !== undefined && o.material.metalness > 0.5) {
+              o.material.metalness = 0.0;
+              o.material.roughness = 1.0;
+            }
+          }
         }
       });
       const wrap = new THREE.Group();
@@ -1604,7 +1637,13 @@ function buildNatureBackdrop(loader) {
         if (o.isMesh) {
           o.castShadow = false;
           o.receiveShadow = true;
-          if (o.material) o.material.envMapIntensity = 0;
+          if (o.material) {
+            o.material.envMapIntensity = 0;
+            if (o.material.metalness !== undefined && o.material.metalness > 0.5) {
+              o.material.metalness = 0.0;
+              o.material.roughness = 1.0;
+            }
+          }
         }
       });
       natureBgGroup.add(m);
@@ -2006,9 +2045,13 @@ function drawScene(now) {
    12.5 模式切换
    ========================================================== */
 function applyModeMaterials() {
-  /* 城市风：灰色铺装地表；自然风：草地绿 */
+  /* 城市风：灰色铺装地表；自然风：与草地瓦片完全相同的材质 */
   if (typeof ground !== 'undefined') {
-    ground.material = (mode === 'city') ? PIX.paving : PIX.grass;
+    if (mode === 'city') {
+      ground.material = PIX.paving;
+    } else {
+      ground.material = (typeof grassMat !== 'undefined' && grassMat) ? grassMat : PIX.grass;
+    }
   }
 }
 
