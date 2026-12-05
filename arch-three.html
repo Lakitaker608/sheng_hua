@@ -781,6 +781,124 @@ function fitToCanvas(px, pz, halfW, cellHalf) {
    · 有音频后，响度越大 -> 个体越多（smoothstep 映射）
    base / max 受画布容量与 draw call 预算限制
    ========================================================== */
+/* ==========================================================
+   基调期：前 10 秒只听不画，累积音色特征，第 10 秒冻结成 TONE
+   —— 之后建筑「样式」由 TONE 决定并锁定，不再随音乐抖动
+   ========================================================== */
+const TONE_SEC = 10;
+const TONE = { bright: 0.5, tonal: 0.5, weight: 0.5, energy: 0.5, ready: false, t: 0 };
+
+function resetTone() {
+  TONE.bright = TONE.tonal = TONE.weight = TONE.energy = 0.5;
+  TONE.ready = false;
+  TONE.t = 0;
+  for (const p of PEN) if (p) p.tinted = false;
+  for (const p of NATURE_PENS) if (p) p.tinted = false;
+}
+
+function updateTone(dt) {
+  if (!audioLive() || TONE.ready) return;
+  TONE.t += dt;
+  const k = 1 - Math.exp(-dt / 0.8);
+  TONE.bright += (FEAT.cent        - TONE.bright) * k;   // 明暗
+  TONE.tonal  += ((1 - FEAT.flat)  - TONE.tonal)  * k;   // 噪谐
+  TONE.weight += (FEAT.low         - TONE.weight) * k;   // 轻重
+  TONE.energy += (AVG.loud         - TONE.energy) * k;   // 能量
+  if (TONE.t >= TONE_SEC) {
+    TONE.ready = true;
+    console.info('[基调] 已定 明暗=' + TONE.bright.toFixed(2) +
+                 ' 噪谐=' + TONE.tonal.toFixed(2) +
+                 ' 轻重=' + TONE.weight.toFixed(2) +
+                 ' 能量=' + TONE.energy.toFixed(2));
+  }
+}
+
+/* 音色 → 建筑主色（冷 ↔ 暖；亮 ↔ 沉） */
+function toneTint() {
+  const b = TONE.bright, w = TONE.weight;
+  return [
+    0.86 + 0.26 * w + 0.06 * (1 - b),      // R：重低音偏暖
+    0.94 + 0.05 * Math.sin(Math.PI * w),
+    0.90 + 0.26 * (1 - w) + 0.06 * b,      // B：高频明亮偏冷
+  ];
+}
+
+/* ---------- 基调期的烟雾粒子 ---------- */
+let smoke = null, smokeAmt = 0;
+
+function makeSmokeTexture() {
+  try {
+    const S = 128;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d');
+    if (!g) return null;
+    const grd = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+    grd.addColorStop(0.00, 'rgba(255,255,255,0.90)');
+    grd.addColorStop(0.40, 'rgba(255,255,255,0.32)');
+    grd.addColorStop(1.00, 'rgba(255,255,255,0.00)');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, S, S);
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  } catch (e) { return null; }
+}
+
+const SMOKE_N = 240;
+let smokeSeed = null, smokePos = null;
+
+function buildSmoke() {
+  if (smoke) return;
+  const tex = makeSmokeTexture();
+  const geo = new THREE.BufferGeometry();
+  smokePos = new Float32Array(SMOKE_N * 3);
+  smokeSeed = new Float32Array(SMOKE_N);
+  for (let i = 0; i < SMOKE_N; i++) {
+    const a = h1(i * 1.7) * Math.PI * 2;
+    const r = h1(i * 2.3) * 1.9;
+    smokePos[i * 3]     = Math.cos(a) * r;
+    smokePos[i * 3 + 1] = h1(i * 3.1) * 3.0;
+    smokePos[i * 3 + 2] = Math.sin(a) * r;
+    smokeSeed[i] = h1(i * 4.7);
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(smokePos, 3));
+  const mat = new THREE.PointsMaterial({
+    size: 0.62, map: tex || null, transparent: true, depthWrite: false,
+    opacity: 0, blending: THREE.AdditiveBlending, color: 0xC9C2B2,
+  });
+  smoke = new THREE.Points(geo, mat);
+  smoke.visible = false;
+  root.add(smoke);
+  console.info('[基调] 烟雾系统就绪 ' + SMOKE_N + ' 粒');
+}
+
+function updateSmoke(dt, tsec) {
+  if (!smoke) return;
+  const want = (audioLive() && !TONE.ready) ? 1 : 0;
+  smokeAmt += (want - smokeAmt) * (1 - Math.exp(-dt * 3));
+  smoke.visible = smokeAmt > 0.01;
+  smoke.material.opacity = smokeAmt * (0.30 + 0.55 * AVG.loud);
+  if (!smoke.visible) return;
+
+  const pos = smoke.geometry.attributes.position.array;
+  const speed = 0.35 + 0.85 * AVG.loud;
+  for (let i = 0; i < SMOKE_N; i++) {
+    const j = i * 3;
+    pos[j + 1] += dt * speed * (0.6 + smokeSeed[i] * 0.9);
+    pos[j]     += dt * Math.sin(tsec * 0.7 + smokeSeed[i] * 6.28) * 0.10;
+    pos[j + 2] += dt * Math.cos(tsec * 0.6 + smokeSeed[i] * 6.28) * 0.10;
+    if (pos[j + 1] > 3.4) {
+      const a = h1(i * 5.3 + Math.floor(tsec * 10)) * Math.PI * 2;
+      const r = h1(i * 6.1 + Math.floor(tsec * 10)) * 1.9;
+      pos[j]     = Math.cos(a) * r;
+      pos[j + 1] = 0.02;
+      pos[j + 2] = Math.sin(a) * r;
+    }
+  }
+  smoke.geometry.attributes.position.needsUpdate = true;
+}
+
 const DRAW_CFG = {
   city:   { base: 3, max: 9 },     // 楼体量大，9 个已接近画布容量
   nature: { base: 4, max: 11 },    // 树可密一些，房最多 5 栋
@@ -794,7 +912,7 @@ const CITY_CELL_HALF   = 0.78;
 const NATURE_CELL_HALF = 0.72;
 
 /* 给一个绘制物挂上「逐层搭建」用的水平裁剪面（世界坐标，保留 y 以下的几何） */
-function attachLayerClip(m) {
+function attachLayerClip(m, outMats) {
   const plane = new THREE.Plane(new THREE.Vector3(0, -1, 0), -1);
   m.traverse(o => {
     if (!o.isMesh || !o.material) return;
@@ -808,6 +926,7 @@ function attachLayerClip(m) {
       mat.roughness = 1.0;
     }
     o.material = mat;
+    if (outMats) outMats.push(mat);
   });
   return plane;
 }
@@ -978,12 +1097,13 @@ function buildPens() {
       const rawW = Math.max(0.01, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
       m.position.y = -bb.min.y;                 // 底面归到 y=0
       m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-      const clipPlane = attachLayerClip(m);       // 逐层搭建裁剪面
+      const mats = [];
+      const clipPlane = attachLayerClip(m, mats);   // 逐层搭建裁剪面 + 收集材质
       const wrap = new THREE.Group();
       wrap.position.set(slot.x, 0, slot.z);
       wrap.add(m);
       penGroup.add(wrap);
-      PEN[i] = { wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane };
+      PEN[i] = { wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false };
     }).catch(e => console.warn('[绘制] ' + pick[1], e && e.message));
   });
   console.info('[绘制] Kenney 整栋绘制 · ' + PEN_SLOTS.length + ' 个槽位');
@@ -994,7 +1114,8 @@ function rebuildPens() {
   const k0 = avgScale();
 
   /* 数量由平均响度决定（3 ~ 9）；没有真实音频时目标为 0，逐层拆掉 */
-  const N = audioLive() ? targetDrawCount('city') : 0;
+  /* 基调期（前 10 秒）不绘制建筑 */
+  const N = (audioLive() && TONE.ready) ? targetDrawCount('city') : 0;
 
   const L = DRAW_LAYERS;
   /* k0 / 位置也量化到 8 档：否则 AVG.loud 每帧微变会让整栋持续"呼吸" */
@@ -1035,6 +1156,13 @@ function rebuildPens() {
     const sy  = Math.max(0.001, (h0 * fit.vBoost) / p.rawH);
     const sxz = Math.max(0.001, (w0 * fit.hFactor) / p.rawW);
     p.wrap.scale.set(sxz, sy, sxz);
+
+    /* 基调定了之后，按音色给材质上一层色调（只做一次） */
+    if (TONE.ready && !p.tinted && p.mats) {
+      const c = toneTint();
+      for (const mm of p.mats) if (mm.color && mm.color.setRGB) mm.color.setRGB(c[0], c[1], c[2]);
+      p.tinted = true;
+    }
 
     /* 逐层揭示：裁剪面高度 = 已完成层数 / 总层数 × 整栋世界高度 */
     const topY = p.rawH * sy;
@@ -1508,12 +1636,13 @@ function buildNatureScene() {
       const rawW = Math.max(0.01, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
       m.position.y = -bb.min.y;
       m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-      const clipPlane = attachLayerClip(m);       // 逐层搭建裁剪面
+      const mats = [];
+      const clipPlane = attachLayerClip(m, mats);   // 逐层搭建裁剪面 + 收集材质
       const wrap = new THREE.Group();
       wrap.position.set(slot.x, 0, slot.z);
       wrap.add(m);
       naturePenGroup.add(wrap);
-      NATURE_PENS[i] = { wrap, rawH, rawW, slot, build: 0, clipPlane };
+      NATURE_PENS[i] = { wrap, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false };
     }).catch(e => console.warn('[自然] ' + name, e && e.message));
   });
 
@@ -1827,7 +1956,7 @@ function rebuildNaturePens() {
   const bH = easeBar(buildT, 0.10, 0.52);
   const k0 = avgScale();
 
-  const N = audioLive() ? targetDrawCount('nature') : 0;
+  const N = (audioLive() && TONE.ready) ? targetDrawCount('nature') : 0;
 
   const L = DRAW_LAYERS;
   const kQ   = Math.round(k0 * L) / L;
@@ -1862,6 +1991,13 @@ function rebuildNaturePens() {
     const sy  = Math.max(0.001, sy0 * fit.vBoost);
     const sxz = Math.max(0.001, sy0 * fit.hFactor);
     p.wrap.scale.set(sxz, sy, sxz);
+
+    /* 基调定了之后，按音色给材质上一层色调（只做一次） */
+    if (TONE.ready && !p.tinted && p.mats) {
+      const c = toneTint();
+      for (const mm of p.mats) if (mm.color && mm.color.setRGB) mm.color.setRGB(c[0], c[1], c[2]);
+      p.tinted = true;
+    }
 
     const topY = p.rawH * sy;
     p.clipPlane.constant = (layers / L) * topY + 0.002;
@@ -2174,6 +2310,9 @@ function drawScene(now) {
 
   buildProgress(dtRaw);
   drawDt = Math.min(dtRaw, 0.1);
+  updateTone(drawDt);
+  buildSmoke();
+  updateSmoke(drawDt, t);
   rebuildBuilding();
 
   /* 相机 */
@@ -2489,6 +2628,7 @@ document.getElementById('b-reset').addEventListener('click', () => {
 /* ---- 重绘 ---- */
 document.getElementById('b-build').addEventListener('click', () => {
   resetAvg();                          // 重绘时平均参数归零，重新累计
+  resetTone();                         // 基调也重新测定（会再次进入烟雾期）
   if (srcMode === 'file' && fileBuf) {
     fileOff = 0;
     if (fileRun) playFile(); else syncFileUI();
