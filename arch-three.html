@@ -1324,8 +1324,8 @@ function buildNatureScene() {
   /* ④ 草地植被：草丛/野花/灌木大面积散布 */
   natureVegetation(loader);
 
-  /* ⑤ 郊区房舍背景：两圈环形排布 */
-  buildSuburbanBackdrop(loader);
+  /* ⑤ 郊区村庄：4 个互不相连的聚落 */
+  buildSuburbanVillages(loader);
 
   console.info('[自然] 草地实例 + ' + NATURE_PEN_SLOTS.length + ' 个绘制槽位');
 }
@@ -1406,50 +1406,102 @@ const SUBURB_ROW = [
 /* 围栏三种轮换 */
 const SUBURB_FENCES = ['fence-1x4', 'fence-1x3', 'fence-low'];
 
-function buildSuburbanBackdrop(loader) {
+/* ==========================================================
+   郊区村庄：4 个互不相连的聚落，每个沿一条小径两侧布置房屋
+   局部坐标 u = 沿径向（小径方向），v = 横向（房屋左右）
+   ========================================================== */
+const VILLAGES = [
+  { a: 0.05, R: 22.0 },    // 村A  正前
+  { a: 0.60, R: 27.0 },    // 村B  前右
+  { a: 1.18, R: 24.0 },    // 村C  右侧
+  { a: 3.50, R: 29.0 },    // 村D  后方
+];
+
+const VILLAGE_LANE_U  = [-5.4, -3.6, -1.8, 0, 1.8, 3.6, 5.4];  // 小径铺块
+const VILLAGE_HOUSE_U = [-4.5, -1.5, 1.5, 4.5];                 // 房屋位置
+const VILLAGE_FENCE_U = [-3.0, 0, 3.0];                          // 围栏位置
+const VILLAGE_TREE_UV = [[-6.8, 2.0], [-6.8, -2.0], [6.8, 2.0], [6.8, -2.0]];
+
+function buildSuburbanVillages(loader) {
   const Y = new THREE.Vector3(0, 1, 0);
 
-  /* 三圈等间距、等尺度的房舍行；相位错开半格，避免三环对齐成放射线 */
-  const RINGS = [
-    { n: 30, r: 14.0, sc: 1.15, phase: 0 },
-    { n: 36, r: 19.5, sc: 1.30, phase: Math.PI / 36 },
-    { n: 42, r: 25.0, sc: 1.45, phase: Math.PI / 42 },
-  ];
+  /* 局部 (u,v) → 世界 (x,z) */
+  const W = (a, R, u, v) => {
+    const rad = R + u;
+    return [rad * Math.sin(a) + v * Math.cos(a),
+            rad * Math.cos(a) - v * Math.sin(a)];
+  };
 
   const houseBk = new Map();
+  const pathBk  = new Map();
   const fenceBk = new Map();
-  let hIdx = 0, fIdx = 0;
-  let houseN = 0, fenceN = 0;
+  const treeBk  = new Map();
+  let hIdx = 0, fIdx = 0, tIdx = 0;
+  let houseN = 0, fenceN = 0, pathN = 0, treeN = 0;
 
-  for (const R of RINGS) {
-    for (let i = 0; i < R.n; i++) {
-      const a = (i / R.n) * Math.PI * 2 + R.phase;
+  const push = (bk, key, item) => {
+    if (!bk.has(key)) bk.set(key, []);
+    bk.get(key).push(item);
+  };
 
-      /* 房屋 */
-      const hn = SUBURB_ROW[hIdx % SUBURB_ROW.length];
-      hIdx++; houseN++;
-      if (!houseBk.has(hn)) houseBk.set(hn, []);
-      houseBk.get(hn).push({ a, r: R.r, sc: R.sc });
+  for (const V of VILLAGES) {
+    const a = V.a, R = V.R;
 
-      /* 围栏：贴房前（朝圆心一侧），随房屋一起缩放 */
-      const fn = SUBURB_FENCES[fIdx % SUBURB_FENCES.length];
-      fIdx++; fenceN++;
-      if (!fenceBk.has(fn)) fenceBk.set(fn, []);
-      fenceBk.get(fn).push({ a, r: R.r - 0.88, sc: R.sc * 0.92 });
+    /* ① 小径：沿径向铺 7 块，长轴指向径向 */
+    for (const u of VILLAGE_LANE_U) {
+      const w = W(a, R, u, 0);
+      push(pathBk, 'path-long', { x: w[0], z: w[1], yaw: a, sc: 4.5 });
+      pathN++;
+    }
+
+    for (const side of [1, -1]) {
+      /* 房屋朝向小径：+v 侧朝 -v，-v 侧朝 +v */
+      const houseYaw = side > 0
+        ? Math.atan2(-Math.cos(a),  Math.sin(a))
+        : Math.atan2( Math.cos(a), -Math.sin(a));
+
+      /* ② 房屋（4 栋/侧）+ 门径 */
+      for (const u of VILLAGE_HOUSE_U) {
+        const hw = W(a, R, u, side * 2.4);
+        const hn = SUBURB_ROW[hIdx % SUBURB_ROW.length];
+        hIdx++; houseN++;
+        push(houseBk, hn, { x: hw[0], z: hw[1], yaw: houseYaw, sc: 1.15 });
+
+        /* 门径：从小径接到门口 */
+        const pw = W(a, R, u, side * 1.42);
+        push(pathBk, 'path-long', { x: pw[0], z: pw[1], yaw: houseYaw, sc: 3.2 });
+        pathN++;
+      }
+
+      /* ③ 围栏：落在房屋之间的空档，挡在路肩 */
+      for (const u of VILLAGE_FENCE_U) {
+        const fw = W(a, R, u, side * 1.15);
+        const fn = SUBURB_FENCES[fIdx % SUBURB_FENCES.length];
+        fIdx++; fenceN++;
+        push(fenceBk, fn, { x: fw[0], z: fw[1], yaw: a, sc: 1.30 });
+      }
+    }
+
+    /* ④ 村口两端的小树 */
+    for (const uv of VILLAGE_TREE_UV) {
+      const tw = W(a, R, uv[0], uv[1]);
+      const nm = (tIdx % 2 === 0) ? 'tree-large' : 'tree-small';
+      tIdx++; treeN++;
+      push(treeBk, nm, {
+        x: tw[0], z: tw[1],
+        yaw: h1(tIdx * 1.7 + a) * Math.PI * 2,
+        sc: 2.4,
+      });
     }
   }
 
-  /* 朝向圆心的偏航角：正面（+Z）指向圆心 */
-  const yawOf = (a) => Math.atan2(-Math.cos(a), -Math.sin(a));
-
-  const place = (buckets, prefix, lift) => {
+  const place = (buckets, lift) => {
     for (const [name, list] of buckets) {
       instanceModel(loader, KN_SUB + name + '.glb', list.length,
         (k) => {
           const it = list[k];
-          const pos = new THREE.Vector3(
-            Math.cos(it.a) * it.r, lift, Math.sin(it.a) * it.r);
-          const q = new THREE.Quaternion().setFromAxisAngle(Y, yawOf(it.a));
+          const pos = new THREE.Vector3(it.x, lift, it.z);
+          const q = new THREE.Quaternion().setFromAxisAngle(Y, it.yaw);
           return new THREE.Matrix4().compose(
             pos, q, new THREE.Vector3(it.sc, it.sc, it.sc));
         },
@@ -1457,43 +1509,35 @@ function buildSuburbanBackdrop(loader) {
       );
     }
   };
-  place(houseBk, 'house', 0.012);
-  place(fenceBk, 'fence', 0.012);
+  place(houseBk, 0.012);
+  place(pathBk,  0.014);
+  place(fenceBk, 0.013);
+  place(treeBk,  0.012);
 
-  /* 房舍环之间的郊区小树（种在环带空档里，不挡房子正面） */
-  const BANDS = [
-    { n: 30, rMin: 15.8, rMax: 17.2, seed: 5.3 },
-    { n: 26, rMin: 21.5, rMax: 23.0, seed: 8.1 },
-    { n: 24, rMin: 27.2, rMax: 30.0, seed: 11.7 },
-  ];
-  const treeBk = new Map();
-  let tIdx = 0;
-  for (const B of BANDS) {
-    for (let i = 0; i < B.n; i++) {
-      const a = (i / B.n) * Math.PI * 2 + h1(i * 1.3 + B.seed) * 0.12;
-      const r = B.rMin + h1(i * 1.9 + B.seed) * (B.rMax - B.rMin);
-      const sc = 2.2 + h1(i * 2.7 + B.seed) * 0.9;      // 郊区树 0.77 高 × 2.2~3.1
-      const nm = (tIdx % 2 === 0) ? 'tree-large' : 'tree-small';
-      tIdx++;
-      if (!treeBk.has(nm)) treeBk.set(nm, []);
-      treeBk.get(nm).push({ a, r, sc, spin: h1(i * 3.7 + B.seed) * Math.PI * 2 });
+  /* ⑤ 村庄之外的零散小树（避开村庄范围） */
+  const inVillage = (x, z) => {
+    for (const V of VILLAGES) {
+      const vx = V.R * Math.sin(V.a), vz = V.R * Math.cos(V.a);
+      if (Math.hypot(x - vx, z - vz) < 8.0) return true;
     }
+    return false;
+  };
+  const scat = [];
+  for (let k = 0; k < 900 && scat.length < 44; k++) {
+    const a2 = h1(k * 1.3 + 3.1) * Math.PI * 2;
+    const r2 = 13.0 + Math.sqrt(h1(k * 2.7 + 5.9)) * 21.0;    // 13–34
+    const x = Math.sin(a2) * r2, z = Math.cos(a2) * r2;
+    if (inVillage(x, z)) continue;
+    scat.push({ x, z, yaw: h1(k * 3.7) * Math.PI * 2,
+                sc: 2.0 + h1(k * 4.3) * 0.8 });
   }
-  for (const [name, list] of treeBk) {
-    instanceModel(loader, KN_SUB + name + '.glb', list.length,
-      (k) => {
-        const it = list[k];
-        const pos = new THREE.Vector3(
-          Math.cos(it.a) * it.r, 0.012, Math.sin(it.a) * it.r);
-        const q = new THREE.Quaternion().setFromAxisAngle(Y, it.spin);
-        return new THREE.Matrix4().compose(
-          pos, q, new THREE.Vector3(it.sc, it.sc, it.sc));
-      },
-      natureBgGroup, { receiveShadow: false }
-    );
-  }
+  const scatBk = new Map();
+  scat.forEach((it, i) => push(scatBk, i % 2 === 0 ? 'tree-large' : 'tree-small', it));
+  place(scatBk, 0.012);
 
-  console.info('[郊区] 房舍 ' + houseN + ' 栋 + 围栏 ' + fenceN + ' 段 + 小树 ' + tIdx + ' 棵');
+  console.info('[郊区] ' + VILLAGES.length + ' 个村庄：房舍 ' + houseN +
+               ' 栋 + 小径 ' + pathN + ' 段 + 围栏 ' + fenceN +
+               ' 段 + 小树 ' + (treeN + scat.length) + ' 棵');
 }
 
 /* ==========================================================
@@ -1530,13 +1574,13 @@ function natureVegetation(loader) {
 function buildNatureBackdrop(loader) {
   /* 森林带三圈：近 / 中 / 远，越远越高越暗（靠雾做大气透视） */
   /* 树木比例整体放大 30%（1.15→1.50 起），密度提升约 55% */
-  natureTreeRing(loader, NATURE_BG_TREES.near,  72, 32.0, 42.0, 1.50, 2.00, 0.0);
-  natureTreeRing(loader, NATURE_BG_TREES.mid,   94, 46.0, 58.0, 1.90, 2.50, 2.3);
-  natureTreeRing(loader, NATURE_BG_TREES.far,  116, 62.0, 78.0, 2.60, 3.40, 4.7);
+  natureTreeRing(loader, NATURE_BG_TREES.near,  72, 40.0, 52.0, 1.50, 2.00, 0.0);
+  natureTreeRing(loader, NATURE_BG_TREES.mid,   94, 56.0, 70.0, 1.90, 2.50, 2.3);
+  natureTreeRing(loader, NATURE_BG_TREES.far,  116, 76.0, 96.0, 2.60, 3.40, 4.7);
 
   /* 山峰两圈：内圈深、外圈浅 */
-  natureMountainRing(18, 88, 118,  8.0, 15.0, 1.1, 0x5C6E7C);
-  natureMountainRing(22, 128, 168, 14.0, 26.0, 3.9, 0x7E8F9C);
+  natureMountainRing(18, 105, 140,  8.0, 15.0, 1.1, 0x5C6E7C);
+  natureMountainRing(22, 150, 195, 14.0, 26.0, 3.9, 0x7E8F9C);
 
   /* 近景点缀：石头 + 草丛 */
   const deco = ['rock_smallA', 'rock_smallFlatA', 'plant_bush', 'grass', 'grass_large'];
