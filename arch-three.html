@@ -961,7 +961,9 @@ const KN_NAT  = 'assets/kenney/nature/Models/GLTF format/';
 const KN_SUB  = 'assets/kenney/suburban/Models/GLB format/';
 
 const GS = 3.2;                                   // 格距
-const ROAD_LINES = [-8.4, -5.6, -2.8, 2.8, 5.6, 8.4];
+const GRID_LO = -5, GRID_HI = 4;                  // 10x10 街区（+-1.6 ... +-14.4）
+/* 道路线由 GS 推导：旧值 +-2.8/5.6/8.4 是 GS=2.8 时代，已与街区错位 */
+const ROAD_LINES = [-4, -3, -2, -1, 1, 2, 3, 4].map(k => k * GS);
 
 /* 建筑池：商业高层 / 工业厂房 */
 const POOL_COM = ['building-a','building-b','building-c','building-d','building-e',
@@ -976,6 +978,51 @@ const POOL_IND = ['building-a','building-b','building-c','building-d','building-
                   'water-tower','detail-tank-large'];
 
 /* 稳定伪随机 */
+/* ==========================================================
+   城市分区：按方位角把外围分成 住宅 / 商业 / 工业 扇区
+   中心一圈固定是商业核心。住宅用 Suburban（低层），
+   工业用 Industrial（厂房/水塔/储罐），商业用 Commercial。
+   ========================================================== */
+const ZONE = {
+  core:        { base: 'com', sc: [0.92, 1.08], perCell: 1, park: 0.74 },
+  commercial:  { base: 'com', sc: [0.76, 0.94], perCell: 2, park: 0.76 },
+  residential: { base: 'sub', sc: [0.50, 0.66], perCell: 2, park: 0.82 },
+  industrial:  { base: 'ind', sc: [0.80, 0.98], perCell: 1, park: 0.90 },
+};
+
+function cityZone(cx, cz) {
+  const r = Math.hypot(cx, cz);
+  if (r < 6.2) return 'core';
+  const a = ((Math.atan2(cx, cz) / (Math.PI * 2)) + 1) % 1;
+  if (a < 0.26) return 'residential';
+  if (a < 0.50) return 'commercial';
+  if (a < 0.76) return 'industrial';
+  return 'residential';
+}
+
+/* 配色变体贴图（colormap.png 经 HSV 重映射生成） */
+const COLORMAPS = { sub: [null, null, null], com: [null, null, null] };
+const CM_NAMES = ['colormap-warm', 'colormap-cool', 'colormap-sage'];
+
+function loadColormaps() {
+  const TL = new THREE.TextureLoader();
+  const SUB = 'assets/kenney/suburban/Models/GLB format/Textures/';
+  const COM = 'assets/kenney/commercial/Textures/';
+  CM_NAMES.forEach((nm, i) => {
+    TL.load(SUB + nm + '.png', t => {
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = 4;
+      COLORMAPS.sub[i] = t;
+    }, undefined, () => {});
+    TL.load(COM + nm + '.png', t => {
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = 4;
+      COLORMAPS.com[i] = t;
+    }, undefined, () => {});
+  });
+  console.info('[配色] 住宅/商业 各 3 套 colormap 变体');
+}
+
 function h1(i) { const x = Math.sin(i * 127.1) * 43758.5453; return x - Math.floor(x); }
 
 /* 视线走廊：默认相机方位（theta=0.42）上留一条通向中央画布的空旷主干道，
@@ -1193,27 +1240,26 @@ const NAT_FLOWER = ['flower_purpleA', 'flower_redA', 'flower_yellowA'];
    用 InstancedMesh，96 棵只占 4 个 draw call。
    ========================================================== */
 function buildStreetTrees(loader) {
-  const LINES = [-2 * GS, -GS, GS, 2 * GS];      // ±5.6 / ±2.8
-  const OFF   = 0.63;                             // 树心到路中线的距离（路面边缘外 0.13）
-  const pts = [];
+  const LINES = ROAD_LINES;
+  const OFF   = 0.63;
+  const pts   = [];
 
   for (const L of LINES) {
-    for (let k = -3; k <= 2; k++) {
-      const t = (k + 0.5) * GS;                   // 每段中点
+    for (let k = GRID_LO; k <= GRID_HI; k++) {
+      const t = (k + 0.5) * GS;
       for (const sd of [-1, 1]) {
-        pts.push([L + sd * OFF, t]);              // 纵向道路两旁
-        pts.push([t, L + sd * OFF]);              // 横向道路两旁
+        pts.push([L + sd * OFF, t]);
+        pts.push([t, L + sd * OFF]);
       }
     }
   }
 
-  /* 交替分配给两个树种，避免整齐得像复制粘贴 */
   const A = [], B = [];
   pts.forEach((p, i) => (i % 2 === 0 ? A : B).push(p));
 
   const mkGen = (arr, seed) => (i) => {
     const x = arr[i][0], z = arr[i][1];
-    const sc = 0.40 + h1(i * 1.7 + seed) * 0.14;  // 0.40–0.54
+    const sc = 0.40 + h1(i * 1.7 + seed) * 0.14;
     const pos = new THREE.Vector3(x, 0.013, z);
     const q = new THREE.Quaternion().setFromAxisAngle(
       new THREE.Vector3(0, 1, 0), h1(i * 2.3 + seed) * Math.PI * 2);
@@ -1225,7 +1271,7 @@ function buildStreetTrees(loader) {
   if (B.length) instanceModel(loader, KN_NAT + 'tree_simple.glb', B.length,
                               mkGen(B, 2.7), natureGroup, { castShadow: true });
 
-  console.info('[行道树] ' + pts.length + ' 棵（沿 ±2.8 / ±5.6 道路两侧）');
+  console.info('[行道树] ' + pts.length + ' 棵（沿全网格道路两侧）');
 }
 
 function buildNature(loader, parkCells) {
@@ -1325,20 +1371,21 @@ function buildRoadDetails(loader) {
       cnt++;
     };
 
-    const IN  = [-GS, GS];              // ±2.8
-    const MID = [-2 * GS, 2 * GS];      // ±5.6
+    const IN   = [-GS, GS];
+    const MID  = [-2 * GS, 2 * GS];
+    const OUT  = [-4 * GS, -3 * GS, 3 * GS, 4 * GS];
     const HALF = Math.PI / 2;
 
-    /* ① 路灯：内圈四条道路，每段中点一盏 */
-    for (const L of IN) {
-      for (let k = -3; k <= 2; k++) {
+    /* 路灯：所有道路线 */
+    for (const L of ROAD_LINES) {
+      for (let k = GRID_LO; k <= GRID_HI; k++) {
         const t = (k + 0.5) * GS;
         put('light', L + 0.78, t, -HALF, 1.15);
         put('light', t, L - 0.78, Math.PI, 1.15);
       }
     }
 
-    /* ② 红绿灯：内圈十字路口 */
+    /* 红绿灯：内圈十字路口 */
     for (const X of IN) {
       for (const Z of IN.concat(MID)) put('traffic', X + 0.62, Z + 0.62, -HALF, 1.10);
     }
@@ -1346,23 +1393,23 @@ function buildRoadDetails(loader) {
       for (const X of MID) put('traffic', X + 0.62, Z + 0.62, HALF, 1.10);
     }
 
-    /* ③ 路牌：几个路口角 */
+    /* 路牌：内圈路口角 */
     const SIGNS = [
       [-GS - 0.72, -GS - 0.72], [GS + 0.72, -GS - 0.72],
       [-GS - 0.72,  GS + 0.72], [GS + 0.72,  GS + 0.72],
-      [-2*GS - 0.72, -2*GS - 0.72], [2*GS + 0.72, 2*GS + 0.72],
+      [-2 * GS - 0.72, -2 * GS - 0.72], [2 * GS + 0.72, 2 * GS + 0.72],
     ];
     SIGNS.forEach(([x, z], i) => put('sign', x, z, i * HALF, 1.15));
 
-    /* ④ 电线杆：外圈道路 */
-    for (const L of MID) {
-      for (let k = -3; k <= 2; k++) {
+    /* 电线杆：中圈 + 最外圈 */
+    for (const L of MID.concat(OUT)) {
+      for (let k = GRID_LO; k <= GRID_HI; k++) {
         put('pole', L + 0.85, (k + 0.5) * GS, -HALF, 1.0);
       }
     }
 
     roadDetailGroup.visible = (mode === 'city');
-    console.info('[街道细节] ' + cnt + ' 件（路灯/红绿灯/路牌/电线杆）');
+    console.info('[街道细节] ' + cnt + ' 个（路灯/红绿灯/路牌/电线杆）');
   });
 }
 
@@ -2010,52 +2057,80 @@ function buildCity() {
   if (cityReady) return;
   cityReady = true;
   const loader = new GLTFLoader();
+  loadColormaps();
 
-  /* ---------- 1. 街区建筑：每格一栋，绝不重叠 ---------- */
+  /* ---------- 1. 分区街区 ---------- */
   let idx = 0;
   const parkCells = [];
-  for (let i = -4; i <= 3; i++) {
-    for (let j = -4; j <= 3; j++) {
-      const cx = (i + 0.5) * GS;          // ±1.4 / ±4.2 / ±7.0 / ±9.8
-      const cz = (j + 0.5) * GS;
-      if (Math.abs(cx) < GS && Math.abs(cz) < GS) continue;   // 中心格留给画布
-      if (inViewCorridor(cx, cz)) continue;                   // 相机方向留空
+  const zc = { core: 0, commercial: 0, residential: 0, industrial: 0 };
 
-      /* 约 22% 的街区改成公园：只种树，不放楼 */
-      if (h1(idx * 9.3) > 0.78) {
+  for (let i = GRID_LO; i <= GRID_HI; i++) {
+    for (let j = GRID_LO; j <= GRID_HI; j++) {
+      const cx = (i + 0.5) * GS;
+      const cz = (j + 0.5) * GS;
+      if (Math.abs(cx) < GS && Math.abs(cz) < GS) continue;
+      if (inViewCorridor(cx, cz)) continue;
+
+      const zone = cityZone(cx, cz);
+      const Z = ZONE[zone];
+
+      if (h1(idx * 9.3) > Z.park) {
         parkCells.push({ x: cx, z: cz, i: idx });
         idx++;
         continue;
       }
 
-      const useInd = h1(idx * 3.1) > 0.62;                    // 约 38% 工业
-      const pool = useInd ? POOL_IND : POOL_COM;
-      const base = useInd ? KN_IND : KN_COM;
-      const name = pool[Math.floor(h1(idx * 7.7) * pool.length) % pool.length];
-      /* 朝向只取 0 / 90°，再加极小抖动，保证街区整齐 */
-      const rot = (h1(idx * 2.3) > 0.5 ? 0 : Math.PI / 2) + (h1(idx * 5.9) - 0.5) * 0.10;
-      const sc  = 0.68 + h1(idx * 4.4) * 0.16;                // 0.68–0.84（缩小以腾出行道树空间）
+      const pool = Z.base === 'com' ? POOL_COM : (Z.base === 'ind' ? POOL_IND : SUBURB_HOUSES);
+      const basePath = Z.base === 'com' ? KN_COM : (Z.base === 'ind' ? KN_IND : KN_SUB);
+      const variants = Z.base === 'sub' ? COLORMAPS.sub : (Z.base === 'com' ? COLORMAPS.com : null);
+      const perCell = Z.perCell;
 
-      loader.loadAsync(base + name + '.glb').then(g => {
-        const m = g.scene;
-        m.position.set(cx, 0, cz);
-        m.rotation.y = rot;
-        m.scale.setScalar(sc);
-        m.traverse(o => {
-          if (o.isMesh) {
+      for (let n = 0; n < perCell; n++) {
+        let ox = 0, oz = 0;
+        if (perCell > 1) {
+          const along = h1(idx * 13.7 + n * 7.1) > 0.5;
+          const sgn = h1(idx * 17.3 + n * 5.9) > 0.5 ? 1 : -1;
+          const off = 0.235 * GS;
+          if (along) ox = sgn * off; else oz = sgn * off;
+        }
+        const bx = cx + ox, bz = cz + oz;
+
+        const name = pool[Math.floor(h1(idx * 7.7 + n * 3.3) * pool.length) % pool.length];
+        const rot  = (h1(idx * 2.3 + n * 1.9) > 0.5 ? 0 : Math.PI / 2)
+                   + (h1(idx * 5.9 + n * 1.1) - 0.5) * 0.14;
+        const sc   = Z.sc[0] + h1(idx * 4.4 + n * 2.7) * (Z.sc[1] - Z.sc[0]);
+        const vIdx = variants ? Math.floor(h1(idx * 11.1 + n * 4.3) * 3) : -1;
+
+        loader.loadAsync(basePath + name + '.glb').then(g => {
+          const m = g.scene;
+          m.position.set(bx, 0, bz);
+          m.rotation.y = rot;
+          m.scale.setScalar(sc);
+          const vtex = (variants && vIdx >= 0) ? variants[vIdx % 3] : null;
+          m.traverse(o => {
+            if (!o.isMesh) return;
             o.castShadow = false;
             o.receiveShadow = true;
-            if (o.material) { o.material.envMapIntensity = 0; o.material.needsUpdate = true; }
-          }
-        });
-        cityGroup.add(m);
-      }).catch(e => console.warn('[城市] ' + name, e && e.message));
+            if (o.material) {
+              if (vtex && o.material.map) {
+                o.material = o.material.clone();
+                o.material.map = vtex;
+              }
+              o.material.envMapIntensity = 0;
+              o.material.needsUpdate = true;
+            }
+          });
+          cityGroup.add(m);
+        }).catch(e => console.warn('[建筑] ' + name, e && e.message));
+
+        zc[zone]++;
+      }
       idx++;
     }
   }
 
-  /* ---------- 2. 路网：3 个原型克隆，共 108 块 ---------- */
-  const PROTOS = ['road-straight', 'road-crossroad'];
+  /* ---------- 2. 道路网 ---------- */
+  const PROTOS = ['road-straight', 'road-crossroad-line', 'road-crossing'];
   const protos = {};
   Promise.all(PROTOS.map(nm =>
     loader.loadAsync(KN_ROAD + nm + '.glb')
@@ -2063,7 +2138,8 @@ function buildCity() {
       .catch(() => {})
   )).then(() => {
     const straight = protos['road-straight'];
-    const cross    = protos['road-crossroad'];
+    const cross    = protos['road-crossroad-line'];
+    const crossing = protos['road-crossing'];
     if (!straight) { console.warn('[道路] 原型加载失败'); return; }
 
     const prep = (o) => {
@@ -2079,22 +2155,19 @@ function buildCity() {
 
     let cnt = 0;
     for (const L of ROAD_LINES) {
-      /* 纵向道路：x 固定，z 分 6 段 */
-      for (let k = -3; k <= 2; k++) {
-        const m = prep(straight.clone());
-        m.position.set(L, 0.012, (k + 0.5) * GS);
-        m.scale.set(1, 1, GS);
-        roadGroup.add(m); cnt++;
-      }
-      /* 横向道路：z 固定，x 分 6 段 */
-      for (let k = -3; k <= 2; k++) {
-        const m = prep(straight.clone());
-        m.position.set((k + 0.5) * GS, 0.012, L);
-        m.scale.set(GS, 1, 1);
-        roadGroup.add(m); cnt++;
+      for (let k = GRID_LO; k <= GRID_HI; k++) {
+        const t = (k + 0.5) * GS;
+        const m1 = prep(straight.clone());
+        m1.position.set(L, 0.012, t);
+        m1.scale.set(1, 1, GS);
+        roadGroup.add(m1); cnt++;
+        const m2 = prep(straight.clone());
+        m2.position.set(t, 0.012, L);
+        m2.scale.set(GS, 1, 1);
+        roadGroup.add(m2); cnt++;
       }
     }
-    /* 交叉口 */
+
     if (cross) {
       for (const X of ROAD_LINES) {
         for (const Z of ROAD_LINES) {
@@ -2104,8 +2177,26 @@ function buildCity() {
         }
       }
     }
+
+    if (crossing) {
+      const IN = [-GS, GS];
+      for (const X of IN) {
+        for (const Z of IN) {
+          for (const sd of [-1, 1]) {
+            const a = prep(crossing.clone());
+            a.position.set(X, 0.014, Z + sd * 0.80);
+            roadGroup.add(a); cnt++;
+            const b = prep(crossing.clone());
+            b.position.set(X + sd * 0.80, 0.014, Z);
+            b.rotation.y = Math.PI / 2;
+            roadGroup.add(b); cnt++;
+          }
+        }
+      }
+    }
+
     roadGroup.visible = (mode === 'city');
-    console.info('[道路] ' + cnt + ' 块路网');
+    console.info('[道路] ' + cnt + ' 段 · 道路线 ' + ROAD_LINES.length + ' 条');
   });
 
   buildSkyline();
@@ -2114,7 +2205,8 @@ function buildCity() {
   buildCars(loader);
   buildNature(loader, parkCells);
 
-  console.info('[城市] 网格布局，' + idx + ' 个街区');
+  console.info('[城市] ' + idx + ' 街区 · 核心 ' + zc.core + ' / 商业 ' + zc.commercial +
+               ' / 住宅 ' + zc.residential + ' / 工业 ' + zc.industrial);
 }
 
 
