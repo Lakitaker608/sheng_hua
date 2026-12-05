@@ -933,6 +933,48 @@ const NAT_BUSH   = ['plant_bush', 'plant_bushLarge', 'plant_bushDetailed'];
 const NAT_GRASS  = ['grass', 'grass_large'];
 const NAT_FLOWER = ['flower_purpleA', 'flower_redA', 'flower_yellowA'];
 
+/* ==========================================================
+   行道树：沿道路两侧等间距排列（不再随机散布）
+   路宽 1.0，树心距路中线 0.66 —— 恰好落在路面边缘外，
+   建筑已缩到 0.68~0.84 倍，腾出 0.31 空隙，不会穿模。
+   用 InstancedMesh，96 棵只占 4 个 draw call。
+   ========================================================== */
+function buildStreetTrees(loader) {
+  const LINES = [-2 * GS, -GS, GS, 2 * GS];      // ±5.6 / ±2.8
+  const OFF   = 0.63;                             // 树心到路中线的距离（路面边缘外 0.13）
+  const pts = [];
+
+  for (const L of LINES) {
+    for (let k = -3; k <= 2; k++) {
+      const t = (k + 0.5) * GS;                   // 每段中点
+      for (const sd of [-1, 1]) {
+        pts.push([L + sd * OFF, t]);              // 纵向道路两旁
+        pts.push([t, L + sd * OFF]);              // 横向道路两旁
+      }
+    }
+  }
+
+  /* 交替分配给两个树种，避免整齐得像复制粘贴 */
+  const A = [], B = [];
+  pts.forEach((p, i) => (i % 2 === 0 ? A : B).push(p));
+
+  const mkGen = (arr, seed) => (i) => {
+    const x = arr[i][0], z = arr[i][1];
+    const sc = 0.40 + h1(i * 1.7 + seed) * 0.14;  // 0.40–0.54
+    const pos = new THREE.Vector3(x, 0.013, z);
+    const q = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0), h1(i * 2.3 + seed) * Math.PI * 2);
+    return new THREE.Matrix4().compose(pos, q, new THREE.Vector3(sc, sc, sc));
+  };
+
+  if (A.length) instanceModel(loader, KN_NAT + 'tree_default.glb', A.length,
+                              mkGen(A, 1.1), natureGroup, { castShadow: true });
+  if (B.length) instanceModel(loader, KN_NAT + 'tree_simple.glb', B.length,
+                              mkGen(B, 2.7), natureGroup, { castShadow: true });
+
+  console.info('[行道树] ' + pts.length + ' 棵（沿 ±2.8 / ±5.6 道路两侧）');
+}
+
 function buildNature(loader, parkCells) {
   const files = NAT_TREES.concat(NAT_BUSH, NAT_GRASS, NAT_FLOWER);
   const protos = {};
@@ -986,19 +1028,11 @@ function buildNature(loader, parkCells) {
       }
     }
 
-    /* ② 外围绿化带：城市外一圈树（近深远浅，不投影） */
-    const BELT_N = 40;
-    for (let i = 0; i < BELT_N; i++) {
-      const a = (i / BELT_N) * Math.PI * 2 + h1(i * 1.3) * 0.06;
-      const r = 12.5 + h1(i * 1.7) * 4.5;
-      put(pick(NAT_TREES, i * 3.3),
-          Math.cos(a) * r, Math.sin(a) * r,
-          h1(i * 2.1) * 6.28, 0.95 + h1(i * 4.4) * 0.40, false);
-    }
+    /* ② 行道树：沿道路两侧等间距 */
+    buildStreetTrees(loader);
 
     natureGroup.visible = (mode === 'city');
-    console.info('[绿化] ' + cnt + ' 株（公园 ' + parkCells.length +
-                 ' 个 + 外围 ' + BELT_N + ' 棵）');
+    console.info('[绿化] ' + cnt + ' 株（公园 ' + parkCells.length + ' 个）');
   });
 }
 
@@ -1457,7 +1491,7 @@ function buildCity() {
       const name = pool[Math.floor(h1(idx * 7.7) * pool.length) % pool.length];
       /* 朝向只取 0 / 90°，再加极小抖动，保证街区整齐 */
       const rot = (h1(idx * 2.3) > 0.5 ? 0 : Math.PI / 2) + (h1(idx * 5.9) - 0.5) * 0.10;
-      const sc  = 0.92 + h1(idx * 4.4) * 0.26;                // 0.92–1.18
+      const sc  = 0.68 + h1(idx * 4.4) * 0.16;                // 0.68–0.84（缩小以腾出行道树空间）
 
       loader.loadAsync(base + name + '.glb').then(g => {
         const m = g.scene;
