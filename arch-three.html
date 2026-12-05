@@ -584,7 +584,7 @@ const PIX = {
               color: 0x2E333A, roughness: 0.8, metalness: 0.1 }),
   /* 自然风：草地与泥土 */
   grass:    new THREE.MeshStandardMaterial({
-              color: 0x74914E, roughness: 1.0, metalness: 0.0 }),
+              color: 0x7EA24F, roughness: 1.0, metalness: 0.0 }),
   dirt:     new THREE.MeshStandardMaterial({
               color: 0x8A7455, roughness: 1.0, metalness: 0.0 }),
 };
@@ -1190,9 +1190,69 @@ const grassGroup = new THREE.Group();
 grassGroup.visible = false;
 root.add(grassGroup);
 
-/* 内外草地共用同一个材质实例，从根上消除接缝色差 */
+/* ==========================================================
+   自然风地表草地
+   Nature Kit 里没有草地贴图（ground_grass 是纯平纯色四边形），
+   纯色大地看起来像塑料 —— 这里用 Canvas 程序化生成一张斑驳草地贴图。
+   两层频率：大块色斑（明暗起伏）+ 细碎草点（近处长草感）
+   ========================================================== */
+const GRASS_BASE     = '#7EA24F';   // Canvas 填充用（CSS 字符串）
+const GRASS_BASE_HEX = 0x7EA24F;    // 同一颜色的数值形式（材质兜底用）
 let grassMat = null;
-const GRASS_TINT = 0x74914E;      // 自然草绿（压低明度，避免过曝）
+
+function makeGrassTexture() {
+  const S = 256;
+  const cv = document.createElement('canvas');
+  cv.width = S; cv.height = S;
+  const g = cv.getContext('2d');
+  if (!g) return null;
+
+  /* 底色 */
+  g.fillStyle = GRASS_BASE;
+  g.fillRect(0, 0, S, S);
+
+  /* 大块色斑 —— 低频，让地面有明暗起伏 */
+  for (let i = 0; i < 110; i++) {
+    const x = Math.random() * S, y = Math.random() * S;
+    const w = 16 + Math.random() * 48, h = 16 + Math.random() * 48;
+    g.fillStyle = (Math.random() < 0.5)
+      ? 'rgba(92,120,56,0.20)'      // 暗斑
+      : 'rgba(156,188,106,0.18)';   // 亮斑
+    g.fillRect(x - w / 2, y - h / 2, w, h);
+  }
+
+  /* 细碎草点 —— 高频，近看有质感 */
+  for (let i = 0; i < 2800; i++) {
+    const x = Math.random() * S, y = Math.random() * S;
+    const w = 1 + Math.random() * 2;
+    const h = 1 + Math.random() * 3;
+    g.fillStyle = (Math.random() < 0.55)
+      ? 'rgba(84,112,48,0.30)'
+      : 'rgba(166,198,118,0.26)';
+    g.fillRect(x, y, w, h);
+  }
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(48, 48);                  // 240 / 48 = 每块 5 单位
+  tex.colorSpace = THREE.SRGBColorSpace;
+  if (tex.anisotropy !== undefined && renderer.capabilities) {
+    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  }
+  return tex;
+}
+
+function ensureGrassMat() {
+  if (grassMat) return grassMat;
+  const tex = makeGrassTexture();
+  grassMat = new THREE.MeshStandardMaterial({
+    map: tex || null,
+    color: tex ? 0xffffff : GRASS_BASE_HEX,
+    roughness: 1.0,
+    metalness: 0.0,
+  });
+  return grassMat;
+}
 
 /* 每个模式的曝光基准；音频只在基准上做 ±6% 的微调，不再整体覆盖 */
 let exposureBase = 1.00;
@@ -1296,18 +1356,7 @@ function buildNatureScene() {
   natureReady = true;
   const loader = new GLTFLoader();
 
-  /* ① 草地：取 ground_grass 的材质直接铺大地平面
-     （该模型是 1×1 纯平无贴图，实例化成 4096 块只会产生接缝白边，无任何细节收益） */
-  loader.loadAsync(KN_NAT + 'ground_grass.glb').then(g => {
-    const parts = gltfParts(g.scene);
-    const m = parts[0] && parts[0].mat;
-    if (!m) return;
-    m.metalness = 0.0;
-    m.roughness = 1.0;
-    if (m.color) m.color.setHex(GRASS_TINT);
-    grassMat = m;
-    if (mode === 'nature') ground.material = grassMat;
-  }).catch(e => console.warn('[自然] 草地材质加载失败', e && e.message));
+  /* ① 地表草地：材质在 applyModeMaterials 里挂上（程序化贴图） */
 
   /* ② 绘制槽位：郊区房舍 + 树木 */
   NATURE_PEN_SLOTS.forEach((slot, i) => {
@@ -2042,7 +2091,7 @@ function applyModeMaterials() {
     if (mode === 'city') {
       ground.material = PIX.paving;
     } else {
-      ground.material = (typeof grassMat !== 'undefined' && grassMat) ? grassMat : PIX.grass;
+      ground.material = ensureGrassMat();
     }
   }
 }
@@ -2094,7 +2143,7 @@ function setMode(m, opts) {
     sun.intensity  = 2.20;
     hemi.intensity = 0.85;
     fill.intensity = 0.38;
-    exposureBase = 0.96;
+    exposureBase = 0.98;
     buildCity();
     buildPens();
     setModeLabel('城市风');
@@ -2104,7 +2153,7 @@ function setMode(m, opts) {
     sun.intensity  = 1.85;
     hemi.intensity = 0.62;
     fill.intensity = 0.28;
-    exposureBase = 0.90;
+    exposureBase = 0.96;
     buildNatureScene();
     setModeLabel('自然风');
   }
