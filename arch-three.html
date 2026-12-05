@@ -792,6 +792,7 @@ function resetTone() {
   TONE.bright = TONE.tonal = TONE.weight = TONE.energy = 0.5;
   TONE.ready = false;
   TONE.t = 0;
+  penArch = null;   // 基调重测 -> 建筑原型也重新选
   for (const p of PEN) if (p) p.tinted = false;
   for (const p of NATURE_PENS) if (p) p.tinted = false;
 }
@@ -986,17 +987,17 @@ const POOL_IND = ['building-a','building-b','building-c','building-d','building-
 const ZONE = {
   core:        { base: 'com', sc: [0.92, 1.08], perCell: 1, park: 0.74 },
   commercial:  { base: 'com', sc: [0.76, 0.94], perCell: 2, park: 0.76 },
-  residential: { base: 'sub', sc: [0.50, 0.66], perCell: 2, park: 0.82 },
-  industrial:  { base: 'ind', sc: [0.80, 0.98], perCell: 1, park: 0.90 },
+  residential: { base: 'sub', sc: [0.44, 0.60], perCell: 2, park: 0.88 },
+  industrial:  { base: 'ind', sc: [0.64, 0.84], perCell: 2, park: 0.92 },
 };
 
 function cityZone(cx, cz) {
   const r = Math.hypot(cx, cz);
   if (r < 6.2) return 'core';
   const a = ((Math.atan2(cx, cz) / (Math.PI * 2)) + 1) % 1;
-  if (a < 0.26) return 'residential';
-  if (a < 0.50) return 'commercial';
-  if (a < 0.76) return 'industrial';
+  if (a < 0.30) return 'residential';   // 住宅扇区 0.30
+  if (a < 0.52) return 'commercial';    // 商业扇区 0.22
+  if (a < 0.82) return 'industrial';    // 工业扇区 0.30（扩张）
   return 'residential';
 }
 
@@ -1026,6 +1027,43 @@ function loadColormaps() {
     return COLORMAPS;
   });
   return _cmPromise;
+}
+
+/* ==========================================================
+   歌曲基调 -> 建筑原型（bright x tonal 四象限）
+     A 纪念碑：暗 + 谐 -> 矮宽厚重、单一盒体
+     B 工业棚：暗 + 噪 -> 更矮更宽、大跨度
+     C 极简塔：亮 + 谐 -> 细高、干净
+     D 拼贴塔：亮 + 噪 -> 略高略瘦、低细节块
+   ========================================================== */
+const ARCH_POOL = {
+  A: [[KN_COM,'building-a'], [KN_COM,'building-c'], [KN_COM,'building-e'],
+      [KN_COM,'building-f'], [KN_COM,'building-h'], [KN_COM,'building-k']],
+  B: [[KN_IND,'building-c'], [KN_IND,'building-h'], [KN_IND,'building-j'],
+      [KN_IND,'building-n'], [KN_IND,'building-q'], [KN_IND,'building-t'],
+      [KN_IND,'water-tower']],
+  C: [[KN_COM,'building-skyscraper-a'], [KN_COM,'building-skyscraper-c'],
+      [KN_COM,'building-skyscraper-e'], [KN_COM,'building-l'], [KN_COM,'building-m']],
+  D: [[KN_COM,'low-detail-building-a'], [KN_COM,'low-detail-building-d'],
+      [KN_COM,'low-detail-building-g'], [KN_COM,'low-detail-building-j'],
+      [KN_COM,'low-detail-building-m'], [KN_COM,'low-detail-building-wide-a']],
+};
+
+const ARCH_SHAPE = {
+  A: { h: 0.76, w: 1.30 },
+  B: { h: 0.66, w: 1.38 },
+  C: { h: 1.36, w: 0.82 },
+  D: { h: 1.10, w: 0.94 },
+};
+
+let penArch  = null;
+let penToken = 0;
+
+function toneArchetype() {
+  if (!TONE.ready) return 'C';
+  const b = TONE.bright, t = TONE.tonal;
+  if (b < 0.5) return (t >= 0.5) ? 'A' : 'B';
+  return (t >= 0.5) ? 'C' : 'D';
 }
 
 function h1(i) { const x = Math.sin(i * 127.1) * 43758.5453; return x - Math.floor(x); }
@@ -1135,22 +1173,28 @@ const PEN_POOL = [
 const PEN = [];
 let penReady = false;
 
-function buildPens() {
-  if (penReady) return;
-  penReady = true;
-  const loader = new GLTFLoader();
+function buildPensForArch(arch) {
+  const token = ++penToken;
+  /* 清掉上一个原型的绘制物 */
+  for (const p of PEN) if (p && p.wrap) penGroup.remove(p.wrap);
+  PEN.length = 0;
 
+  const loader = new GLTFLoader();
   loadColormaps().then(() => {
+    if (token !== penToken) return;
+    const pool = ARCH_POOL[arch] || ARCH_POOL.C;
+
     PEN_SLOTS.forEach((slot, i) => {
-      const pick = PEN_POOL[(i * 3 + Math.floor(h1(slot.seed * 2.7) * 5)) % PEN_POOL.length];
+      const pick = pool[i % pool.length];
       loader.loadAsync(pick[0] + pick[1] + '.glb').then(g => {
+        if (token !== penToken) return;
         const m = g.scene;
         const bb = new THREE.Box3().setFromObject(m);
         const rawH = Math.max(0.01, bb.max.y - bb.min.y);
         const rawW = Math.max(0.01, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
         m.position.y = -bb.min.y;
 
-        /* 配色变体：商业楼每栋换一套墙面色（工业楼保持原色） */
+        /* 配色变体：商业楼每栋一套墙面色（工业楼保持原色） */
         const variant = (pick[0] === KN_COM) ? COLORMAPS.com[i % 3] : null;
         if (variant) {
           m.traverse(o => {
@@ -1171,8 +1215,17 @@ function buildPens() {
         PEN[i] = { wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false };
       }).catch(e => console.warn('[绘制] ' + pick[1], e && e.message));
     });
-    console.info('[绘制] Kenney 绘制物池 · ' + PEN_SLOTS.length + ' 个槽位');
+
+    console.info('[绘制] 原型 ' + arch + ' · ' + pool.length + ' 种模型 · ' + PEN_SLOTS.length + ' 槽');
   });
+}
+
+function buildPens() {
+  if (!TONE.ready) return;               // 基调未定先不加载
+  const arch = toneArchetype();
+  if (penArch === arch) return;
+  penArch = arch;
+  buildPensForArch(arch);
 }
 
 function rebuildPens() {
@@ -1187,6 +1240,7 @@ function rebuildPens() {
   /* k0 / 位置也量化到 8 档：否则 AVG.loud 每帧微变会让整栋持续"呼吸" */
   const kQ   = Math.round(k0 * L) / L;
   const kPos = Math.round((0.80 + 0.30 * k0) * L) / L;
+  const SH   = ARCH_SHAPE[penArch] || ARCH_SHAPE.C;
   const denom = Math.max(1, PEN_SLOTS.length - 1);
 
   /* 体量只用「慢变量」，并量化到 8 档 —— 消除逐帧连续缩放造成的抽动 */
@@ -1213,8 +1267,8 @@ function rebuildPens() {
     if (!p.wrap.visible) { p.clipPlane.constant = -1; continue; }
 
     /* 整栋目标尺寸（量化后的慢变量） */
-    const h0 = slot.h * kQ * qH * (0.35 + 0.65 * bH);
-    const w0 = slot.w * kQ * qW;
+    const h0 = slot.h * kQ * qH * SH.h * (0.35 + 0.65 * bH);
+    const w0 = slot.w * kQ * qW * SH.w;
 
     const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, w0 / 2, CITY_CELL_HALF);
     p.wrap.position.set(fit.x, 0, fit.z);
@@ -2082,6 +2136,46 @@ function rebuildNaturePens() {
   }
 }
 
+/* ==========================================================
+   工业区设施：烟囱 / 储罐 / 集装箱 / 风车
+   放在工业厂房旁边（不是每个厂房都放，约一半）
+   ========================================================== */
+const IND_PROPS = [
+  ['chimney-large', 0.62], ['chimney-medium', 0.55], ['chimney-basic', 0.60], ['chimney-small', 0.66],
+  ['detail-tank-large', 0.55], ['detail-tank', 0.60], ['water-tower', 0.62],
+  ['shipping-container-a', 0.60], ['shipping-container-b', 0.60], ['shipping-container-c', 0.60],
+  ['windmill', 0.60], ['windmill-low', 0.60],
+];
+
+function buildIndustrialProps(loader, spots) {
+  if (!spots.length) return;
+  let cnt = 0;
+  for (const sp of spots) {
+    const pick = IND_PROPS[Math.floor(h1(sp.i * 5.1) * IND_PROPS.length) % IND_PROPS.length];
+    const a  = h1(sp.i * 7.9) * Math.PI * 2;
+    const rr = (0.20 + h1(sp.i * 9.1) * 0.26) * GS;
+    const px = sp.x + Math.cos(a) * rr;
+    const pz = sp.z + Math.sin(a) * rr;
+    const sc = pick[1] * (0.85 + h1(sp.i * 11.3) * 0.35);
+    loader.loadAsync(KN_IND + pick[0] + '.glb').then(g => {
+      const m = g.scene;
+      m.position.set(px, 0, pz);
+      m.rotation.y = h1(sp.i * 13.7) * Math.PI * 2;
+      m.scale.setScalar(sc);
+      m.traverse(o => {
+        if (o.isMesh) {
+          o.castShadow = false;
+          o.receiveShadow = true;
+          if (o.material) o.material.envMapIntensity = 0;
+        }
+      });
+      cityGroup.add(m);
+    }).catch(() => {});
+    cnt++;
+  }
+  console.info('[工业设施] ' + cnt + ' 个（烟囱/储罐/集装箱/风车）');
+}
+
 function buildCity() {
   if (cityReady) return;
   cityReady = true;
@@ -2090,6 +2184,7 @@ function buildCity() {
   /* ---------- 1. 分区街区 ---------- */
   let idx = 0;
   const parkCells = [];
+  const indSpots  = [];
   const zc = { core: 0, commercial: 0, residential: 0, industrial: 0 };
 
   for (let i = GRID_LO; i <= GRID_HI; i++) {
@@ -2144,6 +2239,10 @@ function buildCity() {
           cityGroup.add(m);
         }).catch(e => console.warn('[建筑] ' + name, e && e.message));
 
+        /* 工业厂房旁边留出设施点位（约一半） */
+        if (zone === 'industrial' && h1(idx * 19.3 + n * 3.7) > 0.45) {
+          indSpots.push({ x: bx, z: bz, i: idx * 7 + n });
+        }
         zc[zone]++;
       }
       idx++;
@@ -2225,6 +2324,7 @@ function buildCity() {
   buildRoadDetails(loader);
   buildCars(loader);
   buildNature(loader, parkCells);
+  buildIndustrialProps(loader, indSpots);
 
   console.info('[城市] ' + idx + ' 街区 · 核心 ' + zc.core + ' / 商业 ' + zc.commercial +
                ' / 住宅 ' + zc.residential + ' / 工业 ' + zc.industrial);
@@ -2245,11 +2345,12 @@ function setInstance(mesh, idx, x, y, z, sx, sy, sz) {
 
 function rebuildBuilding() {
   if (mode === 'city') {
-    rebuildPens();                 // Kenney 整栋绘制
+    buildPens();                       // 基调变了就换一套原型
+    rebuildPens();
   } else if (mode === 'nature') {
-    rebuildNaturePens();           // Nature Kit 树木绘制
+    rebuildNaturePens();
   }
-  /* 曝光 = 模式基准 × 音频微调（0.94~1.06），避免声音一响就整屏发白 */
+  /* 曝光 = 模基准 * 音频微调（0.94~1.06），避免过曝又保持起伏 */
   const expMul = 0.94 + 0.12 * Math.max(0, Math.min(1, (P.expo - 0.78) / 0.35));
   renderer.toneMappingExposure = exposureBase * expMul;
 }
