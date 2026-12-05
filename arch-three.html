@@ -962,7 +962,7 @@ function buildPens() {
       wrap.position.set(slot.x, 0, slot.z);
       wrap.add(m);
       penGroup.add(wrap);
-      PEN[i] = { wrap, mesh: m, rawH, rawW, slot };
+      PEN[i] = { wrap, mesh: m, rawH, rawW, slot, fade: 0 };
     }).catch(e => console.warn('[绘制] ' + pick[1], e && e.message));
   });
   console.info('[绘制] Kenney 整栋绘制 · ' + PEN_SLOTS.length + ' 个槽位');
@@ -972,31 +972,30 @@ function rebuildPens() {
   const bH = easeBar(buildT, 0.10, 0.52);
   const k0 = avgScale();
 
-  /* 没有真实音频 -> 一件都不画 */
-  if (!audioLive()) {
-    for (const p of PEN) if (p && p.wrap) p.wrap.visible = false;
-    return;
-  }
+  /* 数量由平均响度决定（3 ~ 9）；没有真实音频时目标数量为 0，自然淡出 */
+  const N = audioLive() ? targetDrawCount('city') : 0;
 
-  /* 数量由平均响度决定（3 ~ 9） */
-  const N = targetDrawCount('city');
-
-  /* 位置随响度轻微外扩（幅度比之前小，避免多个个体挤到边界） */
+  /* 位置随响度轻微外扩 */
   const kPos = 0.80 + 0.30 * k0;
   const denom = Math.max(1, PEN_SLOTS.length - 1);
+
+  /* 在场度平滑系数：时间常数约 0.13s，0.4s 内基本完成 */
+  const kf = 1 - Math.exp(-drawDt * 8);
 
   for (let i = 0; i < PEN.length; i++) {
     const p = PEN[i];
     if (!p) continue;
     const slot = p.slot;
 
-    /* 超出当前数量上限 -> 隐藏 */
-    if (i >= N) { p.wrap.visible = false; continue; }
+    /* 在场度：目标由当前数量 N 决定，平滑过渡 */
+    const want = (i < N) ? 1 : 0;
+    p.fade += (want - p.fade) * kf;
 
-    /* 出场点均匀铺在 0.08~0.62 */
     const t0 = 0.08 + i * (0.54 / denom);
     const ap = easeBar(buildT, t0, t0 + 0.30);
-    p.wrap.visible = ap > 0.01;
+    const vis = ap * p.fade;
+
+    p.wrap.visible = vis > 0.012;
     if (!p.wrap.visible) continue;
 
     const h0 = slot.h * k0 * (0.78 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
@@ -1006,8 +1005,9 @@ function rebuildPens() {
     const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, w0 / 2, CITY_CELL_HALF);
     p.wrap.position.set(fit.x, 0, fit.z);
 
-    const sy  = Math.max(0.001, (h0 * fit.vBoost) / p.rawH);
-    const sxz = Math.max(0.001, (w0 * fit.hFactor) / p.rawW);
+    /* 乘上 fade：消失时整体缩回地面 */
+    const sy  = Math.max(0.001, (h0 * fit.vBoost / p.rawH) * p.fade);
+    const sxz = Math.max(0.001, (w0 * fit.hFactor / p.rawW) * p.fade);
     p.wrap.scale.set(sxz, sy, sxz);
 
     p.wrap.rotation.y = i * 0.72 + FEAT.flux * 0.30;
@@ -1357,6 +1357,9 @@ function ensureGrassMat() {
 /* 每个模式的曝光基准；音频只在基准上做 ±6% 的微调，不再整体覆盖 */
 let exposureBase = 1.00;
 
+/* 上一帧的时间增量，供绘制物的淡入淡出使用 */
+let drawDt = 0.016;
+
 const naturePenGroup = new THREE.Group();
 naturePenGroup.visible = false;
 root.add(naturePenGroup);
@@ -1492,7 +1495,7 @@ function buildNatureScene() {
       wrap.position.set(slot.x, 0, slot.z);
       wrap.add(m);
       naturePenGroup.add(wrap);
-      NATURE_PENS[i] = { wrap, rawH, rawW, slot };
+      NATURE_PENS[i] = { wrap, rawH, rawW, slot, fade: 0 };
     }).catch(e => console.warn('[自然] ' + name, e && e.message));
   });
 
@@ -1806,26 +1809,27 @@ function rebuildNaturePens() {
   const bH = easeBar(buildT, 0.10, 0.52);
   const k0 = avgScale();
 
-  /* 没有真实音频 -> 一件都不画 */
-  if (!audioLive()) {
-    for (const p of NATURE_PENS) if (p && p.wrap) p.wrap.visible = false;
-    return;
-  }
+  /* 没有真实音频时目标数量为 0，自然淡出 */
+  const N = audioLive() ? targetDrawCount('nature') : 0;
 
-  const N = targetDrawCount('nature');
   const kPos = 0.80 + 0.30 * k0;
   const denom = Math.max(1, NATURE_PEN_SLOTS.length - 1);
+
+  const kf = 1 - Math.exp(-drawDt * 8);
 
   for (let i = 0; i < NATURE_PENS.length; i++) {
     const p = NATURE_PENS[i];
     if (!p) continue;
     const sl = p.slot;
 
-    if (i >= N) { p.wrap.visible = false; continue; }
+    const want = (i < N) ? 1 : 0;
+    p.fade += (want - p.fade) * kf;
 
     const t0 = 0.06 + i * (0.52 / denom);
     const ap = easeBar(buildT, t0, t0 + 0.28);
-    p.wrap.visible = ap > 0.01;
+    const vis = ap * p.fade;
+
+    p.wrap.visible = vis > 0.012;
     if (!p.wrap.visible) continue;
 
     const h0 = sl.base * sl.s * k0 * (0.72 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
@@ -1835,8 +1839,8 @@ function rebuildNaturePens() {
     const fit = fitToCanvas(sl.x * kPos, sl.z * kPos, halfW, NATURE_CELL_HALF);
     p.wrap.position.set(fit.x, 0, fit.z);
 
-    const sy  = Math.max(0.001, sy0 * fit.vBoost);
-    const sxz = Math.max(0.001, sy0 * fit.hFactor);
+    const sy  = Math.max(0.001, sy0 * fit.vBoost * p.fade);
+    const sxz = Math.max(0.001, sy0 * fit.hFactor * p.fade);
     p.wrap.scale.set(sxz, sy, sxz);
     p.wrap.rotation.y = i * 0.9 + FEAT.flux * 0.40;
   }
@@ -2145,6 +2149,7 @@ function drawScene(now) {
   for (const key in P) P[key] += (P_TARGET[key] - P[key]) * k;
 
   buildProgress(dtRaw);
+  drawDt = Math.min(dtRaw, 0.1);
   rebuildBuilding();
 
   /* 相机 */
