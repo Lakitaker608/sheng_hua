@@ -749,18 +749,52 @@ canvasGroup.add(canvasTop);
    ========================================================== */
 const CANVAS_LIMIT = CANVAS_SIZE / 2 - 0.06;          // 2.34
 
-function fitToCanvas(px, pz, halfW) {
-  const reachX = Math.abs(px) + halfW;
-  const reachZ = Math.abs(pz) + halfW;
+function fitToCanvas(px, pz, halfW, cellHalf) {
+  /* ① 先按「与相邻个体的最小间距」限制横向半宽 */
+  const capHW = Math.min(halfW, cellHalf);
+
+  /* ② 再夹进画布 */
+  const reachX = Math.abs(px) + capHW;
+  const reachZ = Math.abs(pz) + capHW;
   const fX = reachX > CANVAS_LIMIT ? CANVAS_LIMIT / reachX : 1;
   const fZ = reachZ > CANVAS_LIMIT ? CANVAS_LIMIT / reachZ : 1;
-  const f  = Math.min(1, fX, fZ);          // 1 = 没顶到边
+  const f  = Math.min(1, fX, fZ);
+
+  const hwFinal = capHW * f;
+  const shrink  = halfW > 1e-6 ? 1 - hwFinal / halfW : 0;
+
   return {
     x: px * f,
     z: pz * f,
-    hFactor: f,                            // 横向压缩系数（≤1）
-    vBoost: 1 + 0.55 * (1 - f),            // 顶住后竖向补长，最多 +55%
+    hFactor: halfW > 1e-6 ? hwFinal / halfW : 1,   // 横向压缩系数（<=1）
+    vBoost: 1 + 0.50 * shrink,                    // 压掉的余量转成高度，最多 +50%
   };
+}
+
+/* ==========================================================
+   绘制个体数：由「已播放音频的平均响度」决定
+   · 没有真实音频（demo 模式）时完全不绘制
+   · 有音频后，响度越大 -> 个体越多（smoothstep 映射）
+   base / max 受画布容量与 draw call 预算限制
+   ========================================================== */
+const DRAW_CFG = {
+  city:   { base: 3, max: 9 },     // 楼体量大，9 个已接近画布容量
+  nature: { base: 4, max: 11 },    // 树可密一些，房最多 5 栋
+};
+
+/* 相邻个体允许的最小半宽，防止数量上去后挤在一起 */
+const CITY_CELL_HALF   = 0.78;
+const NATURE_CELL_HALF = 0.72;
+
+function audioLive() {
+  return srcMode === 'mic' || srcMode === 'file';
+}
+
+function targetDrawCount(m) {
+  const cfg = DRAW_CFG[m] || DRAW_CFG.city;
+  const t = Math.max(0, Math.min(1, (AVG.loud - 0.22) / 0.58));  // 0.22~0.80 -> 0~1
+  const s = t * t * (3 - 2 * t);                                  // smoothstep
+  return cfg.base + Math.round((cfg.max - cfg.base) * s);
 }
 
 const cityGroup = new THREE.Group();
@@ -876,11 +910,18 @@ penGroup.visible = false;
 penGroup.position.y = 0.058;          // 抬到画布表面
 root.add(penGroup);
 
+/* 9 个槽位：按「中心 -> 四角 -> 四边」排列，
+   前 N 个永远是最均衡的一组（N 由响度决定） */
 const PEN_SLOTS = [
-  { x: -1.22, z: -1.22, h: 2.00, w: 1.05, seed: 1.3 },
-  { x:  1.22, z: -1.10, h: 2.40, w: 0.95, seed: 2.7 },
-  { x: -1.10, z:  1.22, h: 1.72, w: 1.10, seed: 3.9 },
-  { x:  1.22, z:  1.22, h: 1.40, w: 0.90, seed: 5.1 },
+  { x:  0.00, z:  0.00, h: 2.40, w: 1.00, seed: 1.3 },   // 1 中心
+  { x: -1.55, z: -1.55, h: 2.00, w: 1.05, seed: 2.7 },   // 2 角
+  { x:  1.55, z: -1.55, h: 1.72, w: 0.95, seed: 3.9 },   // 3 角
+  { x: -1.55, z:  1.55, h: 1.60, w: 1.10, seed: 5.1 },   // 4 角
+  { x:  1.55, z:  1.55, h: 1.40, w: 0.90, seed: 6.3 },   // 5 角
+  { x: -1.58, z:  0.00, h: 1.90, w: 0.92, seed: 7.5 },   // 6 边
+  { x:  1.58, z:  0.00, h: 2.20, w: 1.02, seed: 8.7 },   // 7 边
+  { x:  0.00, z: -1.58, h: 1.50, w: 0.98, seed: 9.9 },   // 8 边
+  { x:  0.00, z:  1.58, h: 2.10, w: 1.06, seed: 11.1 },  // 9 边
 ];
 
 /* 画笔库：商业 + 工业混合 */
@@ -929,32 +970,46 @@ function buildPens() {
 
 function rebuildPens() {
   const bH = easeBar(buildT, 0.10, 0.52);
-  /* 整体比例：由「已播放音频的平均响度」驱动，安静 0.9 倍、高潮 1.8 倍 */
   const k0 = avgScale();
-  for (let i = 0; i < PEN_SLOTS.length; i++) {
+
+  /* 没有真实音频 -> 一件都不画 */
+  if (!audioLive()) {
+    for (const p of PEN) if (p && p.wrap) p.wrap.visible = false;
+    return;
+  }
+
+  /* 数量由平均响度决定（3 ~ 9） */
+  const N = targetDrawCount('city');
+
+  /* 位置随响度轻微外扩（幅度比之前小，避免多个个体挤到边界） */
+  const kPos = 0.80 + 0.30 * k0;
+  const denom = Math.max(1, PEN_SLOTS.length - 1);
+
+  for (let i = 0; i < PEN.length; i++) {
     const p = PEN[i];
     if (!p) continue;
     const slot = p.slot;
 
-    /* 逐栋出场：每栋错开 0.16 */
-    const t0 = 0.08 + i * 0.15;
+    /* 超出当前数量上限 -> 隐藏 */
+    if (i >= N) { p.wrap.visible = false; continue; }
+
+    /* 出场点均匀铺在 0.08~0.62 */
+    const t0 = 0.08 + i * (0.54 / denom);
     const ap = easeBar(buildT, t0, t0 + 0.30);
     p.wrap.visible = ap > 0.01;
     if (!p.wrap.visible) continue;
 
-    /* 目标高度 / 宽度（按完整 k0 计算） */
     const h0 = slot.h * k0 * (0.78 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
     const w0 = slot.w * k0 * (0.86 + 0.30 * FEAT.flat);
 
-    /* 不出画布：横向顶到边就压缩，余量转到高度 */
-    const fit = fitToCanvas(slot.x * k0, slot.z * k0, w0 / 2);
+    /* 画布边界 + 相邻间距双重约束，压掉的余量转成高度 */
+    const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, w0 / 2, CITY_CELL_HALF);
     p.wrap.position.set(fit.x, 0, fit.z);
 
     const sy  = Math.max(0.001, (h0 * fit.vBoost) / p.rawH);
     const sxz = Math.max(0.001, (w0 * fit.hFactor) / p.rawW);
     p.wrap.scale.set(sxz, sy, sxz);
 
-    /* 朝向：错开 + 随频谱通量轻微摆动 */
     p.wrap.rotation.y = i * 0.72 + FEAT.flux * 0.30;
   }
 }
@@ -1332,6 +1387,11 @@ const NATURE_PEN_SLOTS = [
   { x:  1.43, z:  1.07, s: 1.00, base: 2.05, kind: 'tree',  seed: 4.9 },
   { x:  0.00, z:  0.18, s: 0.95, base: 2.00, kind: 'tree',  seed: 7.3 },
   { x: -0.54, z:  1.46, s: 0.82, base: 1.90, kind: 'tree',  seed: 8.9 },
+  /* 8~11：响度更高时才出现的补位树 */
+  { x:  1.62, z:  1.52, s: 0.88, base: 1.90, kind: 'tree',  seed: 10.1 },
+  { x: -1.82, z:  0.34, s: 0.84, base: 1.85, kind: 'tree',  seed: 11.3 },
+  { x:  1.82, z:  0.34, s: 0.84, base: 1.85, kind: 'tree',  seed: 12.5 },
+  { x:  0.62, z:  1.62, s: 0.76, base: 1.78, kind: 'tree',  seed: 13.7 },
 ];
 const NATURE_PENS = [];
 let natureReady = false;
@@ -1744,27 +1804,39 @@ function buildNatureBackdrop(loader) {
 
 function rebuildNaturePens() {
   const bH = easeBar(buildT, 0.10, 0.52);
-  /* 整体比例：平均响度驱动 */
   const k0 = avgScale();
-  for (let i = 0; i < NATURE_PEN_SLOTS.length; i++) {
+
+  /* 没有真实音频 -> 一件都不画 */
+  if (!audioLive()) {
+    for (const p of NATURE_PENS) if (p && p.wrap) p.wrap.visible = false;
+    return;
+  }
+
+  const N = targetDrawCount('nature');
+  const kPos = 0.80 + 0.30 * k0;
+  const denom = Math.max(1, NATURE_PEN_SLOTS.length - 1);
+
+  for (let i = 0; i < NATURE_PENS.length; i++) {
     const p = NATURE_PENS[i];
     if (!p) continue;
     const sl = p.slot;
-    const t0 = 0.06 + i * 0.11;
+
+    if (i >= N) { p.wrap.visible = false; continue; }
+
+    const t0 = 0.06 + i * (0.52 / denom);
     const ap = easeBar(buildT, t0, t0 + 0.28);
     p.wrap.visible = ap > 0.01;
     if (!p.wrap.visible) continue;
-    /* 目标高度（按完整 k0） */
+
     const h0 = sl.base * sl.s * k0 * (0.72 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
     const sy0 = Math.max(0.001, h0 / p.rawH);
     const halfW = (p.rawW || 1) * sy0 * 0.5;
 
-    /* 不出画布：横向顶到边就压缩，余量转到高度 */
-    const fit = fitToCanvas(sl.x * k0, sl.z * k0, halfW);
+    const fit = fitToCanvas(sl.x * kPos, sl.z * kPos, halfW, NATURE_CELL_HALF);
     p.wrap.position.set(fit.x, 0, fit.z);
 
     const sy  = Math.max(0.001, sy0 * fit.vBoost);
-    const sxz = Math.max(0.001, sy0 * fit.hFactor);   // 横向单独压缩
+    const sxz = Math.max(0.001, sy0 * fit.hFactor);
     p.wrap.scale.set(sxz, sy, sxz);
     p.wrap.rotation.y = i * 0.9 + FEAT.flux * 0.40;
   }
