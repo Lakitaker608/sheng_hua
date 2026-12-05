@@ -535,8 +535,8 @@ sun.shadow.camera.top = 7;
 sun.shadow.camera.bottom = -7;
 sun.shadow.camera.near = 0.5;
 sun.shadow.camera.far = 32;
-sun.shadow.bias = -0.0006;
-sun.shadow.normalBias = 0.02;
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.035;   // 亮面下加大，抑制阴影边缘的漏光白边
 sun.shadow.radius = 1;
 sun.shadow.blurSamples = 8;
 scene.add(sun);
@@ -584,7 +584,7 @@ const PIX = {
               color: 0x2E333A, roughness: 0.8, metalness: 0.1 }),
   /* 自然风：草地与泥土 */
   grass:    new THREE.MeshStandardMaterial({
-              color: 0x86A85C, roughness: 1.0, metalness: 0.0 }),
+              color: 0x74914E, roughness: 1.0, metalness: 0.0 }),
   dirt:     new THREE.MeshStandardMaterial({
               color: 0x8A7455, roughness: 1.0, metalness: 0.0 }),
 };
@@ -1192,7 +1192,10 @@ root.add(grassGroup);
 
 /* 内外草地共用同一个材质实例，从根上消除接缝色差 */
 let grassMat = null;
-const GRASS_TINT = 0x86A85C;      // 自然草绿（Kenney 原色偏青，这里压成草色）
+const GRASS_TINT = 0x74914E;      // 自然草绿（压低明度，避免过曝）
+
+/* 每个模式的曝光基准；音频只在基准上做 ±6% 的微调，不再整体覆盖 */
+let exposureBase = 1.00;
 
 const naturePenGroup = new THREE.Group();
 naturePenGroup.visible = false;
@@ -1293,31 +1296,18 @@ function buildNatureScene() {
   natureReady = true;
   const loader = new GLTFLoader();
 
-  /* ① 草地：ground_grass 铺满 ±32，实例化 */
-  {
-    const N = 64, HALF = 32;
-    instanceModel(loader, KN_NAT + 'ground_grass.glb', N * N,
-      (k) => {
-        const a = k % N, b = Math.floor(k / N);
-        return new THREE.Matrix4().makeTranslation(
-          -HALF + (a + 0.5), 0.004, -HALF + (b + 0.5));
-      },
-      grassGroup, {
-        receiveShadow: true,
-        onParts: (parts) => {
-          const m = parts[0] && parts[0].mat;
-          if (!m) return;
-          /* 统一色温 + 保证非金属（gltfParts 已归零，这里再兜一次底） */
-          m.metalness = 0.0;
-          m.roughness = 1.0;
-          if (m.color) m.color.setHex(GRASS_TINT);
-          grassMat = m;
-          /* 大地平面直接复用同一材质 → 内外零色差 */
-          if (mode === 'nature') ground.material = grassMat;
-        },
-      }
-    ).then(ok => { if (ok) grassGroup.visible = (mode === 'nature'); });
-  }
+  /* ① 草地：取 ground_grass 的材质直接铺大地平面
+     （该模型是 1×1 纯平无贴图，实例化成 4096 块只会产生接缝白边，无任何细节收益） */
+  loader.loadAsync(KN_NAT + 'ground_grass.glb').then(g => {
+    const parts = gltfParts(g.scene);
+    const m = parts[0] && parts[0].mat;
+    if (!m) return;
+    m.metalness = 0.0;
+    m.roughness = 1.0;
+    if (m.color) m.color.setHex(GRASS_TINT);
+    grassMat = m;
+    if (mode === 'nature') ground.material = grassMat;
+  }).catch(e => console.warn('[自然] 草地材质加载失败', e && e.message));
 
   /* ② 绘制槽位：郊区房舍 + 树木 */
   NATURE_PEN_SLOTS.forEach((slot, i) => {
@@ -1360,7 +1350,7 @@ function buildNatureScene() {
   /* ⑤ 郊区村庄：4 个互不相连的聚落 */
   buildSuburbanVillages(loader);
 
-  console.info('[自然] 草地实例 + ' + NATURE_PEN_SLOTS.length + ' 个绘制槽位');
+  console.info('[自然] 草地材质 + ' + NATURE_PEN_SLOTS.length + ' 个绘制槽位');
 }
 
 /* ==========================================================
@@ -1806,7 +1796,9 @@ function rebuildBuilding() {
   } else if (mode === 'nature') {
     rebuildNaturePens();           // Nature Kit 树木绘制
   }
-  renderer.toneMappingExposure = 0.78 + 0.38 * (P.expo - 0.72) / 0.45;
+  /* 曝光 = 模式基准 × 音频微调（0.94~1.06），避免声音一响就整屏发白 */
+  const expMul = 0.94 + 0.12 * Math.max(0, Math.min(1, (P.expo - 0.78) / 0.35));
+  renderer.toneMappingExposure = exposureBase * expMul;
 }
 
 /* ==========================================================
@@ -2099,19 +2091,20 @@ function setMode(m, opts) {
 
   if (isCity) {
     scene.fog = new THREE.Fog(0x9AAFC7, 45, 170);   // 雾后移，城市不再发白
-    sun.intensity  = 2.9;
-    hemi.intensity = 1.00;
-    fill.intensity = 0.45;
-    renderer.toneMappingExposure = 1.02;
+    sun.intensity  = 2.20;
+    hemi.intensity = 0.85;
+    fill.intensity = 0.38;
+    exposureBase = 0.96;
     buildCity();
     buildPens();
     setModeLabel('城市风');
   } else {
     scene.fog = new THREE.Fog(0xC2D0C6, 62, 300);   // 雾大幅后移，森林清晰、远山渐变
-    sun.intensity  = 3.6;
-    hemi.intensity = 1.20;
-    fill.intensity = 0.50;
-    renderer.toneMappingExposure = 1.06;
+    /* 材质改为非金属后漫反射全部生效，原来按"金属"调的高光强会让地面直接烧白 */
+    sun.intensity  = 1.85;
+    hemi.intensity = 0.62;
+    fill.intensity = 0.28;
+    exposureBase = 0.90;
     buildNatureScene();
     setModeLabel('自然风');
   }
@@ -2139,8 +2132,8 @@ function applyShadowMode() {
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     sun.shadow.radius = 1;
     sun.shadow.blurSamples = 8;
-    sun.shadow.bias = -0.0006;
-    sun.shadow.normalBias = 0.02;
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.035;   // 亮面下加大，抑制阴影边缘漏光白边
   } else {
     renderer.shadowMap.type = THREE.VSMShadowMap;
     sun.shadow.radius = vsmRadius;
