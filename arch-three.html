@@ -515,6 +515,7 @@ try {
   return;
 }
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.localClippingEnabled = true;   // 逐层搭建用的水平裁剪面
 renderer.setSize(window.innerWidth, window.innerHeight, false);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
@@ -783,8 +784,30 @@ const DRAW_CFG = {
 };
 
 /* 相邻个体允许的最小半宽，防止数量上去后挤在一起 */
+const DRAW_LAYERS = 8;           // 逐层搭建：每栋分成 8 层
+const LAYER_SEC   = 0.09;        // 每层耗时约 90ms
+
 const CITY_CELL_HALF   = 0.78;
 const NATURE_CELL_HALF = 0.72;
+
+/* 给一个绘制物挂上「逐层搭建」用的水平裁剪面（世界坐标，保留 y 以下的几何） */
+function attachLayerClip(m) {
+  const plane = new THREE.Plane(new THREE.Vector3(0, -1, 0), -1);
+  m.traverse(o => {
+    if (!o.isMesh || !o.material) return;
+    const src = o.material;
+    const mat = (typeof src.clone === 'function') ? src.clone() : src;
+    mat.clippingPlanes = [plane];
+    mat.clipShadows = true;
+    mat.envMapIntensity = 0;
+    if (mat.metalness !== undefined && mat.metalness > 0.5) {
+      mat.metalness = 0.0;
+      mat.roughness = 1.0;
+    }
+    o.material = mat;
+  });
+  return plane;
+}
 
 function audioLive() {
   return srcMode === 'mic' || srcMode === 'file';
@@ -951,18 +974,13 @@ function buildPens() {
       const rawH = Math.max(0.01, bb.max.y - bb.min.y);
       const rawW = Math.max(0.01, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
       m.position.y = -bb.min.y;                 // 底面归到 y=0
-      m.traverse(o => {
-        if (o.isMesh) {
-          o.castShadow = true;
-          o.receiveShadow = true;
-          if (o.material) { o.material.envMapIntensity = 0; o.material.needsUpdate = true; }
-        }
-      });
+      m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      const clipPlane = attachLayerClip(m);       // 逐层搭建裁剪面
       const wrap = new THREE.Group();
       wrap.position.set(slot.x, 0, slot.z);
       wrap.add(m);
       penGroup.add(wrap);
-      PEN[i] = { wrap, mesh: m, rawH, rawW, slot, fade: 0 };
+      PEN[i] = { wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane };
     }).catch(e => console.warn('[绘制] ' + pick[1], e && e.message));
   });
   console.info('[绘制] Kenney 整栋绘制 · ' + PEN_SLOTS.length + ' 个槽位');
@@ -972,45 +990,54 @@ function rebuildPens() {
   const bH = easeBar(buildT, 0.10, 0.52);
   const k0 = avgScale();
 
-  /* 数量由平均响度决定（3 ~ 9）；没有真实音频时目标数量为 0，自然淡出 */
+  /* 数量由平均响度决定（3 ~ 9）；没有真实音频时目标为 0，逐层拆掉 */
   const N = audioLive() ? targetDrawCount('city') : 0;
 
-  /* 位置随响度轻微外扩 */
-  const kPos = 0.80 + 0.30 * k0;
+  const L = DRAW_LAYERS;
+  /* k0 / 位置也量化到 8 档：否则 AVG.loud 每帧微变会让整栋持续"呼吸" */
+  const kQ   = Math.round(k0 * L) / L;
+  const kPos = Math.round((0.80 + 0.30 * k0) * L) / L;
   const denom = Math.max(1, PEN_SLOTS.length - 1);
 
-  /* 在场度平滑系数：时间常数约 0.13s，0.4s 内基本完成 */
-  const kf = 1 - Math.exp(-drawDt * 8);
+  /* 体量只用「慢变量」，并量化到 8 档 —— 消除逐帧连续缩放造成的抽动 */
+  const qH = Math.round((0.78 + 0.50 * AVG.pitch) * L) / L;
+  const qW = Math.round((0.86 + 0.26 * AVG.flat)  * L) / L;
+
+  /* 每帧可推进的层数（一层约 90ms） */
+  const rate = Math.min(1, drawDt / (LAYER_SEC * L));   // 每层约 LAYER_SEC 秒
 
   for (let i = 0; i < PEN.length; i++) {
     const p = PEN[i];
     if (!p) continue;
     const slot = p.slot;
 
-    /* 在场度：目标由当前数量 N 决定，平滑过渡 */
-    const want = (i < N) ? 1 : 0;
-    p.fade += (want - p.fade) * kf;
-
+    /* 该栋是否已进入施工序列 */
     const t0 = 0.08 + i * (0.54 / denom);
-    const ap = easeBar(buildT, t0, t0 + 0.30);
-    const vis = ap * p.fade;
+    const want = (i < N && buildT >= t0) ? 1 : 0;
 
-    p.wrap.visible = vis > 0.012;
-    if (!p.wrap.visible) continue;
+    /* build 按「层」推进，不连续插值 */
+    p.build = Math.max(0, Math.min(1, p.build + (want ? rate : -rate)));
 
-    const h0 = slot.h * k0 * (0.78 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
-    const w0 = slot.w * k0 * (0.86 + 0.30 * FEAT.flat);
+    const layers = Math.floor(p.build * L + 1e-6);
+    p.wrap.visible = layers > 0;
+    if (!p.wrap.visible) { p.clipPlane.constant = -1; continue; }
 
-    /* 画布边界 + 相邻间距双重约束，压掉的余量转成高度 */
+    /* 整栋目标尺寸（量化后的慢变量） */
+    const h0 = slot.h * kQ * qH * (0.35 + 0.65 * bH);
+    const w0 = slot.w * kQ * qW;
+
     const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, w0 / 2, CITY_CELL_HALF);
     p.wrap.position.set(fit.x, 0, fit.z);
 
-    /* 乘上 fade：消失时整体缩回地面 */
-    const sy  = Math.max(0.001, (h0 * fit.vBoost / p.rawH) * p.fade);
-    const sxz = Math.max(0.001, (w0 * fit.hFactor / p.rawW) * p.fade);
+    const sy  = Math.max(0.001, (h0 * fit.vBoost) / p.rawH);
+    const sxz = Math.max(0.001, (w0 * fit.hFactor) / p.rawW);
     p.wrap.scale.set(sxz, sy, sxz);
 
-    p.wrap.rotation.y = i * 0.72 + FEAT.flux * 0.30;
+    /* 逐层揭示：裁剪面高度 = 已完成层数 / 总层数 × 整栋世界高度 */
+    const topY = p.rawH * sy;
+    p.clipPlane.constant = (layers / L) * topY + 0.002;
+
+    p.wrap.rotation.y = i * 0.72;      // 固定朝向，不再随通量摆动
   }
 }
 
@@ -1477,25 +1504,13 @@ function buildNatureScene() {
       const rawH = Math.max(0.01, bb.max.y - bb.min.y);
       const rawW = Math.max(0.01, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
       m.position.y = -bb.min.y;
-      m.traverse(o => {
-        if (o.isMesh) {
-          o.castShadow = true;
-          o.receiveShadow = true;
-          if (o.material) {
-            o.material.envMapIntensity = 0;
-            /* 同 gltfParts：Kenney 写死 metallicFactor=1，必须归零 */
-            if (o.material.metalness !== undefined && o.material.metalness > 0.5) {
-              o.material.metalness = 0.0;
-              o.material.roughness = 1.0;
-            }
-          }
-        }
-      });
+      m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      const clipPlane = attachLayerClip(m);       // 逐层搭建裁剪面
       const wrap = new THREE.Group();
       wrap.position.set(slot.x, 0, slot.z);
       wrap.add(m);
       naturePenGroup.add(wrap);
-      NATURE_PENS[i] = { wrap, rawH, rawW, slot, fade: 0 };
+      NATURE_PENS[i] = { wrap, rawH, rawW, slot, build: 0, clipPlane };
     }).catch(e => console.warn('[自然] ' + name, e && e.message));
   });
 
@@ -1809,40 +1824,46 @@ function rebuildNaturePens() {
   const bH = easeBar(buildT, 0.10, 0.52);
   const k0 = avgScale();
 
-  /* 没有真实音频时目标数量为 0，自然淡出 */
   const N = audioLive() ? targetDrawCount('nature') : 0;
 
-  const kPos = 0.80 + 0.30 * k0;
+  const L = DRAW_LAYERS;
+  const kQ   = Math.round(k0 * L) / L;
+  const kPos = Math.round((0.80 + 0.30 * k0) * L) / L;
   const denom = Math.max(1, NATURE_PEN_SLOTS.length - 1);
 
-  const kf = 1 - Math.exp(-drawDt * 8);
+  const qH = Math.round((0.72 + 0.50 * AVG.pitch) * L) / L;
+
+  const rate = Math.min(1, drawDt / (LAYER_SEC * L));   // 每层约 LAYER_SEC 秒
 
   for (let i = 0; i < NATURE_PENS.length; i++) {
     const p = NATURE_PENS[i];
     if (!p) continue;
     const sl = p.slot;
 
-    const want = (i < N) ? 1 : 0;
-    p.fade += (want - p.fade) * kf;
-
     const t0 = 0.06 + i * (0.52 / denom);
-    const ap = easeBar(buildT, t0, t0 + 0.28);
-    const vis = ap * p.fade;
+    const want = (i < N && buildT >= t0) ? 1 : 0;
 
-    p.wrap.visible = vis > 0.012;
-    if (!p.wrap.visible) continue;
+    p.build = Math.max(0, Math.min(1, p.build + (want ? rate : -rate)));
 
-    const h0 = sl.base * sl.s * k0 * (0.72 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
+    const layers = Math.floor(p.build * L + 1e-6);
+    p.wrap.visible = layers > 0;
+    if (!p.wrap.visible) { p.clipPlane.constant = -1; continue; }
+
+    const h0 = sl.base * sl.s * kQ * qH * (0.35 + 0.65 * bH);
     const sy0 = Math.max(0.001, h0 / p.rawH);
     const halfW = (p.rawW || 1) * sy0 * 0.5;
 
     const fit = fitToCanvas(sl.x * kPos, sl.z * kPos, halfW, NATURE_CELL_HALF);
     p.wrap.position.set(fit.x, 0, fit.z);
 
-    const sy  = Math.max(0.001, sy0 * fit.vBoost * p.fade);
-    const sxz = Math.max(0.001, sy0 * fit.hFactor * p.fade);
+    const sy  = Math.max(0.001, sy0 * fit.vBoost);
+    const sxz = Math.max(0.001, sy0 * fit.hFactor);
     p.wrap.scale.set(sxz, sy, sxz);
-    p.wrap.rotation.y = i * 0.9 + FEAT.flux * 0.40;
+
+    const topY = p.rawH * sy;
+    p.clipPlane.constant = (layers / L) * topY + 0.002;
+
+    p.wrap.rotation.y = i * 0.9;
   }
 }
 
