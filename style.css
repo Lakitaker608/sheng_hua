@@ -167,9 +167,44 @@ button{appearance:none;border:0;background:transparent;color:inherit;
 .mp-sub{font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","SimSun",serif;
   margin-top:16px;font-size:13.5px;letter-spacing:.30em;color:#93aecb}
 
+
+/* ---------- 电平波形装饰 ---------- */
+.mp-wave{display:flex;align-items:center;justify-content:center;gap:3px;
+  height:30px;margin-top:20px;
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 15%,#000 85%,transparent);
+  mask-image:linear-gradient(90deg,transparent,#000 15%,#000 85%,transparent)}
+.mp-wave span{display:block;width:2px;border-radius:2px;
+  background:linear-gradient(180deg,#cfe6ff,#7aa8dd);
+  transform-origin:center;
+  animation:mpBar 1.8s ease-in-out infinite}
+
+@keyframes mpBar{
+  0%,100%{transform:scaleY(.24)}
+  30%    {transform:scaleY(1)}
+  55%    {transform:scaleY(.42)}
+  80%    {transform:scaleY(.76)}}
+
+/* 基线高度错落 —— 四档交替，避免像栅栏 */
+.mp-wave span:nth-child(4n)  {height:12px}
+.mp-wave span:nth-child(4n+1){height:22px}
+.mp-wave span:nth-child(4n+2){height:30px}
+.mp-wave span:nth-child(4n+3){height:16px}
+
+/* 相位错开 —— 三组延迟，模拟电平随机起伏 */
+.mp-wave span:nth-child(3n)  {animation-delay:-.35s}
+.mp-wave span:nth-child(3n+1){animation-delay:-.70s}
+.mp-wave span:nth-child(3n+2){animation-delay:-1.05s}
+/* 少数几根慢一点，打散节奏 */
+.mp-wave span:nth-child(5n)  {animation-duration:2.4s}
+.mp-wave span:nth-child(7n)  {animation-duration:1.45s}
+
+/* 中段稍亮，形成焦点 */
+.mp-wave span:nth-child(n+9):nth-child(-n+18){
+  background:linear-gradient(180deg,#e4f1ff,#8fc0ff)}
+
 /* ---------- 模式卡片 ---------- */
 .mp-modes{display:flex;gap:26px;justify-content:center;flex-wrap:wrap;
-  margin-top:46px;width:100%;max-width:880px}
+  margin-top:34px;width:100%;max-width:880px}
 
 .mp-modes .mp-card{--accent:#8fc0ff;                 /* 兜底主色 */
   position:relative;display:flex;flex-direction:column;align-items:flex-start;
@@ -259,6 +294,12 @@ button{appearance:none;border:0;background:transparent;color:inherit;
   .mp-tag{display:none}
   .mp-wrap{padding:64px 18px 40px}
   .mp-eyebrow::before,.mp-eyebrow::after{width:24px}
+  .mp-wave{height:24px;margin-top:16px;gap:2px}
+  .mp-wave span{width:2px}
+  .mp-wave span:nth-child(4n)  {height:9px}
+  .mp-wave span:nth-child(4n+1){height:16px}
+  .mp-wave span:nth-child(4n+2){height:22px}
+  .mp-wave span:nth-child(4n+3){height:12px}
   .mp-title{letter-spacing:.18em;text-indent:.18em}
   .mp-modes{flex-direction:column;align-items:stretch;gap:12px;margin-top:30px;
     width:100%;max-width:520px}
@@ -276,6 +317,7 @@ button{appearance:none;border:0;background:transparent;color:inherit;
 @media (prefers-reduced-motion:reduce){
   .mp-modes .mp-card{animation:none}
   .mp-brand i{animation:none}
+  .mp-wave span{animation:none;transform:scaleY(.6)}
   button{transition:none}
 }
 #fbar button:focus-visible{outline:2px solid #8fc0ff;outline-offset:2px}
