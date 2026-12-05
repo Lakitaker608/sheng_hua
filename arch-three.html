@@ -2386,9 +2386,31 @@ function enterMode(m) {
   setMode(m);
 }
 
+/* ---- 开始页背景预览 ----
+   默认城市风；光标移入哪张卡片，背后虚化的场景就切成哪个模式。
+   场景构建函数都有 Ready 保护，重复 setMode 只切显隐/光照，很轻。 */
+let previewMode = 'city';
+
+function previewTo(m) {
+  if (m !== 'city' && m !== 'nature') return;
+  if (previewMode === m) return;
+  const mp = document.getElementById('modepick');
+  if (!mp || mp.classList.contains('hide')) return;   // 已经进入场景就不再预览
+  previewMode = m;
+  try { setMode(m, { keepPicker: true }); } catch (e) { /* 忽略 */ }
+}
+
 document.querySelectorAll('.mp-card').forEach(btn => {
   btn.addEventListener('click', () => enterMode(btn.dataset.mode));
+  btn.addEventListener('pointerenter', () => previewTo(btn.dataset.mode));
 });
+
+/* 光标离开卡片区 → 回到默认的城市风背景 */
+const mpModesEl = (typeof document.querySelector === 'function')
+  ? document.querySelector('.mp-modes') : null;
+if (mpModesEl) {
+  mpModesEl.addEventListener('pointerleave', () => previewTo('city'));
+}
 
 /* 键盘 1 / 2 快速选择（与选择页提示一致） */
 window.addEventListener('keydown', e => {
@@ -2403,11 +2425,19 @@ document.getElementById('b-mode').addEventListener('click', () => {
   const mp = document.getElementById('modepick');
   if (mp) mp.classList.remove('hide');
   mode = null;
+  /* 回到选择页：背景统一先给城市风 */
+  previewMode = 'city';
+  try { setMode('city', { keepPicker: true }); } catch (e) { /* 忽略 */ }
 });
 
 /* 选择页背景：先把像素风城市立起来，遮罩的 backdrop-filter 会把它虚化当底图 */
 try {
+  /* 先把两种场景都构建一遍（各自有 Ready 保护），
+     悬停切换时就不会卡在模型加载上；最终停在城市风 */
+  previewMode = 'nature';
   setMode('nature', { keepPicker: true });
+  previewMode = 'city';
+  setMode('city', { keepPicker: true });
 } catch (e) {
   console.warn('[选择页] 背景预建失败：', e && e.message);
 }

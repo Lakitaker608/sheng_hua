@@ -2,8 +2,8 @@
    声 · 画 · 三维  —  界面样式表
    设计语言：日式极简（和式極簡 / Japanese Minimal）
    —— 米白纸面 · 宋体 · 细线 · 朱红一点 · 大量留白
-   开始页采用「和纸」半透明做法：背后三维场景重虚化后透过纸面，
-   中央略实保证可读、四周略透露出场景色，是对纯纸面的有意变通。
+   开始页为毛玻璃背景：背后三维场景重虚化透出，且随光标悬停的卡片
+   在「城市风 / 自然风」之间切换，默认城市风。
    ========================================================== */
 
 :root{
@@ -117,15 +117,15 @@ button{appearance:none;border:0;background:transparent;color:inherit;
 #modepick{position:fixed;inset:0;z-index:20;
   display:flex;align-items:center;justify-content:center;
   color:var(--ink);font-family:var(--font-serif);
-  /* 和纸（washi）：半透明米白 + 背后场景重虚化
-     中央略实保证文字清晰，四周略透让场景色从边缘渗入 */
+  /* 毛玻璃：背后场景重虚化后透成大片色晕，
+     中央略实保证文字可读，四周更透露出场景轮廓 */
   background:
-    radial-gradient(118% 88% at 50% 40%,
-      rgba(250,250,247,.955) 0%,
-      rgba(250,250,247,.905) 46%,
-      rgba(250,250,247,.815) 100%);
-  -webkit-backdrop-filter:blur(34px) saturate(1.12) brightness(1.14);
-  backdrop-filter:blur(34px) saturate(1.12) brightness(1.14);
+    radial-gradient(122% 92% at 50% 42%,
+      rgba(250,250,247,.82) 0%,
+      rgba(250,250,247,.70) 48%,
+      rgba(250,250,247,.56) 100%);
+  -webkit-backdrop-filter:blur(24px) saturate(1.35) brightness(1.30);
+  backdrop-filter:blur(24px) saturate(1.35) brightness(1.30);
   transition:opacity .52s ease,visibility .52s ease}
 #modepick.hide{opacity:0;visibility:hidden;pointer-events:none}
 
