@@ -732,6 +732,31 @@ canvasTop.position.y = 0.048;
 canvasTop.receiveShadow = true;
 canvasGroup.add(canvasTop);
 
+/* ==========================================================
+   绘制物「不出画布」约束
+   可绘制面是 canvasTop 的 4.02×4.02（±2.01），留 0.06 边 → ±1.95。
+   平均响度会把整体比例 k0 推大，绘制物就会溢出画布、压到周边的
+   城市楼群 / 郊野村庄上。这里把溢出的部分收回来：
+     · 横向（x / z）一旦顶到画布边缘，就等比压缩「位置 + 横向尺寸」
+     · 压缩掉的余量全部转成高度（y）继续增长
+   这样响度越大 → 楼/树只会越长越高，不会横着挤到画布外。
+   ========================================================== */
+const CANVAS_LIMIT = 2.01 - 0.06;          // 1.95
+
+function fitToCanvas(px, pz, halfW) {
+  const reachX = Math.abs(px) + halfW;
+  const reachZ = Math.abs(pz) + halfW;
+  const fX = reachX > CANVAS_LIMIT ? CANVAS_LIMIT / reachX : 1;
+  const fZ = reachZ > CANVAS_LIMIT ? CANVAS_LIMIT / reachZ : 1;
+  const f  = Math.min(1, fX, fZ);          // 1 = 没顶到边
+  return {
+    x: px * f,
+    z: pz * f,
+    hFactor: f,                            // 横向压缩系数（≤1）
+    vBoost: 1 + 0.55 * (1 - f),            // 顶住后竖向补长，最多 +55%
+  };
+}
+
 const cityGroup = new THREE.Group();
 cityGroup.visible = false;
 root.add(cityGroup);
@@ -911,15 +936,16 @@ function rebuildPens() {
     p.wrap.visible = ap > 0.01;
     if (!p.wrap.visible) continue;
 
-    /* 位置随平均响度向外扩 */
-    p.wrap.position.set(slot.x * k0, 0, slot.z * k0);
+    /* 目标高度 / 宽度（按完整 k0 计算） */
+    const h0 = slot.h * k0 * (0.78 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
+    const w0 = slot.w * k0 * (0.86 + 0.30 * FEAT.flat);
 
-    /* 高度：音高驱动；宽度：频谱平坦度驱动；两者都乘整体比例 */
-    const h = slot.h * k0 * (0.78 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
-    const w = slot.w * k0 * (0.86 + 0.30 * FEAT.flat);
+    /* 不出画布：横向顶到边就压缩，余量转到高度 */
+    const fit = fitToCanvas(slot.x * k0, slot.z * k0, w0 / 2);
+    p.wrap.position.set(fit.x, 0, fit.z);
 
-    const sy  = Math.max(0.001, h / p.rawH);
-    const sxz = w / p.rawW;
+    const sy  = Math.max(0.001, (h0 * fit.vBoost) / p.rawH);
+    const sxz = Math.max(0.001, (w0 * fit.hFactor) / p.rawW);
     p.wrap.scale.set(sxz, sy, sxz);
 
     /* 朝向：错开 + 随频谱通量轻微摆动 */
@@ -1380,6 +1406,7 @@ function buildNatureScene() {
       const m = g.scene;
       const bb = new THREE.Box3().setFromObject(m);
       const rawH = Math.max(0.01, bb.max.y - bb.min.y);
+      const rawW = Math.max(0.01, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
       m.position.y = -bb.min.y;
       m.traverse(o => {
         if (o.isMesh) {
@@ -1399,7 +1426,7 @@ function buildNatureScene() {
       wrap.position.set(slot.x, 0, slot.z);
       wrap.add(m);
       naturePenGroup.add(wrap);
-      NATURE_PENS[i] = { wrap, rawH, slot };
+      NATURE_PENS[i] = { wrap, rawH, rawW, slot };
     }).catch(e => console.warn('[自然] ' + name, e && e.message));
   });
 
@@ -1721,11 +1748,18 @@ function rebuildNaturePens() {
     const ap = easeBar(buildT, t0, t0 + 0.28);
     p.wrap.visible = ap > 0.01;
     if (!p.wrap.visible) continue;
-    /* 位置外扩 */
-    p.wrap.position.set(sl.x * k0, 0, sl.z * k0);
-    const h = sl.base * sl.s * k0 * (0.72 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
-    const sc = Math.max(0.001, h / p.rawH);
-    p.wrap.scale.set(sc, sc, sc);
+    /* 目标高度（按完整 k0） */
+    const h0 = sl.base * sl.s * k0 * (0.72 + 0.55 * FEAT.pitch) * ap * (0.10 + 0.90 * bH);
+    const sy0 = Math.max(0.001, h0 / p.rawH);
+    const halfW = (p.rawW || 1) * sy0 * 0.5;
+
+    /* 不出画布：横向顶到边就压缩，余量转到高度 */
+    const fit = fitToCanvas(sl.x * k0, sl.z * k0, halfW);
+    p.wrap.position.set(fit.x, 0, fit.z);
+
+    const sy  = Math.max(0.001, sy0 * fit.vBoost);
+    const sxz = Math.max(0.001, sy0 * fit.hFactor);   // 横向单独压缩
+    p.wrap.scale.set(sxz, sy, sxz);
     p.wrap.rotation.y = i * 0.9 + FEAT.flux * 0.40;
   }
 }
