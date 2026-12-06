@@ -3536,44 +3536,61 @@ function buildSigns() {
     const signNodes = holder.children.slice();
     if (!signNodes.length) { console.warn('[夜景] 招牌模型为空'); return; }
 
-    const SIZE_MIN = 1.70, SIZE_MAX = 2.90;
     const spots = nightSpots;
-    let placed = 0;
+    const sz3 = new THREE.Vector3();
+    let placed = 0, clipped = 0;
 
     spots.forEach((sp, i) => {
-      if (h1(i * 7.3 + 1.1) > 0.85) return;      /* 约 68% 的楼挂招牌 */
+      if (h1(i * 7.3 + 1.1) > 0.88) return;
       const si = Math.floor(h1(i * 3.9 + 2.7) * signNodes.length) % signNodes.length;
-      const src = signNodes[si];
       let clone;
-      try { clone = src.clone(true); } catch (e) { return; }
+      try { clone = signNodes[si].clone(true); } catch (e) { return; }
       if (!clone) return;
 
-      /* 归一化尺寸：整体缩放到目标大小 */
-      clone.updateMatrixWorld(true);
-      let maxD = 1;
+      /* 原始尺寸 */
+      let ox = 1, oy = 1, oz = 1;
       try {
+        clone.updateMatrixWorld(true);
         const bb = new THREE.Box3().setFromObject(clone);
-        const sz = new THREE.Vector3();
-        bb.getSize(sz);
-        maxD = Math.max(sz.x, sz.y, sz.z) || 1;
-      } catch (e) { /* 用默认 1 */ }
-      const target = SIZE_MIN + h1(i * 5.7 + 4.3) * (SIZE_MAX - SIZE_MIN);
+        bb.getSize(sz3);
+        ox = Math.max(0.001, sz3.x);
+        oy = Math.max(0.001, sz3.y);
+        oz = Math.max(0.001, sz3.z);
+      } catch (e) {}
+      const maxO = Math.max(ox, oy, oz);
+
+      /* 尺寸上限：不能超过「本楼到格子边界」再减一点，避免顶到隔壁楼 */
+      const maxByNeighbor = Math.max(0.85, GS * 0.90 - sp.half * 2 - 0.25);
+      const target = Math.max(0.85, Math.min(maxByNeighbor, 1.45 + h1(i * 5.7 + 4.3) * 1.15));
+      const f = target / maxO;
+
+      /* 缩放后的实际尺寸 -> 避让偏移用真实尺寸算，保证不穿模 */
+      const sw = ox * f, sh = oy * f, sd = oz * f;
+      const radialHalf = Math.max(sw, sd) * 0.5;
 
       const wrap = new THREE.Group();
       wrap.add(clone);
-      wrap.scale.setScalar(target / maxD);
+      wrap.scale.setScalar(f);
 
-      /* 位置：楼中心附近、离地 0.9~3.4，朝外让正面朝相机 */
-      const a = h1(i * 2.3 + 6.1) * Math.PI * 2;
-      const rr = 0.55 + h1(i * 4.1 + 3.3) * 0.45;
+      /* 朝外（背离城市中心）—— 相机在城外，正面朝相机 */
+      const faceRot = Math.atan2(sp.x, sp.z) + (h1(i * 8.9 + 5.3) - 0.5) * 0.5;
+      wrap.rotation.y = faceRot;
+
+      /* 贴在楼体外侧：偏移 = 楼半径 + 招牌径向半厚 + 余量 */
+      const offset = sp.half + radialHalf + 0.07;
+      /* 若格子装不下（楼太宽），直接跳过，宁缺不穿模 */
+      if (offset + radialHalf > GS * 0.98) { clipped++; return; }
+
+      const yTop = Math.max(0.85, sp.top - sh * 0.5 - 0.20);
+      const yBot = 0.75;
+      const py = yBot + h1(i * 6.1 + 8.7) * Math.max(0, yTop - yBot);
+
       wrap.position.set(
-        sp.x + Math.cos(a) * rr,
-        0.9 + h1(i * 6.1 + 8.7) * 2.5,
-        sp.z + Math.sin(a) * rr
+        sp.x + Math.sin(faceRot) * offset,
+        py,
+        sp.z + Math.cos(faceRot) * offset
       );
-      wrap.rotation.y = Math.atan2(sp.x, sp.z) + (h1(i * 8.9 + 5.3) - 0.5) * 0.8;
 
-      /* 材质：贴图面换共享自发光材质，边框去金属度 */
       const slot = Math.floor(h1(i * 11.7 + 9.1) * NEON_N);
       wrap.traverse(o => {
         if (!o.isMesh || !o.material) return;
@@ -3592,7 +3609,8 @@ function buildSigns() {
     });
 
     signsPlaced = placed;
-    console.info('[夜景] 赛博招牌 ' + placed + ' 块（' + signNodes.length + ' 种模型）');
+    console.info('[夜景] 赛博招牌 ' + placed + ' 块（' + signNodes.length + ' 种模型' +
+                 (clipped ? ' · 跳过 ' + clipped + ' 处空间不足' : '') + '）');
   }).catch(e => console.warn('[夜景] 招牌加载失败', e && e.message));
 }
 
@@ -3601,26 +3619,34 @@ function buildNightCity() {
   nightCityStarted = true;
   const loader = new GLTFLoader();
   loadColormaps().then(() => {
-    let cnt = 0;
+    const jobs = [];
     for (let i = GRID_LO; i <= GRID_HI; i++) {
       for (let j = GRID_LO; j <= GRID_HI; j++) {
         const cx = (i + 0.5) * GS, cz = (j + 0.5) * GS;
         if (Math.abs(cx) < GS && Math.abs(cz) < GS) continue;
         if (inViewCorridor(cx, cz)) continue;
-        if (h1(i * 13.1 + j * 7.3) > 0.60) continue;      /* 只保留 60% 格子 -> 更疏 */
-        if (h1(i * 3.7 + j * 5.1) > 0.84) continue;       /* 少量空地 */
+        if (h1(i * 13.1 + j * 7.3) > 0.60) continue;
+        if (h1(i * 3.7 + j * 5.1) > 0.84) continue;
+
         const pick = NIGHT_POOL[Math.floor(h1(i * 17.3 + j * 23.9) * NIGHT_POOL.length) % NIGHT_POOL.length];
         const rot  = (h1(i * 2.9 + j * 1.7) > 0.5 ? 0 : Math.PI / 2)
                    + (h1(i * 5.3 + j * 3.1) - 0.5) * 0.16;
-        const sc   = 0.95 + h1(i * 4.7 + j * 8.3) * 0.38;   /* 0.95~1.33，比白天大 */
+        /* 比例：更瘦更高（水平 0.70~0.90，竖直 1.05~1.53）
+           -> 楼间空隙更大，招牌有地方放，也更有摩天楼感 */
+        const scW = 0.70 + h1(i * 4.7 + j * 8.3) * 0.20;
+        const scH = 1.05 + h1(i * 6.1 + j * 2.9) * 0.48;
         const slot = Math.floor(h1(i * 31.7 + j * 11.3) * NEON_N);
         const pack = (pick[0] === KN_COM) ? 'com' : 'ind';
-        nightSpots.push({ x: cx, z: cz, sc: sc });
-        loader.loadAsync(pick[0] + pick[1] + '.glb').then(g => {
+
+        /* 先登记位点，等模型加载完再回填真实尺寸 */
+        const spot = { x: cx, z: cz, half: 0.60, top: 2.0 };
+        nightSpots.push(spot);
+
+        jobs.push(loader.loadAsync(pick[0] + pick[1] + '.glb').then(g => {
           const m = g.scene;
           m.position.set(cx, 0, cz);
           m.rotation.y = rot;
-          m.scale.setScalar(sc);
+          m.scale.set(scW, scH, scW);
           if (!m.userData) m.userData = {};
           m.userData.pack = pack;
           m.userData.nightSlot = slot;
@@ -3633,12 +3659,22 @@ function buildNightCity() {
             o.material = nightMaterial(pack, o.material, slot);
           });
           cityNightGroup.add(m);
-        }).catch(() => {});
-        cnt++;
+          /* 记录真实占地半径与楼顶高度，供招牌避让 */
+          try {
+            m.updateMatrixWorld(true);
+            const bb = new THREE.Box3().setFromObject(m);
+            spot.half = Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z) * 0.5;
+            spot.top  = bb.max.y;
+          } catch (e) {}
+        }).catch(() => null));
       }
     }
-    console.info('[夜景] 高楼群规划 ' + cnt + ' 栋（异步加载中）');
-    buildSigns();
+
+    Promise.all(jobs).then(() => {
+      const avgHalf = nightSpots.reduce((a, p) => a + p.half, 0) / Math.max(1, nightSpots.length);
+      console.info('[夜景] 高楼群 ' + jobs.length + ' 栋就绪 · 平均占地半径 ' + avgHalf.toFixed(2) + ' / 格距 ' + GS);
+      buildSigns();
+    });
   });
 }
 
