@@ -940,11 +940,6 @@ function updateLiveTone(dt) {
   for (const mm of SHARED_MAT.values()) {
     if (mm.color && mm.color.setRGB) mm.color.setRGB(r, g, b);
   }
-  /* 绘制物在 rebuildPens 里按色盘上色；自然风无背景可辐射，仍用整体色 */
-  for (const p of NATURE_PENS) {
-    if (!p || !p.mats) continue;
-    for (const mm of p.mats) if (mm.color && mm.color.setRGB) mm.color.setRGB(r, g, b);
-  }
 
   /* 标记，让 applyCityTone 不要和实时配色打架 */
   liveTinted = true;
@@ -2310,11 +2305,7 @@ function rebuildNaturePens() {
     p.wrap.position.set(fit.x, 0, fit.z);
     p.wrap.scale.set(sxz, sy, sxz);
 
-    if (TONE.ready && !p.tinted && p.mats) {
-      const c = toneTint();
-      for (const mm of p.mats) if (mm.color && mm.color.setRGB) mm.color.setRGB(c[0], c[1], c[2]);
-      p.tinted = true;
-    }
+    /* 自然风不再改动模型颜色 —— 表现交给天气系统 */
 
     p.clipPlane.constant = layers * thick + 0.002;
 
@@ -2688,6 +2679,7 @@ function rebuildBuilding() {
   applyCityTone();          // 基调落定时的一次性上色（无音频时生效）
   updateLiveTone(drawDt);   // 有音频时每帧实时上色（覆盖上面）
   updateRipples(drawDt);    // 推进颜色波（向外扩散）
+  updateNatureWeather(drawDt);   // 自然风：基调驱动天气/环境
   /* 曝光 = 模基准 * 音频微调（0.94~1.06），避免过曝又保持起伏 */
   const expMul = 0.94 + 0.12 * Math.max(0, Math.min(1, (P.expo - 0.78) / 0.35));
   renderer.toneMappingExposure = exposureBase * expMul;
@@ -2950,6 +2942,198 @@ function applyModeMaterials() {
   }
 }
 
+/* ==========================================================
+   自然风：基调 -> 天气 / 环境
+   不改任何模型颜色，只改「天空 / 雾 / 光照 / 雨 / 风」。
+   四个角 晴 / 风 / 雾 / 雷雨，按 bright x tonal 双线性插值，
+   再由 weight(轻重) 加厚雾层、energy(能量) 加强雨风。
+   全部程序化，不需要额外贴图资源。
+   ========================================================== */
+const WX_CORNERS = {
+  /* bright 低，tonal 低 -> 雷雨 */
+  storm: { fog: 0x6B7076, near: 16, far: 105, sun: 0.55, hemi: 0.52, fill: 0.15, expo: 0.82, sky: 1.05, rain: 1.00, wind: 0.95, sunCol: 0xA6B2BE },
+  /* bright 低，tonal 高 -> 雾 */
+  mist:  { fog: 0xCFD3D0, near: 14, far:  95, sun: 1.05, hemi: 0.80, fill: 0.22, expo: 0.94, sky: 1.90, rain: 0.00, wind: 0.10, sunCol: 0xE9EEF3 },
+  /* bright 高，tonal 低 -> 大风 */
+  windy: { fog: 0xBDC6CA, near: 48, far: 265, sun: 1.55, hemi: 0.60, fill: 0.26, expo: 0.93, sky: 2.35, rain: 0.00, wind: 1.00, sunCol: 0xFFF0D8 },
+  /* bright 高，tonal 高 -> 晴 */
+  clear: { fog: 0xC6C6BC, near: 62, far: 310, sun: 1.85, hemi: 0.62, fill: 0.28, expo: 0.96, sky: 2.60, rain: 0.00, wind: 0.25, sunCol: 0xFFF4E2 },
+};
+
+/* 当前环境状态（平滑趋近目标） */
+const WX = {
+  near: 62, far: 310, sun: 1.85, hemi: 0.62, fill: 0.28,
+  expo: 0.96, sky: 2.60, rain: 0, wind: 0.25,
+  fogCol: new THREE.Color(0xC6C6BC),
+  sunCol: new THREE.Color(0xFFF4E2),
+  ready: false,
+};
+
+function wxClamp(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+function wxMix(a, b, t) { return a + (b - a) * t; }
+
+/* 按 TONE 算出目标环境 */
+function natureWeatherTarget() {
+  const b = wxClamp(TONE.bright);
+  const t = wxClamp(TONE.tonal);
+  const heavy = wxClamp(TONE.weight);      /* 重 -> 雾更厚、天更暗 */
+  const power = wxClamp(TONE.energy);      /* 能量 -> 雨风更强 */
+
+  const lo = {}, hi = {};
+  for (const key in WX_CORNERS.storm) {
+    if (key === 'fog' || key === 'sunCol') continue;
+    /* bright 低：storm(tonal低) <-> mist(tonal高) */
+    lo[key] = wxMix(WX_CORNERS.storm[key], WX_CORNERS.mist[key], t);
+    /* bright 高：windy(tonal低) <-> clear(tonal高) */
+    hi[key] = wxMix(WX_CORNERS.windy[key], WX_CORNERS.clear[key], t);
+  }
+  const out = {};
+  for (const key in lo) out[key] = wxMix(lo[key], hi[key], b);
+
+  /* 轻重 / 能量修正 */
+  out.near *= (1 - 0.45 * heavy);
+  out.far  *= (1 - 0.35 * heavy);
+  out.sun  *= (1 - 0.30 * heavy);
+  out.hemi *= (1 - 0.15 * heavy);
+  out.rain = wxClamp(out.rain * (0.55 + 0.90 * power));
+  out.wind = wxClamp(out.wind * (0.70 + 0.60 * power));
+
+  /* 雾色 / 日光色：同样双线性插值 */
+  const fcLo = new THREE.Color(WX_CORNERS.storm.fog).lerp(new THREE.Color(WX_CORNERS.mist.fog), t);
+  const fcHi = new THREE.Color(WX_CORNERS.windy.fog).lerp(new THREE.Color(WX_CORNERS.clear.fog), t);
+  out.fogCol = fcLo.lerp(fcHi, b);
+
+  const scLo = new THREE.Color(WX_CORNERS.storm.sunCol).lerp(new THREE.Color(WX_CORNERS.mist.sunCol), t);
+  const scHi = new THREE.Color(WX_CORNERS.windy.sunCol).lerp(new THREE.Color(WX_CORNERS.clear.sunCol), t);
+  out.sunCol = scLo.lerp(scHi, b);
+
+  return out;
+}
+
+/* ---------- 雨（程序化，无需贴图资源） ---------- */
+let rain = null, rainAmt = 0;
+const RAIN_N = 900, RAIN_R = 16, RAIN_H = 17;
+
+function makeRainTexture() {
+  try {
+    const W = 16, HH = 64;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = HH;
+    const g = cv.getContext('2d');
+    if (!g) return null;
+    const grd = g.createLinearGradient(0, 0, 0, HH);
+    grd.addColorStop(0.00, 'rgba(255,255,255,0.00)');
+    grd.addColorStop(0.35, 'rgba(214,232,244,0.80)');
+    grd.addColorStop(1.00, 'rgba(255,255,255,0.00)');
+    g.fillStyle = grd;
+    g.fillRect(6, 0, 4, HH);
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  } catch (e) { return null; }
+}
+
+function buildRain() {
+  if (rain) return;
+  const geo = new THREE.BufferGeometry();
+  const arr = new Float32Array(RAIN_N * 3);
+  for (let i = 0; i < RAIN_N; i++) {
+    arr[i * 3]     = (h1(i * 1.3) - 0.5) * RAIN_R * 2;
+    arr[i * 3 + 1] = h1(i * 2.7) * RAIN_H;
+    arr[i * 3 + 2] = (h1(i * 3.9) - 0.5) * RAIN_R * 2;
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+  const mat = new THREE.PointsMaterial({
+    size: 0.95, map: makeRainTexture(), transparent: true, depthWrite: false,
+    opacity: 0, color: 0xC8DCEA,
+  });
+  rain = new THREE.Points(geo, mat);
+  rain.visible = false;
+  root.add(rain);
+  console.info('[天气] 雨系统就绪 ' + RAIN_N + ' 粒');
+}
+
+function updateRain(dt, amount, wind) {
+  if (!rain) return;
+  rainAmt += (amount - rainAmt) * (1 - Math.exp(-dt * 2.2));
+  rain.visible = rainAmt > 0.02 && mode === 'nature';
+  rain.material.opacity = rainAmt * 0.85;
+  if (!rain.visible) return;
+  const pos = rain.geometry.attributes.position.array;
+  const fall = 13 + 13 * wind;
+  const drift = wind * 6.5;
+  for (let i = 0; i < RAIN_N; i++) {
+    const j = i * 3;
+    pos[j + 1] -= fall * dt;
+    pos[j]     += drift * dt;
+    if (pos[j + 1] < 0) {
+      pos[j + 1] = RAIN_H;
+      pos[j]     = (h1(i * 5.1 + Math.floor(pos[j + 1] * 7)) - 0.5) * RAIN_R * 2;
+    }
+    if (pos[j] >  RAIN_R) pos[j] -= RAIN_R * 2;
+    if (pos[j] < -RAIN_R) pos[j] += RAIN_R * 2;
+  }
+  rain.geometry.attributes.position.needsUpdate = true;
+}
+
+/* 每帧更新自然风环境 */
+function updateNatureWeather(dt) {
+  if (mode !== 'nature') {
+    /* 离开自然风：把雨收掉，环境交回 setMode 的默认值 */
+    updateRain(dt, 0, 0);
+    return;
+  }
+  buildRain();
+  if (!TONE.ready) {
+    updateRain(dt, 0, 0.25);
+    return;
+  }
+
+  const T = natureWeatherTarget();
+  const k = 1 - Math.exp(-dt / 1.6);      /* 1.6s 平滑过渡，天气不会突跳 */
+
+  WX.near += (T.near - WX.near) * k;
+  WX.far  += (T.far  - WX.far)  * k;
+  WX.sun  += (T.sun  - WX.sun)  * k;
+  WX.hemi += (T.hemi - WX.hemi) * k;
+  WX.fill += (T.fill - WX.fill) * k;
+  WX.expo += (T.expo - WX.expo) * k;
+  WX.sky  += (T.sky  - WX.sky)  * k;
+  WX.rain += (T.rain - WX.rain) * k;
+  WX.wind += (T.wind - WX.wind) * k;
+  WX.fogCol.lerp(T.fogCol, k);
+  WX.sunCol.lerp(T.sunCol, k);
+
+  if (scene.fog) {
+    scene.fog.color.copy(WX.fogCol);
+    scene.fog.near = WX.near;
+    scene.fog.far  = WX.far;
+  }
+  sun.intensity  = WX.sun;
+  if (sun.color) sun.color.copy(WX.sunCol);
+  hemi.intensity = WX.hemi;
+  fill.intensity = WX.fill;
+  exposureBase   = WX.expo;
+  scene.backgroundIntensity = SKY_BG * WX.sky;
+
+  updateRain(dt, WX.rain, WX.wind);
+
+  /* 天气切换时打一条日志 */
+  const kind = natureWeatherKind();
+  if (WX.ready !== kind) {
+    WX.ready = kind;
+    console.info('[天气] ' + kind + '  雾 ' + WX.near.toFixed(0) + '~' + WX.far.toFixed(0) +
+                 '  雨 ' + (WX.rain * 100 | 0) + '%  风 ' + (WX.wind * 100 | 0) + '%');
+  }
+}
+
+function natureWeatherKind() {
+  if (!TONE.ready) return '默认';
+  const b = TONE.bright, t = TONE.tonal;
+  if (b < 0.5) return t >= 0.5 ? '雾' : '雷雨';
+  return t >= 0.5 ? '晴' : '大风';
+}
+
 function setMode(m, opts) {
   const keepPicker = !!(opts && opts.keepPicker);
   mode = m;
@@ -3008,6 +3192,10 @@ function setMode(m, opts) {
     hemi.intensity = 0.62;
     fill.intensity = 0.28;
     exposureBase = 0.96;
+    /* 天气状态归位到「晴」，再由基调驱动 */
+    WX.near = 62; WX.far = 310; WX.sun = 1.85; WX.hemi = 0.62;
+    WX.fill = 0.28; WX.expo = 0.96; WX.sky = 2.60; WX.rain = 0; WX.wind = 0.25;
+    WX.fogCol.setHex(0xC6C6BC); WX.sunCol.setHex(0xFFF4E2); WX.ready = false;
     buildNatureScene();
     setModeLabel('自然风');
   }
