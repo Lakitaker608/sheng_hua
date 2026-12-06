@@ -3517,6 +3517,17 @@ const CYB_ROOF = {
 };
 const CYB_STREET = CYB + 'Streetlight.glb';    /* 路灯（Z 朝上，需立起） */
 
+/* ---- 精细结构（都放在不穿模的位置） ---- */
+const CYB_DETAIL = {
+  cable:   CYB + 'Cable Long.glb',   /* 楼间缆线（长 2.51，沿 Z） */
+  cableS:  CYB + 'Cable.glb',        /* 短缆线（长 0.95） */
+  pipe:    CYB + 'Pipe.glb',         /* 管道（长 2.44，沿 X） */
+  antenna: CYB + 'Antenna.glb',      /* 扁平天线（长 1.66，沿 Z） */
+  support: CYB + 'Support Short.glb',/* 支撑梁（长 2.21，沿 Z） */
+  door:    CYB + 'Door.glb',         /* 舱门（高 1.16，Z 朝上） */
+  tank:    CYB + 'Tank.glb',
+};
+
 /* ---- 搭配套件：每栋楼按一种「主题」组合配件，避免乱堆 ---- */
 const ROOF_KITS = [
   ['dish', 'ac', 'acStack'],            /* 通信塔 */
@@ -3695,6 +3706,191 @@ function nightify(root, pack, slot, shadow) {
   });
 }
 
+/* ---------- 精细结构：楼间缆线 / 外墙舱门 / 楼顶立管 / 天线 / 支撑梁 ---------- */
+/* 通用：先旋转再测量居中，按最大维度归一化 */
+function makeDetail(protoScene, targetMax, rx, rz) {
+  const c = protoScene.clone(true);
+  if (rx) c.rotation.x = rx;
+  if (rz) c.rotation.z = rz;
+  c.updateMatrixWorld(true);
+  const { bb, sz } = measureOf(c);
+  const maxDim = Math.max(sz.x, sz.y, sz.z) || 1;
+  const f = targetMax / maxDim;
+  bb.getCenter(_m3);
+  c.position.set(-_m3.x, -_m3.y, -_m3.z);
+  const wrap = new THREE.Group();
+  wrap.add(c);
+  wrap.scale.setScalar(f);
+  return { wrap, w: sz.x * f, h: sz.y * f, d: sz.z * f };
+}
+
+/* 兜底：任何精细结构若与某栋楼的 AABB 相交，直接丢弃 */
+function detailBlocked(wrap) {
+  try {
+    wrap.updateMatrixWorld(true);
+    const b = new THREE.Box3().setFromObject(wrap);
+    const M = 0.002;
+    for (const sp of nightSpots) {
+      const a = sp.boxAABB;
+      if (!a) continue;
+      if (b.min.x < a.x1 - M && a.x0 < b.max.x - M &&
+          b.min.y < a.y1 - M && a.y0 < b.max.y - M &&
+          b.min.z < a.z1 - M && a.z0 < b.max.z - M) return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
+function buildNightDetails(P) {
+  const cnt = { cable: 0, door: 0, pipe: 0, ant: 0, beam: 0 };
+  let skipped = 0;
+  const N = nightSpots.length;
+  const YAX = null;
+
+  /* ---------- ① 楼间缆线：连最近邻的楼，端点落在两楼外表面 ---------- */
+  const cableProto = P[CYB_DETAIL.cable];
+  const cableSProto = P[CYB_DETAIL.cableS];
+  if (cableProto) {
+    for (let a = 0; a < N; a++) {
+      const A = nightSpots[a];
+      let best = -1, bestD = 1e18;
+      for (let b = 0; b < N; b++) {
+        if (b === a) continue;
+        const dx = nightSpots[b].x - A.x, dz = nightSpots[b].z - A.z;
+        const dd = dx * dx + dz * dz;
+        if (dd < bestD) { bestD = dd; best = b; }
+      }
+      if (best < 0) continue;
+      if (h1(a * 5.3 + 2.1) > 0.58) continue;
+      const B = nightSpots[best];
+      const dist = Math.sqrt(bestD);
+      if (dist < 1.6 || dist > 5.4) continue;
+      const ux = (B.x - A.x) / dist, uz = (B.z - A.z) / dist;
+      /* AABB 支撑函数：沿任意方向的真实外表面距离 */
+      const extA = Math.abs(ux) * (A.boxHx || A.half) + Math.abs(uz) * (A.boxHz || A.half);
+      const extB = Math.abs(ux) * (B.boxHx || B.half) + Math.abs(uz) * (B.boxHz || B.half);
+      const sx = A.x + ux * (extA + 0.14), sz = A.z + uz * (extA + 0.14);
+      const ex = B.x - ux * (extB + 0.14), ez = B.z - uz * (extB + 0.14);
+      const span = Math.hypot(ex - sx, ez - sz);
+      if (span < 0.6) continue;
+      const proto = (span < 2.4 && cableSProto) ? cableSProto : cableProto;
+      const d = makeDetail(proto, span, 0, 0);
+      if (!d) continue;
+      const wrap = new THREE.Group();
+      /* 高度取两楼较矮者上部，缆线走空中不碰楼 */
+      wrap.position.set((sx + ex) / 2, Math.min(A.top, B.top) * 0.80 + 0.22, (sz + ez) / 2);
+      wrap.rotation.y = Math.atan2(ux, uz);
+      wrap.add(d.wrap);
+      wrap.userData.isDetail = true;
+      nightify(wrap, 'cyb', 0, false);
+      if (detailBlocked(wrap)) { skipped++; }
+      else { cityNightGroup.add(wrap); cnt.cable++; }
+    }
+  }
+
+  /* ---------- ② 外墙舱门：贴在楼体外侧、地面高度，只占 0.10 厚 ---------- */
+  const doorProto = P[CYB_DETAIL.door];
+  if (doorProto) {
+    for (let i = 0; i < N; i++) {
+      const sp = nightSpots[i];
+      if (h1(i * 7.1 + 3.3) > 0.62) continue;
+      const d = makeDetail(doorProto, 1.05 + h1(i * 2.7) * 0.45, -Math.PI / 2, 0);
+      if (!d) continue;
+      const faceRot = Math.atan2(sp.x, sp.z) + (h1(i * 9.7) - 0.5) * 0.6;
+      const ux = Math.sin(faceRot), uz = Math.cos(faceRot);
+      const ext = Math.abs(ux) * (sp.boxHx || sp.half) + Math.abs(uz) * (sp.boxHz || sp.half);
+      const off = ext + Math.max(d.w, d.d) * 0.5 + 0.06;
+      if (off + Math.max(d.w, d.d) * 0.5 > GS * 0.96) continue;
+      const wrap = new THREE.Group();
+      wrap.position.set(
+        sp.x + Math.sin(faceRot) * off,
+        d.h * 0.5 + 0.02,
+        sp.z + Math.cos(faceRot) * off
+      );
+      wrap.rotation.y = faceRot;
+      wrap.add(d.wrap);
+      wrap.userData.isDetail = true;
+      nightify(wrap, 'cyb', 0, false);
+      if (detailBlocked(wrap)) { skipped++; }
+      else { cityNightGroup.add(wrap); cnt.door++; }
+    }
+  }
+
+  /* ---------- ③ 楼顶立管：站在屋顶靠内圈，不与配件重叠 ---------- */
+  const pipeProto = P[CYB_DETAIL.pipe];
+  if (pipeProto) {
+    for (let i = 0; i < N; i++) {
+      const sp = nightSpots[i];
+      if (h1(i * 11.9 + 4.1) > 0.55) continue;
+      const h = 1.70 + h1(i * 3.7 + 1.1) * 0.95;      /* 1.70 ~ 2.65 */
+      const d = makeDetail(pipeProto, h, 0, Math.PI / 2);   /* X 轴立起来 */
+      if (!d) continue;
+      const rr = (sp.boxHalf || sp.half) * (0.72 + h1(i * 6.3) * 0.18);
+      const ang = h1(i * 8.1 + 7.7) * Math.PI * 2;
+      const px = sp.x + Math.cos(ang) * rr, pz = sp.z + Math.sin(ang) * rr;
+      /* 立管底在屋顶，顶部在楼顶上方 */
+      const wrap = new THREE.Group();
+      wrap.position.set(px, (sp.boxTop || sp.top) + d.h * 0.5 + 0.01, pz);
+      wrap.rotation.y = h1(i * 4.9) * Math.PI * 2;
+      wrap.add(d.wrap);
+      wrap.userData.isDetail = true;
+      nightify(wrap, 'cyb', 0, false);
+      if (detailBlocked(wrap)) { skipped++; }
+      else { cityNightGroup.add(wrap); cnt.pipe++; }
+    }
+  }
+
+  /* ---------- ④ 楼顶扁平天线：细高杆 ---------- */
+  const antProto = P[CYB_DETAIL.antenna];
+  if (antProto) {
+    for (let i = 0; i < N; i++) {
+      const sp = nightSpots[i];
+      if (h1(i * 13.7 + 5.5) > 0.45) continue;
+      const h = 1.10 + h1(i * 6.9) * 0.90;
+      const d = makeDetail(antProto, h, -Math.PI / 2, 0);   /* Z 轴立起来 */
+      if (!d) continue;
+      const rr = (sp.boxHalf || sp.half) * (0.20 + h1(i * 9.3) * 0.35);
+      const ang = h1(i * 2.3 + 8.9) * Math.PI * 2;
+      const wrap = new THREE.Group();
+      wrap.position.set(sp.x + Math.cos(ang) * rr, (sp.boxTop || sp.top) + d.h * 0.5 + 0.01, sp.z + Math.sin(ang) * rr);
+      wrap.rotation.y = h1(i * 3.1) * Math.PI * 2;
+      wrap.add(d.wrap);
+      wrap.userData.isDetail = true;
+      nightify(wrap, 'cyb', 0, false);
+      if (detailBlocked(wrap)) { skipped++; }
+      else { cityNightGroup.add(wrap); cnt.ant++; }
+    }
+  }
+
+  /* ---------- ⑤ 屋顶支撑梁：横铺在楼顶边缘 ---------- */
+  const beamProto = P[CYB_DETAIL.support];
+  if (beamProto) {
+    for (let i = 0; i < N; i++) {
+      const sp = nightSpots[i];
+      if (h1(i * 17.3 + 6.7) > 0.40) continue;
+      const len = Math.min(sp.half * 1.7, 2.6);
+      const d = makeDetail(beamProto, len, 0, 0);
+      if (!d) continue;
+      const t = h1(i * 5.7 + 2.3);
+      /* 贴着楼顶一侧边缘 */
+      const off = (sp.boxHalf || sp.half) * 0.62;
+      const ang = (Math.floor(t * 4) / 4) * Math.PI * 2 + Math.PI / 4;
+      const wrap = new THREE.Group();
+      wrap.position.set(sp.x + Math.cos(ang) * off, (sp.boxTop || sp.top) + d.h * 0.5 + 0.02, sp.z + Math.sin(ang) * off);
+      wrap.rotation.y = ang + Math.PI / 2;
+      wrap.add(d.wrap);
+      wrap.userData.isDetail = true;
+      nightify(wrap, 'cyb', 0, false);
+      if (detailBlocked(wrap)) { skipped++; }
+      else { cityNightGroup.add(wrap); cnt.beam++; }
+    }
+  }
+
+  console.info('[夜景] 精细结构 · 缆线 ' + cnt.cable + ' · 舱门 ' + cnt.door +
+               ' · 立管 ' + cnt.pipe + ' · 天线 ' + cnt.ant + ' · 支撑梁 ' + cnt.beam +
+               (skipped ? ' · 避让丢弃 ' + skipped : ''));
+}
+
 function buildNightCity() {
   if (nightCityStarted) return;
   nightCityStarted = true;
@@ -3704,6 +3900,7 @@ function buildNightCity() {
     const urls = [];
     for (const b of NIGHT_BODIES) urls.push(b.u);
     for (const k in CYB_ROOF) urls.push(CYB_ROOF[k]);
+    for (const k in CYB_DETAIL) urls.push(CYB_DETAIL[k]);
     urls.push(CYB_STREET);
 
     Promise.all(urls.map(u => loader.loadAsync(u).then(g => [u, g.scene]).catch(() => [u, null])))
@@ -3739,10 +3936,26 @@ function buildNightCity() {
             wrap.userData.isBody = true;
             cityNightGroup.add(wrap);
 
+            /* 旋转后的真实世界 AABB：精细结构避让必须用它，不能用旋转前的 half */
+            let boxHx = Math.max(fit.w, fit.d) * 0.5;
+            let boxHz = boxHx;
+            let boxTop = fit.h;
+            try {
+              wrap.updateMatrixWorld(true);
+              const wbb = new THREE.Box3().setFromObject(wrap);
+              boxHx = (wbb.max.x - wbb.min.x) * 0.5;
+              boxHz = (wbb.max.z - wbb.min.z) * 0.5;
+              boxTop = wbb.max.y;
+            } catch (e) {}
+            const boxHalf = Math.max(boxHx, boxHz);
+
             const spot = {
               x: cx, z: cz, rot: rot,
               half: Math.max(fit.w, fit.d) * 0.5,
               top: fit.h,
+              boxHalf: boxHalf, boxHx: boxHx, boxHz: boxHz, boxTop: boxTop,
+              boxAABB: { x0: cx - boxHx, x1: cx + boxHx, y0: 0, y1: boxTop,
+                         z0: cz - boxHz, z1: cz + boxHz },
               w: fit.w, d: fit.d,
               slot: slot,
             };
@@ -3818,6 +4031,7 @@ function buildNightCity() {
 
         console.info('[夜景] 赛博楼群 ' + nightSpots.length + ' 栋（平台+摩天楼）· ' +
                      propN + ' 件楼顶配件 · ' + lightN + ' 盏街灯');
+        buildNightDetails(P);
         buildSigns();
       });
   });
