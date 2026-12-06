@@ -3446,12 +3446,27 @@ const NEON = {
 const NIGHT_MAT = new Map();      /* pack|sig|slot -> 材质 */
 
 function nightMaterial(pack, baseMat, slot) {
-  const key = pack + '|' + matSignature(pack, baseMat) + '|' + slot;
+  const nm = (baseMat && baseMat.name) ? String(baseMat.name) : '';
+  const key = pack + '|' + matSignature(pack, baseMat) + '|' + nm + '|' + slot;
   const hit = NIGHT_MAT.get(key);
   if (hit) return hit;
   const m = (baseMat && typeof baseMat.clone === 'function') ? baseMat.clone() : null;
   if (!m) return baseMat;
-  if (m.map) m.emissiveMap = m.map;        /* ★ 窗户亮处发光最强 */
+
+  /* ★ 只有「带贴图的招牌面」和「少量高光部件」才自发光。
+     赛博模型绝大多数材质没有贴图（LightGrey/Grey/Black 等纯色），
+     给它们上满强度霓虹 emissive 会整块发白 —— 这是之前"变白"的原因。 */
+  const isSign   = !!(m.map);
+  /* LightGrey / Grey / DarkGrey / Black 是结构主色（大面积），一律不发光；
+     只有 Orange / MetalLight / Screen / Light 这些点缀件才轻微自发光 */
+  const isAccent = !isSign && /^(Orange|MetalLight|Screen|Light)$/i.test(nm);
+
+  m.__emisK = isSign ? 1.00 : (isAccent ? 0.30 : 0.00);
+  m.__neon  = isSign;
+  m.__baseRGB = (m.color && typeof m.color.r === 'number')
+    ? [m.color.r, m.color.g, m.color.b] : [1, 1, 1];
+
+  if (isSign && m.map) m.emissiveMap = m.map;
   const _pal = NEON[NIGHT.mood || 'light'] || NEON.light;
   if (m.emissive && m.emissive.setHex) m.emissive.setHex(_pal[slot % NEON_N]);
   m.emissiveIntensity = 0;
@@ -4063,11 +4078,22 @@ function updateNight(dt) {
 
   /* ---- 脉动强度（每帧） ---- */
   const pulse = neonPulse(kind, NIGHT.time, AVG.loud);
-  const inten = pulse * NIGHT.t * 1.45;
-  for (const m of NIGHT_MAT.values()) m.emissiveIntensity = inten;
+  const inten = pulse * NIGHT.t * 0.85;        /* 整体调暗：原 1.45 太亮 */
+  for (const m of NIGHT_MAT.values()) {
+    const k = (m.__emisK || 0);
+    if (k <= 0) { m.emissiveIntensity = 0; continue; }
+    if (m.__neon) {
+      if (m.emissive && m.emissive.setHex) m.emissive.setHex(pal[m.__slot % NEON_N]);
+    } else if (m.emissive && m.__baseRGB) {
+      /* 高光部件用它自己的底色发光（橙色就发橙光，不会变白） */
+      if (m.emissive.setRGB) m.emissive.setRGB(m.__baseRGB[0], m.__baseRGB[1], m.__baseRGB[2]);
+      else if (m.emissive.set) m.emissive.set(m.__baseRGB[0], m.__baseRGB[1], m.__baseRGB[2]);
+    }
+    m.emissiveIntensity = inten * k;
+  }
 
   /* ---- 赛博招牌：颜色跟随情绪调色板，亮度跟随脉动 ---- */
-  const signInten = (0.70 + 0.95 * pulse) * NIGHT.t * 3.4;
+  const signInten = (0.55 + 0.70 * pulse) * NIGHT.t * 1.75;
   for (let k = 0; k < SIGN_MATS.length; k++) {
     const m = SIGN_MATS[k];
     if (!m) continue;
@@ -4088,8 +4114,8 @@ function updateNight(dt) {
     }
   }
   sun.intensity  = mix(2.20, 0.24);
-  hemi.intensity = mix(0.85, 0.32);
-  fill.intensity = mix(0.38, 0.12);
+  hemi.intensity = mix(0.85, 0.46);
+  fill.intensity = mix(0.38, 0.20);
   exposureBase   = mix(0.98, 1.08);
   if (typeof scene.backgroundIntensity === 'number') {
     scene.backgroundIntensity = SKY_BG * mix(2.10, 0.16);
