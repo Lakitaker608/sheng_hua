@@ -884,6 +884,9 @@ function resetCityTone() {
 }
 
 let smoke = null, smokeAmt = 0;
+/* 烟雾强制开关：null = 自动（有音频且基调未定才放）
+   1 = 强制开、0 = 强制关。供控制台 __smoke() 调试用 */
+let smokeForce = null;
 
 function makeSmokeTexture() {
   try {
@@ -934,7 +937,9 @@ function buildSmoke() {
 
 function updateSmoke(dt, tsec) {
   if (!smoke) return;
-  const want = (audioLive() && !TONE.ready) ? 1 : 0;
+  /* 自动：有音频 且 基调还没定 -> 放烟；smokeForce 不为 null 时强制覆盖 */
+  const autoWant = (audioLive() && !TONE.ready) ? 1 : 0;
+  const want = (smokeForce === null) ? autoWant : smokeForce;
   smokeAmt += (want - smokeAmt) * (1 - Math.exp(-dt * 3));
   smoke.visible = smokeAmt > 0.01;
   smoke.material.opacity = smokeAmt * (0.30 + 0.55 * AVG.loud);
@@ -1141,8 +1146,26 @@ function __toneInfo() {
   console.info('[调试] TONE.ready=' + TONE.ready + ' ver=' + TONE.ver +
                ' bright=' + TONE.bright.toFixed(2) + ' tonal=' + TONE.tonal.toFixed(2) +
                ' weight=' + TONE.weight.toFixed(2) + ' CITY_TINT=' + CITY_TINT +
+               ' 烟雾=' + (smokeForce === null ? '自动' : ('强制' + (smokeForce ? '开' : '关'))) +
+               ' 烟雾量=' + smokeAmt.toFixed(2) + ' 可见=' + (smoke && smoke.visible) +
                ' 已上色于 ver=' + cityTintVer);
 }
+/* 烟雾强制开关（调试用，不影响配色）：
+     __smoke(1)     强制开烟
+     __smoke(0)     强制关烟
+     __smoke()      恢复自动 */
+function __smoke(on) {
+  if (on === undefined || on === null) {
+    smokeForce = null;
+    console.info('[调试] 烟雾恢复自动');
+  } else {
+    smokeForce = on ? 1 : 0;
+    console.info('[调试] 烟雾强制' + (on ? '开' : '关'));
+  }
+  return smokeForce;
+}
+globalThis.__smoke = __smoke;
+
 globalThis.__tone = __tone;
 globalThis.__toneOff = __toneOff;
 globalThis.__toneInfo = __toneInfo;
