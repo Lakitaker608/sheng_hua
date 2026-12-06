@@ -405,6 +405,19 @@ function syncFileUI() {
   if (lb) lb.classList.toggle('on', fileLoop);
   updateFileProgress();
 }
+/* 播放结束：把「基调/天气/配色」全部交还给默认状态，避免雨一直下不停 */
+function handlePlaybackEnd() {
+  srcMode = 'demo';
+  TONE.ready = false;
+  TONE.t = 0;
+  TONE.ver++;
+  LIVE_TONE.bright = LIVE_TONE.tonal = LIVE_TONE.weight = 0.5;
+  liveTinted = false;
+  penArch = null;
+  RIPPLES.length = 0;
+  console.info('[结束] 播放结束 · 天气回落');
+}
+
 function stopFileSrc() {
   if (!fileSrc) return;
   fileSrc.onended = null;
@@ -438,6 +451,7 @@ async function playFile() {
     if (fileLoop) return;
     fileRun = false;
     fileOff = fileBuf.duration;
+    handlePlaybackEnd();
     syncFileUI();
   };
   fileT0 = audioCtx.currentTime - fileOff;
@@ -2963,7 +2977,7 @@ const WX_CORNERS = {
 /* 当前环境状态（平滑趋近目标） */
 const WX = {
   near: 62, far: 310, sun: 1.85, hemi: 0.62, fill: 0.28,
-  expo: 0.96, sky: 2.60, rain: 0, wind: 0.25,
+  expo: 0.96, sky: 2.60, rain: 0, wind: 0.25, wet: 0,
   fogCol: new THREE.Color(0xC6C6BC),
   sunCol: new THREE.Color(0xFFF4E2),
   ready: false,
@@ -3077,19 +3091,87 @@ function updateRain(dt, amount, wind) {
 }
 
 /* 每帧更新自然风环境 */
+/* 无基调时的默认天气（晴） */
+/* ---------- 积水 ---------- */
+let puddles = null;
+const PUD_N = 28;
+
+function buildPuddles() {
+  if (puddles) return;
+  const geo = new THREE.CircleGeometry(1, 16);
+  if (geo.rotateX) geo.rotateX(-Math.PI / 2);
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x2E3D4A, roughness: 0.08, metalness: 0.60,
+    transparent: true, opacity: 0, depthWrite: false,
+  });
+  puddles = new THREE.InstancedMesh(geo, mat, PUD_N);
+  puddles.receiveShadow = false;
+  puddles.castShadow = false;
+  puddles.visible = false;
+
+  const m4 = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const pos = new THREE.Vector3();
+  const scl = new THREE.Vector3();
+  const YAXIS = new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i < PUD_N; i++) {
+    const a = h1(i * 1.9) * Math.PI * 2;
+    const r = 4.5 + h1(i * 3.3) * 9.5;
+    pos.set(Math.cos(a) * r, 0.024, Math.sin(a) * r);
+    q.setFromAxisAngle(YAXIS, h1(i * 5.1) * Math.PI * 2);
+    const sc = 0.60 + h1(i * 7.7) * 1.00;
+    scl.set(sc, 1, sc * (0.65 + h1(i * 9.1) * 0.70));
+    m4.compose(pos, q, scl);
+    puddles.setMatrixAt(i, m4);
+  }
+  puddles.instanceMatrix.needsUpdate = true;
+  root.add(puddles);
+  console.info('[天气] 积水 ' + PUD_N + ' 处');
+}
+
+/* ---------- 闪电 ---------- */
+let flash = 0, nextFlash = 5;
+
+function updateLightning(dt, rain) {
+  if (mode !== 'nature') { flash = 0; return; }
+  if (rain > 0.45) {
+    nextFlash -= dt;
+    if (nextFlash <= 0) {
+      flash = 0.80 + Math.random() * 0.40;
+      nextFlash = 1.6 + Math.random() * 4.0;
+      console.info('[天气] 闪电');
+    }
+  } else if (flash < 0.01) {
+    nextFlash = 2.5 + Math.random() * 3.0;
+  }
+  flash *= Math.exp(-dt * 8);
+  if (flash > 0.01) {
+    sun.intensity += flash * 3.4;
+    if (typeof scene.backgroundIntensity === 'number') {
+      scene.backgroundIntensity += flash * 2.6;
+    }
+  }
+}
+
+function defaultWeatherTarget() {
+  const c = WX_CORNERS.clear;
+  return {
+    near: c.near, far: c.far, sun: c.sun, hemi: c.hemi, fill: c.fill,
+    expo: c.expo, sky: c.sky, rain: 0, wind: c.wind,
+    fogCol: new THREE.Color(c.fog), sunCol: new THREE.Color(c.sunCol),
+  };
+}
+
 function updateNatureWeather(dt) {
   if (mode !== 'nature') {
-    /* 离开自然风：把雨收掉，环境交回 setMode 的默认值 */
     updateRain(dt, 0, 0);
     return;
   }
   buildRain();
-  if (!TONE.ready) {
-    updateRain(dt, 0, 0.25);
-    return;
-  }
+  buildPuddles();
 
-  const T = natureWeatherTarget();
+  /* 基调未定（含播放结束）-> 平滑回到晴 */
+  const T = TONE.ready ? natureWeatherTarget() : defaultWeatherTarget();
   const k = 1 - Math.exp(-dt / 1.6);      /* 1.6s 平滑过渡，天气不会突跳 */
 
   WX.near += (T.near - WX.near) * k;
@@ -3116,7 +3198,23 @@ function updateNatureWeather(dt) {
   exposureBase   = WX.expo;
   scene.backgroundIntensity = SKY_BG * WX.sky;
 
+  /* ---- 积水：雨越大地面越湿 ---- */
+  WX.wet += (WX.rain - WX.wet) * (1 - Math.exp(-dt / 2.2));
+  const gm = ensureGrassMat();
+  if (gm) {
+    if (gm.roughness !== undefined) gm.roughness = 1 - 0.62 * WX.wet;
+    if (gm.metalness !== undefined) gm.metalness = 0.0;
+    if (gm.color && gm.color.setRGB) {
+      gm.color.setRGB(1 - 0.20 * WX.wet, 1 - 0.18 * WX.wet, 1 - 0.10 * WX.wet);
+    }
+  }
+  if (puddles) {
+    puddles.visible = WX.wet > 0.02;
+    if (puddles.material) puddles.material.opacity = WX.wet * 0.78;
+  }
+
   updateRain(dt, WX.rain, WX.wind);
+  updateLightning(dt, WX.rain);
 
   /* 天气切换时打一条日志 */
   const kind = natureWeatherKind();
