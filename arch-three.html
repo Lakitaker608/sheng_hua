@@ -1087,6 +1087,12 @@ function targetDrawCount(m) {
 
 const cityGroup = new THREE.Group();
 cityGroup.visible = false;
+/* 楼群分两组：白天用普通楼，夜景用高楼群，切换时只改 visible（不重建） */
+const cityDayGroup   = new THREE.Group();
+const cityNightGroup = new THREE.Group();
+cityNightGroup.visible = false;
+cityGroup.add(cityDayGroup);
+cityGroup.add(cityNightGroup);
 root.add(cityGroup);
 
 let cityReady = false;
@@ -2574,9 +2580,9 @@ function buildCity() {
             o.castShadow = false;
             o.receiveShadow = true;
           });
-          unifyTree(m, Z.base);        /* 材质共享：同包同参数只留一份 */
-          m.userData.nightSlot = Math.floor(h1(idx * 31.7 + n * 11.3) * 6);
-          cityGroup.add(m);
+          unifyTree(m, Z.base);
+          m.userData.nightSlot = Math.floor(h1(idx * 31.7 + n * 11.3) * NEON_N);
+          cityDayGroup.add(m);
         }).catch(e => console.warn('[建筑] ' + name, e && e.message));
 
         /* 工业厂房旁边留出设施点位（约一半） */
@@ -3444,7 +3450,8 @@ function nightMaterial(pack, baseMat, slot) {
   const m = (baseMat && typeof baseMat.clone === 'function') ? baseMat.clone() : null;
   if (!m) return baseMat;
   if (m.map) m.emissiveMap = m.map;        /* ★ 窗户亮处发光最强 */
-  if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
+  const _pal = NEON[NIGHT.mood || 'light'] || NEON.light;
+  if (m.emissive && m.emissive.setHex) m.emissive.setHex(_pal[slot % NEON_N]);
   m.emissiveIntensity = 0;
   m.needsUpdate = true;
   m.__slot = slot;
@@ -3473,23 +3480,66 @@ function neonPulse(kind, tt, loud) {
   return 0.74 + 0.26 * Math.sin(tt * 2.2);
 }
 
-function applyNightMaterials(on) {
-  NIGHT.applied = on;
-  for (const g of cityGroup.children) {
-    if (!g || !g.userData) continue;
-    const pack = g.userData.pack || 'com';
-    const slot = g.userData.nightSlot || 0;
-    g.traverse(o => {
-      if (!o.isMesh || !o.userData) return;
-      if (on) {
-        if (o.userData.baseMat) o.material = nightMaterial(pack, o.userData.baseMat, slot);
-      } else {
-        if (o.userData.dayMat) o.material = o.userData.dayMat;
-        else if (o.userData.baseMat) o.material = o.userData.baseMat;
+function updateNightVisibility() {
+  const ready = cityNightGroup.children.length > 0;
+  const showNight = nightOn && mode === 'city' && ready;
+  cityNightGroup.visible = showNight;
+  cityDayGroup.visible   = !showNight;
+  return showNight;
+}
+
+/* 夜景=重建一套高楼群（只在第一次开夜景时建，之后只切可见性） */
+const NIGHT_POOL = [
+  [KN_COM, 'building-skyscraper-a'], [KN_COM, 'building-skyscraper-b'],
+  [KN_COM, 'building-skyscraper-c'], [KN_COM, 'building-skyscraper-d'],
+  [KN_COM, 'building-skyscraper-e'],
+  [KN_COM, 'building-f'], [KN_COM, 'building-k'],
+  [KN_COM, 'building-m'], [KN_COM, 'building-n'],
+];
+let nightCityStarted = false;
+
+function buildNightCity() {
+  if (nightCityStarted) return;
+  nightCityStarted = true;
+  const loader = new GLTFLoader();
+  loadColormaps().then(() => {
+    let cnt = 0;
+    for (let i = GRID_LO; i <= GRID_HI; i++) {
+      for (let j = GRID_LO; j <= GRID_HI; j++) {
+        const cx = (i + 0.5) * GS, cz = (j + 0.5) * GS;
+        if (Math.abs(cx) < GS && Math.abs(cz) < GS) continue;
+        if (inViewCorridor(cx, cz)) continue;
+        if (h1(i * 13.1 + j * 7.3) > 0.60) continue;      /* 只保留 60% 格子 -> 更疏 */
+        if (h1(i * 3.7 + j * 5.1) > 0.84) continue;       /* 少量空地 */
+        const pick = NIGHT_POOL[Math.floor(h1(i * 17.3 + j * 23.9) * NIGHT_POOL.length) % NIGHT_POOL.length];
+        const rot  = (h1(i * 2.9 + j * 1.7) > 0.5 ? 0 : Math.PI / 2)
+                   + (h1(i * 5.3 + j * 3.1) - 0.5) * 0.16;
+        const sc   = 0.95 + h1(i * 4.7 + j * 8.3) * 0.38;   /* 0.95~1.33，比白天大 */
+        const slot = Math.floor(h1(i * 31.7 + j * 11.3) * NEON_N);
+        const pack = (pick[0] === KN_COM) ? 'com' : 'ind';
+        loader.loadAsync(pick[0] + pick[1] + '.glb').then(g => {
+          const m = g.scene;
+          m.position.set(cx, 0, cz);
+          m.rotation.y = rot;
+          m.scale.setScalar(sc);
+          if (!m.userData) m.userData = {};
+          m.userData.pack = pack;
+          m.userData.nightSlot = slot;
+          m.traverse(o => {
+            if (!o.isMesh) return;
+            o.castShadow = false;
+            o.receiveShadow = true;
+            if (!o.userData) o.userData = {};
+            o.userData.baseMat = o.material;
+            o.material = nightMaterial(pack, o.material, slot);
+          });
+          cityNightGroup.add(m);
+        }).catch(() => {});
+        cnt++;
       }
-    });
-  }
-  console.info('[夜景] ' + (on ? '开启 · 霓虹 ' + NIGHT_MAT.size + ' 份材质' : '关闭 · 还原白天材质'));
+    }
+    console.info('[夜景] 高楼群规划 ' + cnt + ' 栋（异步加载中）');
+  });
 }
 
 function updateNight(dt) {
@@ -3498,7 +3548,8 @@ function updateNight(dt) {
   NIGHT.t += (want - NIGHT.t) * (1 - Math.exp(-dt * 2.2));
 
   const on = NIGHT.t > 0.015;
-  if (on !== NIGHT.applied) applyNightMaterials(on);
+  if (nightOn && mode === 'city') buildNightCity();
+  const shown = updateNightVisibility();
   if (!on) return;
 
   /* ---- 情绪 -> 调色板（只在情绪切换时改颜色） ---- */
