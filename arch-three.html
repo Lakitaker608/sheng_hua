@@ -796,10 +796,10 @@ function fitToCanvas(px, pz, halfW, cellHalf) {
    base / max 受画布容量与 draw call 预算限制
    ========================================================== */
 /* ==========================================================
-   基调期：前 10 秒只听不画，累积音色特征，第 10 秒冻结成 TONE
+   基调期：前 8 秒只听不画，累积音色特征，第 8 秒冻结成 TONE
    —— 之后建筑「样式」由 TONE 决定并锁定，不再随音乐抖动
    ========================================================== */
-const TONE_SEC = 10;
+const TONE_SEC = 8;
 const TONE = { bright: 0.5, tonal: 0.5, weight: 0.5, energy: 0.5, ready: false, t: 0, ver: 0 };
 
 function resetTone() {
@@ -811,7 +811,7 @@ function resetTone() {
   liveTinted = false;
   LIVE_TONE.bright = LIVE_TONE.tonal = LIVE_TONE.weight = 0.5;
   /* 注意：这里刻意不调 resetCityTone() —— 保留上一次的配色，
-     等新基调测定完成后再平滑换过去，避免重绘后 10 秒`没颜色` */
+     等新基调测定完成后再平滑换过去，避免重绘后 8 秒`没颜色` */
   for (const p of PEN) if (p) { p.tinted = false; p.rippled = false; p.palK = 0; }
   RIPPLES.length = 0;
   for (const g of cityGroup.children) {
@@ -1415,7 +1415,7 @@ function rebuildPens() {
   const bH = easeBar(buildT, 0.10, 0.52);
   const k0 = avgScale();
 
-  /* 数量由平均响度决定；基调期（前 10 秒）不绘制 */
+  /* 数量由平均响度决定；基调期（前 8 秒）不绘制 */
   const N = (audioLive() && TONE.ready) ? targetDrawCount('city') : 0;
 
   const L = DRAW_LAYERS;
