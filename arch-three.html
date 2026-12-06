@@ -859,12 +859,19 @@ function applyCityTone() {
   const b = 1 + (c[2] - 1) * CITY_TINT;
 
   let n = 0;
-  cityGroup.traverse(o => {
-    if (o.isMesh && o.material && o.material.color && o.material.color.setRGB) {
-      o.material.color.setRGB(r, g, b);
-      n++;
+  if (SHARED_MAT.size > 0) {
+    /* 材质已共享：直接改共享材质，一次到位 */
+    for (const mm of SHARED_MAT.values()) {
+      if (mm.color && mm.color.setRGB) { mm.color.setRGB(r, g, b); n++; }
     }
-  });
+  } else {
+    cityGroup.traverse(o => {
+      if (o.isMesh && o.material && o.material.color && o.material.color.setRGB) {
+        o.material.color.setRGB(r, g, b);
+        n++;
+      }
+    });
+  }
   console.info('[配色] 背景建筑按基调上色 ' + n + ' 个材质 · ' +
                r.toFixed(3) + '/' + g.toFixed(3) + '/' + b.toFixed(3));
 }
@@ -872,12 +879,18 @@ function applyCityTone() {
 /* 基调重测时把背景建筑颜色恢复成原色 */
 function resetCityTone() {
   let n = 0;
-  cityGroup.traverse(o => {
-    if (o.isMesh && o.material && o.material.color && o.material.color.setRGB) {
-      o.material.color.setRGB(1, 1, 1);
-      n++;
+  if (SHARED_MAT.size > 0) {
+    for (const mm of SHARED_MAT.values()) {
+      if (mm.color && mm.color.setRGB) { mm.color.setRGB(1, 1, 1); n++; }
     }
-  });
+  } else {
+    cityGroup.traverse(o => {
+      if (o.isMesh && o.material && o.material.color && o.material.color.setRGB) {
+        o.material.color.setRGB(1, 1, 1);
+        n++;
+      }
+    });
+  }
   cityTintVer = -1;
   cityTintN   = -1;
   if (n) console.info('[配色] 背景建筑恢复原色 ' + n + ' 个材质');
@@ -2270,14 +2283,55 @@ function buildIndustrialProps(loader, spots) {
         if (o.isMesh) {
           o.castShadow = false;
           o.receiveShadow = true;
-          if (o.material) o.material.envMapIntensity = 0;
         }
       });
+      unifyTree(m, 'ind');          /* 材质共享 */
       cityGroup.add(m);
     }).catch(() => {});
     cnt++;
   }
   console.info('[工业设施] ' + cnt + ' 个（烟囱/储罐/集装箱/风车）');
+}
+
+/* ==========================================================
+   共享材质：同一个 Kenney 包里「渲染参数相同」的材质只保留一份
+   原来每栋楼都是 GLTFLoader 独立加载 -> 每栋都有自己的材质，
+   而且 colormap.png 也会被重复解码一份（512x512x4 ≈ 1MB/份），
+   154 栋 ≈ 190 份材质 + 190 份贴图 ≈ 近 200MB 显存浪费。
+   合并后：每包 1~2 份材质 + 1 份贴图。
+   注意：背景建筑的模型 / 位置 / 分区完全不变，只换材质引用。
+   ========================================================== */
+const SHARED_MAT = new Map();
+
+function matSignature(pack, m) {
+  return pack + '|' + (m.name || '') + '|' + (m.side | 0) + '|' +
+         (m.transparent ? 1 : 0) + '|' + (+m.opacity || 1).toFixed(2) + '|' +
+         (+m.alphaTest || 0).toFixed(2) + '|' + (m.vertexColors ? 1 : 0) + '|' +
+         (m.depthWrite === false ? 0 : 1);
+}
+
+function unifyMaterial(pack, mat) {
+  if (!mat) return mat;
+  const key = matSignature(pack, mat);
+  const hit = SHARED_MAT.get(key);
+  if (hit) return hit;
+
+  /* 首次遇到这个参数组合 -> 收编为共享材质，顺手修正 Kenney 的 metalness=1 问题 */
+  mat.envMapIntensity = 0;
+  if (mat.metalness !== undefined && mat.metalness > 0.5) {
+    mat.metalness = 0.0;
+    mat.roughness = 1.0;
+  }
+  mat.needsUpdate = true;
+  SHARED_MAT.set(key, mat);
+  return mat;
+}
+
+function unifyTree(root3d, pack) {
+  if (!root3d) return;
+  root3d.traverse(o => {
+    if (o.isMesh && o.material) o.material = unifyMaterial(pack, o.material);
+  });
 }
 
 function buildCity() {
@@ -2335,11 +2389,8 @@ function buildCity() {
             if (!o.isMesh) return;
             o.castShadow = false;
             o.receiveShadow = true;
-            if (o.material) {
-              o.material.envMapIntensity = 0;
-              o.material.needsUpdate = true;
-            }
           });
+          unifyTree(m, Z.base);        /* 材质共享：同包同参数只留一份 */
           cityGroup.add(m);
         }).catch(e => console.warn('[建筑] ' + name, e && e.message));
 
@@ -2432,6 +2483,10 @@ function buildCity() {
 
   console.info('[城市] ' + idx + ' 街区 · 核心 ' + zc.core + ' / 商业 ' + zc.commercial +
                ' / 住宅 ' + zc.residential + ' / 工业 ' + zc.industrial);
+  setTimeout(() => {
+    console.info('[材质] 共享后 ' + SHARED_MAT.size + ' 份材质（原来每栋一份，约 ' +
+                 (idx + 29) + ' 份）');
+  }, 800);
 }
 
 
