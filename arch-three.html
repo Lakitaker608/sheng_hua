@@ -794,7 +794,8 @@ function resetTone() {
   TONE.t = 0;
   penArch = null;   // 基调重测 -> 建筑原型也重新选
   TONE.ver++;
-  if (typeof resetCityTone === 'function') resetCityTone();
+  /* 注意：这里刻意不调 resetCityTone() —— 保留上一次的配色，
+     等新基调测定完成后再平滑换过去，避免重绘后 10 秒`没颜色` */
   for (const p of PEN) if (p) p.tinted = false;
   for (const p of NATURE_PENS) if (p) p.tinted = false;
 }
@@ -1122,6 +1123,27 @@ function toneArchetype() {
   if (b < 0.5) return (t >= 0.5) ? 'A' : 'B';
   return (t >= 0.5) ? 'C' : 'D';
 }
+
+/* 调试钩子（控制台可直接调用）：
+     __tone(0.1, 0.1, 0.9)   暗+噪+重 -> 暖色，立刻生效
+     __tone(0.9, 0.9, 0.1)   亮+谐+轻 -> 冷色
+     __toneOff()             恢复原色
+     __toneInfo()            看当前基调与配色开关 */
+function __tone(b, t, w) {
+  TONE.ready = true; TONE.bright = b; TONE.tonal = t; TONE.weight = w; TONE.ver++;
+  applyCityTone();
+  console.info('[调试] 强制基调 bright=' + b + ' tonal=' + t + ' weight=' + w);
+}
+function __toneOff() { resetCityTone(); console.info('[调试] 背景建筑已恢复原色'); }
+function __toneInfo() {
+  console.info('[调试] TONE.ready=' + TONE.ready + ' ver=' + TONE.ver +
+               ' bright=' + TONE.bright.toFixed(2) + ' tonal=' + TONE.tonal.toFixed(2) +
+               ' weight=' + TONE.weight.toFixed(2) + ' CITY_TINT=' + CITY_TINT +
+               ' 已上色于 ver=' + cityTintVer);
+}
+globalThis.__tone = __tone;
+globalThis.__toneOff = __toneOff;
+globalThis.__toneInfo = __toneInfo;
 
 function h1(i) { const x = Math.sin(i * 127.1) * 43758.5453; return x - Math.floor(x); }
 
