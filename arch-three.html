@@ -799,6 +799,7 @@ function resetTone() {
   /* 注意：这里刻意不调 resetCityTone() —— 保留上一次的配色，
      等新基调测定完成后再平滑换过去，避免重绘后 10 秒`没颜色` */
   for (const p of PEN) if (p) { p.tinted = false; p.rippled = false; p.palK = 0; }
+  RIPPLES.length = 0;
   for (const g of cityGroup.children) {
     g.traverse(o => { if (o.isMesh && o.userData && o.userData.baseMat) o.material = o.userData.baseMat; });
   }
@@ -1461,8 +1462,10 @@ function rebuildPens() {
     /* 第一次被画出来时，把周边背景建筑也染成同色 */
     if (!p.rippled) {
       p.rippled = true;
-      const rn = rippleBackground(fit.x, fit.z, pk);
-      if (rn) console.info('[辐射] 绘制物 #' + i + ' -> ' + rn + ' 个背景材质');
+      /* 响度越大 -> 波覆盖越广（0.75~1.30 倍） */
+      const rmax = RIPPLE_R * (0.75 + 0.55 * AVG.loud);
+      RIPPLES.push({ x: fit.x, z: fit.z, k: pk, r: 0, max: rmax });
+      console.info('[辐射] 绘制物 #' + i + ' 发出颜色波（半径 ' + rmax.toFixed(1) + '）');
     }
 
     /* 裁剪面按「层序号 x 阈值」逐层上抬，每层厚度完全一致 */
@@ -2460,17 +2463,23 @@ function updatePalette(src) {
 }
 updatePalette(null);
 
-const RIPPLE_R = 7.6;
+const RIPPLE_R    = 12.0;    /* 基础辐射半径（约 3.75 个街区） */
+const RIPPLE_SEC  = 1.10;    /* 从 0 扩到最大半径所需时间 */
 
-function rippleBackground(px, pz, k) {
+/* 活跃的颜色波：{ x, z, k, r, max } */
+const RIPPLES = [];
+
+/* 把环带 [r0, r1] 内的背景建筑染成第 k 色（每帧只处理新扫到的一圈） */
+function rippleRing(px, pz, k, r0, r1) {
   const kids = cityGroup.children;
   if (!kids.length) return 0;
-  const r2 = RIPPLE_R * RIPPLE_R;
+  const a0 = r0 * r0, a1 = r1 * r1;
   let n = 0;
   for (const g of kids) {
     if (!g || !g.position) continue;
     const dx = g.position.x - px, dz = g.position.z - pz;
-    if (dx * dx + dz * dz > r2) continue;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < a0 || d2 > a1) continue;
     const pack = (g.userData && g.userData.pack) || 'com';
     g.traverse(o => {
       if (o.isMesh && o.userData && o.userData.baseMat) {
@@ -2480,6 +2489,25 @@ function rippleBackground(px, pz, k) {
     });
   }
   return n;
+}
+
+/* 每帧推进所有颜色波 */
+function updateRipples(dt) {
+  if (!RIPPLES.length) return;
+  const speedMul = 0.80 + 0.60 * AVG.loud;      /* 响度越大扩得越快 */
+  for (let i = RIPPLES.length - 1; i >= 0; i--) {
+    const rp = RIPPLES[i];
+    const r0 = rp.r;
+    rp.r += (rp.max / RIPPLE_SEC) * speedMul * dt;
+    const r1 = rp.r < rp.max ? rp.r : rp.max;
+    if (r1 > r0) rippleRing(rp.x, rp.z, rp.k, r0, r1);
+    if (rp.r >= rp.max) RIPPLES.splice(i, 1);
+  }
+}
+
+/* 立即按最大半径染一圈（备用） */
+function rippleBackground(px, pz, k) {
+  return rippleRing(px, pz, k, 0, RIPPLE_R);
 }
 
 function buildCity() {
@@ -2659,6 +2687,7 @@ function rebuildBuilding() {
   }
   applyCityTone();          // 基调落定时的一次性上色（无音频时生效）
   updateLiveTone(drawDt);   // 有音频时每帧实时上色（覆盖上面）
+  updateRipples(drawDt);    // 推进颜色波（向外扩散）
   /* 曝光 = 模基准 * 音频微调（0.94~1.06），避免过曝又保持起伏 */
   const expMul = 0.94 + 0.12 * Math.max(0, Math.min(1, (P.expo - 0.78) / 0.35));
   renderer.toneMappingExposure = exposureBase * expMul;
