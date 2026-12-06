@@ -866,7 +866,7 @@ function buildSmoke() {
   geo.setAttribute('position', new THREE.BufferAttribute(smokePos, 3));
   const mat = new THREE.PointsMaterial({
     size: 0.62, map: tex || null, transparent: true, depthWrite: false,
-    opacity: 0, blending: THREE.AdditiveBlending, color: 0xC9C2B2,
+    opacity: 0, blending: THREE.AdditiveBlending, color: 0xE8E4DC,
   });
   smoke = new THREE.Points(geo, mat);
   smoke.visible = false;
@@ -906,8 +906,10 @@ const DRAW_CFG = {
 };
 
 /* 相邻个体允许的最小半宽，防止数量上去后挤在一起 */
-const DRAW_LAYERS = 8;           // 逐层搭建：每栋分成 8 层
-const LAYER_SEC   = 0.09;        // 每层耗时约 90ms
+const DRAW_LAYERS = 8;           // 体量量化档数（高度/宽度/位置的档位）
+const LAYER_H     = 0.145;       // ★ 每层「世界高度」阈值：所有楼同厚，楼越高层数越多
+const LAYER_SEC   = 0.030;       // 每层耗时（搭一层给多久）
+const LAYER_MAX   = 40;          // 单栋最多层数（防止极高楼层数爆炸）
 
 const CITY_CELL_HALF   = 0.78;
 const NATURE_CELL_HALF = 0.72;
@@ -1221,7 +1223,7 @@ function buildPensForArch(arch) {
 }
 
 function buildPens() {
-  if (!TONE.ready) return;               // 基调未定先不加载
+  if (!TONE.ready) return;               // 曲子基调未定先不加载
   const arch = toneArchetype();
   if (penArch === arch) return;
   penArch = arch;
@@ -1232,49 +1234,47 @@ function rebuildPens() {
   const bH = easeBar(buildT, 0.10, 0.52);
   const k0 = avgScale();
 
-  /* 数量由平均响度决定（3 ~ 9）；没有真实音频时目标为 0，逐层拆掉 */
-  /* 基调期（前 10 秒）不绘制建筑 */
+  /* 数量由平均响度决定；基调期（前 10 秒）不绘制 */
   const N = (audioLive() && TONE.ready) ? targetDrawCount('city') : 0;
 
   const L = DRAW_LAYERS;
-  /* k0 / 位置也量化到 8 档：否则 AVG.loud 每帧微变会让整栋持续"呼吸" */
   const kQ   = Math.round(k0 * L) / L;
   const kPos = Math.round((0.80 + 0.30 * k0) * L) / L;
   const SH   = ARCH_SHAPE[penArch] || ARCH_SHAPE.C;
   const denom = Math.max(1, PEN_SLOTS.length - 1);
 
-  /* 体量只用「慢变量」，并量化到 8 档 —— 消除逐帧连续缩放造成的抽动 */
   const qH = Math.round((0.78 + 0.50 * AVG.pitch) * L) / L;
   const qW = Math.round((0.86 + 0.26 * AVG.flat)  * L) / L;
-
-  /* 每帧可推进的层数（一层约 90ms） */
-  const rate = Math.min(1, drawDt / (LAYER_SEC * L));   // 每层约 LAYER_SEC 秒
 
   for (let i = 0; i < PEN.length; i++) {
     const p = PEN[i];
     if (!p) continue;
     const slot = p.slot;
 
-    /* 该栋是否已进入施工序列 */
     const t0 = 0.08 + i * (0.54 / denom);
     const want = (i < N && buildT >= t0) ? 1 : 0;
 
-    /* build 按「层」推进，不连续插值 */
-    p.build = Math.max(0, Math.min(1, p.build + (want ? rate : -rate)));
-
-    const layers = Math.floor(p.build * L + 1e-6);
-    p.wrap.visible = layers > 0;
-    if (!p.wrap.visible) { p.clipPlane.constant = -1; continue; }
-
-    /* 整栋目标尺寸（量化后的慢变量） */
+    /* ---- 先算整栋目标尺寸（与建造进度无关） ---- */
     const h0 = slot.h * kQ * qH * SH.h * (0.35 + 0.65 * bH);
     const w0 = slot.w * kQ * qW * SH.w;
 
     const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, w0 / 2, CITY_CELL_HALF);
-    p.wrap.position.set(fit.x, 0, fit.z);
-
     const sy  = Math.max(0.001, (h0 * fit.vBoost) / p.rawH);
     const sxz = Math.max(0.001, (w0 * fit.hFactor) / p.rawW);
+    const topY = p.rawH * sy;
+
+    /* ---- 层数 = 整栋高度 / 每层阈值（楼越高层数越多） ---- */
+    /* 层数取整到最近，再把整栋高度等分 —— 避免顶层比其它层薄 */
+    const nLay  = Math.max(1, Math.min(LAYER_MAX, Math.round(topY / LAYER_H)));
+    const thick = topY / nLay;                        // 实际每层厚度（≈ LAYER_H）
+    const rate  = Math.min(1, drawDt / (LAYER_SEC * nLay));
+    p.build = Math.max(0, Math.min(1, p.build + (want ? rate : -rate)));
+
+    const layers = Math.floor(p.build * nLay + 1e-6);
+    p.wrap.visible = layers > 0;
+    if (!p.wrap.visible) { p.clipPlane.constant = -1; continue; }
+
+    p.wrap.position.set(fit.x, 0, fit.z);
     p.wrap.scale.set(sxz, sy, sxz);
 
     /* 基调定了之后，按音色给材质上一层色调（只做一次） */
@@ -1284,11 +1284,10 @@ function rebuildPens() {
       p.tinted = true;
     }
 
-    /* 逐层揭示：裁剪面高度 = 已完成层数 / 总层数 × 整栋世界高度 */
-    const topY = p.rawH * sy;
-    p.clipPlane.constant = (layers / L) * topY + 0.002;
+    /* 裁剪面按「层序号 x 阈值」逐层上抬，每层厚度完全一致 */
+    p.clipPlane.constant = layers * thick + 0.002;
 
-    p.wrap.rotation.y = i * 0.72;      // 固定朝向，不再随通量摆动
+    p.wrap.rotation.y = i * 0.72;
   }
 }
 
@@ -1307,7 +1306,7 @@ const NAT_GRASS  = ['grass', 'grass_large'];
 const NAT_FLOWER = ['flower_purpleA', 'flower_redA', 'flower_yellowA'];
 
 /* ==========================================================
-   行道树：沿道路两侧等间距排列（不再随机散布）
+   行道树：沿道路两侧等间距排列
    路宽 1.0，树心距路中线 0.66 —— 恰好落在路面边缘外，
    建筑已缩到 0.68~0.84 倍，腾出 0.31 空隙，不会穿模。
    用 InstancedMesh，96 棵只占 4 个 draw call。
@@ -2095,8 +2094,6 @@ function rebuildNaturePens() {
 
   const qH = Math.round((0.72 + 0.50 * AVG.pitch) * L) / L;
 
-  const rate = Math.min(1, drawDt / (LAYER_SEC * L));   // 每层约 LAYER_SEC 秒
-
   for (let i = 0; i < NATURE_PENS.length; i++) {
     const p = NATURE_PENS[i];
     if (!p) continue;
@@ -2105,32 +2102,37 @@ function rebuildNaturePens() {
     const t0 = 0.06 + i * (0.52 / denom);
     const want = (i < N && buildT >= t0) ? 1 : 0;
 
-    p.build = Math.max(0, Math.min(1, p.build + (want ? rate : -rate)));
-
-    const layers = Math.floor(p.build * L + 1e-6);
-    p.wrap.visible = layers > 0;
-    if (!p.wrap.visible) { p.clipPlane.constant = -1; continue; }
-
+    /* ---- 先算整栋目标尺寸 ---- */
     const h0 = sl.base * sl.s * kQ * qH * (0.35 + 0.65 * bH);
     const sy0 = Math.max(0.001, h0 / p.rawH);
     const halfW = (p.rawW || 1) * sy0 * 0.5;
 
     const fit = fitToCanvas(sl.x * kPos, sl.z * kPos, halfW, NATURE_CELL_HALF);
-    p.wrap.position.set(fit.x, 0, fit.z);
-
     const sy  = Math.max(0.001, sy0 * fit.vBoost);
     const sxz = Math.max(0.001, sy0 * fit.hFactor);
+    const topY = p.rawH * sy;
+
+    /* ---- 层数 = 整栋高度 / 每层阈值 ---- */
+    /* 层数取整到最近，再把整栋高度等分 —— 避免顶层比其它层薄 */
+    const nLay  = Math.max(1, Math.min(LAYER_MAX, Math.round(topY / LAYER_H)));
+    const thick = topY / nLay;                        // 实际每层厚度（≈ LAYER_H）
+    const rate  = Math.min(1, drawDt / (LAYER_SEC * nLay));
+    p.build = Math.max(0, Math.min(1, p.build + (want ? rate : -rate)));
+
+    const layers = Math.floor(p.build * nLay + 1e-6);
+    p.wrap.visible = layers > 0;
+    if (!p.wrap.visible) { p.clipPlane.constant = -1; continue; }
+
+    p.wrap.position.set(fit.x, 0, fit.z);
     p.wrap.scale.set(sxz, sy, sxz);
 
-    /* 基调定了之后，按音色给材质上一层色调（只做一次） */
     if (TONE.ready && !p.tinted && p.mats) {
       const c = toneTint();
       for (const mm of p.mats) if (mm.color && mm.color.setRGB) mm.color.setRGB(c[0], c[1], c[2]);
       p.tinted = true;
     }
 
-    const topY = p.rawH * sy;
-    p.clipPlane.constant = (layers / L) * topY + 0.002;
+    p.clipPlane.constant = layers * thick + 0.002;
 
     p.wrap.rotation.y = i * 0.9;
   }
