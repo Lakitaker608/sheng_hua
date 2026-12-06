@@ -1109,6 +1109,7 @@ const KN_CAR  = 'assets/kenney/cars/Models/GLB format/';
 const KN_NAT  = 'assets/kenney/nature/Models/GLTF format/';
 const KN_SUB  = 'assets/kenney/suburban/Models/GLB format/';
 const KN_SIGN = 'assets/quaternius/';          // Cyberpunk Signs by Quaternius
+const CYB     = 'assets/quaternius/cyberpunk/'; // Quaternius Cyberpunk Game Kit
 
 const GS = 3.2;                                   // 格距
 const GRID_LO = -5, GRID_HI = 4;                  // 10x10 街区（+-1.6 ... +-14.4）
@@ -3486,16 +3487,44 @@ function updateNightVisibility() {
   const showNight = nightOn && mode === 'city' && ready;
   cityNightGroup.visible = showNight;
   cityDayGroup.visible   = !showNight;
+  /* 夜景删去树木绿化（街道树/公园都在 natureGroup） */
+  if (typeof natureGroup !== 'undefined') natureGroup.visible = mode === 'city' && !showNight;
   return showNight;
 }
 
 /* 夜景=重建一套高楼群（只在第一次开夜景时建，之后只切可见性） */
-const NIGHT_POOL = [
-  [KN_COM, 'building-skyscraper-a'], [KN_COM, 'building-skyscraper-b'],
-  [KN_COM, 'building-skyscraper-c'], [KN_COM, 'building-skyscraper-d'],
-  [KN_COM, 'building-skyscraper-e'],
-  [KN_COM, 'building-f'], [KN_COM, 'building-k'],
-  [KN_COM, 'building-m'], [KN_COM, 'building-n'],
+/* ---- 夜景楼体：赛博平台为主 + 少量 Kenney 摩天楼做远景层次 ---- */
+const NIGHT_BODIES = [
+  { u: CYB + 'Cyberpunk Platform.glb',            k: 'cyb', hm: [1.05, 1.70], w: [1.95, 2.35] },
+  { u: CYB + 'Cyberpunk Platform-dHymLbsOMY.glb', k: 'cyb', hm: [0.90, 1.45], w: [1.90, 2.30] },
+  { u: CYB + 'Cyberpunk Platform-ctQ5CDmraQ.glb', k: 'cyb', hm: [0.72, 1.12], w: [1.95, 2.35] },
+  { u: CYB + 'Cyberpunk Platform-J3AJSwqmBJ.glb', k: 'cyb', hm: [1.00, 1.55], w: [2.00, 2.40] },
+  { u: KN_COM + 'building-skyscraper-a.glb',      k: 'com', hm: [1.25, 1.85], w: [1.55, 1.95] },
+  { u: KN_COM + 'building-skyscraper-c.glb',      k: 'com', hm: [1.25, 1.85], w: [1.55, 1.95] },
+  { u: KN_COM + 'building-skyscraper-e.glb',      k: 'com', hm: [1.25, 1.85], w: [1.55, 1.95] },
+];
+
+/* ---- 楼顶 / 街道配件（Quaternius） ---- */
+const CYB_ROOF = {
+  dish:    CYB + 'Antenna-OuHQCigiUR.glb',     /* 天线单元 */
+  ac:      CYB + 'Air Conditioner.glb',        /* 空调机组 */
+  acStack: CYB + 'Ac Stacked.glb',             /* 叠置空调 */
+  tank:    CYB + 'Tank.glb',                   /* 储罐 */
+  tv:      CYB + 'TV.glb',                     /* 卫星锅 */
+  tvTower: CYB + 'TV Tower.glb',               /* 电视塔 */
+  comp:    CYB + 'Computer Large.glb',         /* 大型机柜 */
+  light:   CYB + 'Light Square.glb',           /* 方形灯 */
+};
+const CYB_STREET = CYB + 'Streetlight.glb';    /* 路灯（Z 朝上，需立起） */
+
+/* ---- 搭配套件：每栋楼按一种「主题」组合配件，避免乱堆 ---- */
+const ROOF_KITS = [
+  ['dish', 'ac', 'acStack'],            /* 通信塔 */
+  ['tvTower', 'tv', 'ac'],              /* 电视塔 */
+  ['tank', 'tank', 'acStack'],          /* 工业储罐 */
+  ['comp', 'ac', 'acStack'],            /* 机房 */
+  ['dish', 'tv', 'ac', 'light'],        /* 综合 */
+  ['ac', 'acStack'],                    /* 极简 */
 ];
 let nightCityStarted = false;
 
@@ -3531,7 +3560,7 @@ function buildSigns() {
   if (!nightSpots.length) return;
 
   const loader = new GLTFLoader();
-  loader.loadAsync(KN_SIGN + 'cyberpunk-signs.glb').then(g => {
+  loader.loadAsync(CYB + 'Cyberpunk Signs.glb').then(g => {
     const holder = g.scene.children[0] || g.scene;
     const signNodes = holder.children.slice();
     if (!signNodes.length) { console.warn('[夜景] 招牌模型为空'); return; }
@@ -3559,14 +3588,12 @@ function buildSigns() {
       } catch (e) {}
       const maxO = Math.max(ox, oy, oz);
 
-      /* 尺寸上限：不能超过「本楼到格子边界」再减一点，避免顶到隔壁楼 */
-      const maxByNeighbor = Math.max(0.85, GS * 0.90 - sp.half * 2 - 0.25);
-      const target = Math.max(0.85, Math.min(maxByNeighbor, 1.45 + h1(i * 5.7 + 4.3) * 1.15));
+      /* 楼顶广告牌：架在楼顶配件之上
+         横向半宽必须 < (格距 - 最大楼半径) ≈ 1.75，才保证不碰到邻楼 */
+      const target = Math.max(0.95, Math.min(2.10, 1.15 + h1(i * 5.7 + 4.3) * 1.00));
       const f = target / maxO;
-
-      /* 缩放后的实际尺寸 -> 避让偏移用真实尺寸算，保证不穿模 */
       const sw = ox * f, sh = oy * f, sd = oz * f;
-      const radialHalf = Math.max(sw, sd) * 0.5;
+      if (Math.max(sw, sd) * 0.5 > GS - 1.45 - 0.12) { clipped++; return; }
 
       const wrap = new THREE.Group();
       wrap.add(clone);
@@ -3576,19 +3603,13 @@ function buildSigns() {
       const faceRot = Math.atan2(sp.x, sp.z) + (h1(i * 8.9 + 5.3) - 0.5) * 0.5;
       wrap.rotation.y = faceRot;
 
-      /* 贴在楼体外侧：偏移 = 楼半径 + 招牌径向半厚 + 余量 */
-      const offset = sp.half + radialHalf + 0.07;
-      /* 若格子装不下（楼太宽），直接跳过，宁缺不穿模 */
-      if (offset + radialHalf > GS * 0.98) { clipped++; return; }
-
-      const yTop = Math.max(0.85, sp.top - sh * 0.5 - 0.20);
-      const yBot = 0.75;
-      const py = yBot + h1(i * 6.1 + 8.7) * Math.max(0, yTop - yBot);
-
+      /* 立在楼顶：水平落在楼顶范围内，竖向抬到配件上方 */
+      const ro = sp.half * 0.42;
+      const ra = h1(i * 12.7 + 3.3) * Math.PI * 2;
       wrap.position.set(
-        sp.x + Math.sin(faceRot) * offset,
-        py,
-        sp.z + Math.cos(faceRot) * offset
+        sp.x + Math.cos(ra) * ro,
+        sp.top + 0.95 + sh * 0.5,
+        sp.z + Math.sin(ra) * ro
       );
 
       const slot = Math.floor(h1(i * 11.7 + 9.1) * NEON_N);
@@ -3604,6 +3625,7 @@ function buildSigns() {
         }
       });
 
+      wrap.userData.isSign = true;
       cityNightGroup.add(wrap);
       placed++;
     });
@@ -3614,67 +3636,190 @@ function buildSigns() {
   }).catch(e => console.warn('[夜景] 招牌加载失败', e && e.message));
 }
 
+/* ---------- 几何辅助 ---------- */
+const _m3 = new THREE.Vector3();
+function measureOf(obj) {
+  obj.updateMatrixWorld(true);
+  const bb = new THREE.Box3().setFromObject(obj);
+  const sz = new THREE.Vector3();
+  bb.getSize(sz);
+  return { bb, sz };
+}
+
+/* 楼体：按占地归一化到 targetW，底部对齐 y=0；再乘竖向拉伸 hMul */
+function fitBody(protoScene, targetW, hMul) {
+  const c = protoScene.clone(true);
+  const { bb, sz } = measureOf(c);
+  const foot = Math.max(sz.x, sz.z) || 1;
+  const f  = targetW / foot;
+  const fh = f * hMul;
+  bb.getCenter(_m3);
+  c.position.set(-_m3.x, -bb.min.y, -_m3.z);
+  const wrap = new THREE.Group();
+  wrap.add(c);
+  wrap.scale.set(f, fh, f);
+  return { wrap, w: sz.x * f, h: sz.y * fh, d: sz.z * f };
+}
+
+/* 配件：自动判断 Y-up / Z-up；先摆正再测量，然后居中缩放
+   （顺序很重要：先居中再旋转会让旋转后的包围盒偏心，导致配件扎进楼里） */
+function fitProp(protoScene, targetH) {
+  const c = protoScene.clone(true);
+  let m = measureOf(c);
+  if (m.sz.z > m.sz.y * 1.6) {
+    c.rotation.x = -Math.PI / 2;      /* Z 朝上 -> 立起来 */
+    c.updateMatrixWorld(true);
+    m = measureOf(c);                 /* 摆正后重新测量 */
+  }
+  const bb = m.bb, sz = m.sz;
+  const maxDim = Math.max(sz.x, sz.y, sz.z) || 1;
+  /* 按最大维度归一化：保证任何方向都不超过 target，配件不会互相压叠 */
+  const f = targetH / maxDim;
+  bb.getCenter(_m3);
+  c.position.set(-_m3.x, -_m3.y, -_m3.z);   /* 摆正后居中 */
+  const wrap = new THREE.Group();
+  wrap.add(c);
+  wrap.scale.setScalar(f);
+  return { wrap, h: sz.y * f };               /* 摆正后 Y 就是高度 */
+}
+
+/* 给 wrap 内所有 mesh 换夜景发光材质 */
+function nightify(root, pack, slot, shadow) {
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    o.castShadow = !!shadow;
+    o.receiveShadow = true;
+    if (!o.userData) o.userData = {};
+    if (!o.userData.baseMat) o.userData.baseMat = o.material;
+    o.material = nightMaterial(pack, o.material, slot);
+  });
+}
+
 function buildNightCity() {
   if (nightCityStarted) return;
   nightCityStarted = true;
   const loader = new GLTFLoader();
+
   loadColormaps().then(() => {
-    const jobs = [];
-    for (let i = GRID_LO; i <= GRID_HI; i++) {
-      for (let j = GRID_LO; j <= GRID_HI; j++) {
-        const cx = (i + 0.5) * GS, cz = (j + 0.5) * GS;
-        if (Math.abs(cx) < GS && Math.abs(cz) < GS) continue;
-        if (inViewCorridor(cx, cz)) continue;
-        if (h1(i * 13.1 + j * 7.3) > 0.60) continue;
-        if (h1(i * 3.7 + j * 5.1) > 0.84) continue;
+    const urls = [];
+    for (const b of NIGHT_BODIES) urls.push(b.u);
+    for (const k in CYB_ROOF) urls.push(CYB_ROOF[k]);
+    urls.push(CYB_STREET);
 
-        const pick = NIGHT_POOL[Math.floor(h1(i * 17.3 + j * 23.9) * NIGHT_POOL.length) % NIGHT_POOL.length];
-        const rot  = (h1(i * 2.9 + j * 1.7) > 0.5 ? 0 : Math.PI / 2)
-                   + (h1(i * 5.3 + j * 3.1) - 0.5) * 0.16;
-        /* 比例：更瘦更高（水平 0.70~0.90，竖直 1.05~1.53）
-           -> 楼间空隙更大，招牌有地方放，也更有摩天楼感 */
-        const scW = 0.70 + h1(i * 4.7 + j * 8.3) * 0.20;
-        const scH = 1.05 + h1(i * 6.1 + j * 2.9) * 0.48;
-        const slot = Math.floor(h1(i * 31.7 + j * 11.3) * NEON_N);
-        const pack = (pick[0] === KN_COM) ? 'com' : 'ind';
+    Promise.all(urls.map(u => loader.loadAsync(u).then(g => [u, g.scene]).catch(() => [u, null])))
+      .then(pairs => {
+        const P = {};
+        for (const [u, sc] of pairs) if (sc) P[u] = sc;
 
-        /* 先登记位点，等模型加载完再回填真实尺寸 */
-        const spot = { x: cx, z: cz, half: 0.60, top: 2.0 };
-        nightSpots.push(spot);
+        /* ---------- 楼体 ---------- */
+        for (let i = GRID_LO; i <= GRID_HI; i++) {
+          for (let j = GRID_LO; j <= GRID_HI; j++) {
+            const cx = (i + 0.5) * GS, cz = (j + 0.5) * GS;
+            if (Math.abs(cx) < GS && Math.abs(cz) < GS) continue;
+            if (inViewCorridor(cx, cz)) continue;
+            if (h1(i * 13.1 + j * 7.3) > 0.58) continue;   /* 留些空地，楼更疏朗 */
 
-        jobs.push(loader.loadAsync(pick[0] + pick[1] + '.glb').then(g => {
-          const m = g.scene;
-          m.position.set(cx, 0, cz);
-          m.rotation.y = rot;
-          m.scale.set(scW, scH, scW);
-          if (!m.userData) m.userData = {};
-          m.userData.pack = pack;
-          m.userData.nightSlot = slot;
-          m.traverse(o => {
-            if (!o.isMesh) return;
-            o.castShadow = false;
-            o.receiveShadow = true;
-            if (!o.userData) o.userData = {};
-            o.userData.baseMat = o.material;
-            o.material = nightMaterial(pack, o.material, slot);
-          });
-          cityNightGroup.add(m);
-          /* 记录真实占地半径与楼顶高度，供招牌避让 */
-          try {
-            m.updateMatrixWorld(true);
-            const bb = new THREE.Box3().setFromObject(m);
-            spot.half = Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z) * 0.5;
-            spot.top  = bb.max.y;
-          } catch (e) {}
-        }).catch(() => null));
-      }
-    }
+            const def = NIGHT_BODIES[Math.floor(h1(i * 17.3 + j * 23.9) * NIGHT_BODIES.length) % NIGHT_BODIES.length];
+            const proto = P[def.u];
+            if (!proto) continue;
 
-    Promise.all(jobs).then(() => {
-      const avgHalf = nightSpots.reduce((a, p) => a + p.half, 0) / Math.max(1, nightSpots.length);
-      console.info('[夜景] 高楼群 ' + jobs.length + ' 栋就绪 · 平均占地半径 ' + avgHalf.toFixed(2) + ' / 格距 ' + GS);
-      buildSigns();
-    });
+            const tW  = def.w[0] + h1(i * 4.7 + j * 8.3) * (def.w[1] - def.w[0]);
+            const hMul = def.hm[0] + h1(i * 6.1 + j * 2.9) * (def.hm[1] - def.hm[0]);
+            const rot = (h1(i * 2.9 + j * 1.7) > 0.5 ? 0 : Math.PI / 2)
+                      + (h1(i * 5.3 + j * 3.1) - 0.5) * 0.20;
+
+            const fit = fitBody(proto, tW, hMul);
+            const slot = Math.floor(h1(i * 31.7 + j * 11.3) * NEON_N);
+            nightify(fit.wrap, def.k, slot, true);
+
+            const wrap = new THREE.Group();
+            wrap.position.set(cx, 0, cz);
+            wrap.rotation.y = rot;
+            wrap.add(fit.wrap);
+            wrap.userData.isBody = true;
+            cityNightGroup.add(wrap);
+
+            const spot = {
+              x: cx, z: cz, rot: rot,
+              half: Math.max(fit.w, fit.d) * 0.5,
+              top: fit.h,
+              w: fit.w, d: fit.d,
+              slot: slot,
+            };
+            nightSpots.push(spot);
+          }
+        }
+
+        /* ---------- 楼顶配件（主题套件） ---------- */
+        let propN = 0;
+        nightSpots.forEach((sp, idx) => {
+          const kit = ROOF_KITS[Math.floor(h1(idx * 3.7 + 5.1) * ROOF_KITS.length) % ROOF_KITS.length];
+          const cnt = Math.min(kit.length, 1 + Math.floor(h1(idx * 9.3 + 2.7) * 3));
+          for (let t = 0; t < cnt; t++) {
+            const key = kit[t];
+            const proto = P[CYB_ROOF[key]];
+            if (!proto) continue;
+            const targetH = 0.40 + h1(idx * 7.7 + t * 3.1) * 0.45;   /* 0.40~0.85 高（招牌在其上方） */
+            const fit = fitProp(proto, targetH);
+            if (!fit) continue;
+            /* 环形均布：cnt 件配件均匀撒在楼顶一圈，互不重叠 */
+            const a = (t + 0.5) / cnt * Math.PI * 2 + h1(idx * 11.3) * 0.9 + 0.4;
+            const rr = (cnt === 1) ? sp.half * 0.18 : Math.max(0.10, sp.half * 0.52);
+            const wrap = new THREE.Group();
+            wrap.position.set(
+              sp.x + Math.cos(a) * rr,
+              sp.top + fit.h * 0.5,
+              sp.z + Math.sin(a) * rr
+            );
+            wrap.rotation.y = h1(idx * 5.9 + t * 8.1) * Math.PI * 2;
+            wrap.add(fit.wrap);
+            wrap.userData.isProp = true;
+            nightify(wrap, 'cyb', sp.slot, false);
+            cityNightGroup.add(wrap);
+            propN++;
+          }
+        });
+
+        /* ---------- 街道赛博路灯（替代被删掉的绿化） ---------- */
+        let lightN = 0;
+        const lightProto = P[CYB_STREET];
+        if (lightProto) {
+          /* 放在道路中心线上：离最近楼中心 1.60，楼半宽 <=1.20，必然不穿模 */
+          for (const L of ROAD_LINES) {
+            for (let k = GRID_LO; k <= GRID_HI; k++) {
+              const tt = (k + 0.5) * GS;
+              {
+                for (const pair of [[L, tt], [tt, L]]) {
+                  if (h1(pair[0] * 3.1 + pair[1] * 7.7) > 0.50) continue;
+                  /* 离任何楼太近就跳过：分轴判定，与 AABB 重叠一致 */
+                  let tooClose = false;
+                  for (const sp2 of nightSpots) {
+                    const need = sp2.half + 0.32;
+                    if (Math.abs(pair[0] - sp2.x) < need && Math.abs(pair[1] - sp2.z) < need) {
+                      tooClose = true; break;
+                    }
+                  }
+                  if (tooClose) continue;
+                  const fit = fitProp(lightProto, 1.20);
+                  if (!fit) continue;
+                  const wrap = new THREE.Group();
+                  wrap.position.set(pair[0], fit.h * 0.5, pair[1]);
+                  wrap.rotation.y = h1(pair[0] * 1.7 + pair[1] * 4.9) * Math.PI * 2;
+                  wrap.add(fit.wrap);
+                  wrap.userData.isLamp = true;
+                  nightify(wrap, 'cyb', 0, false);
+                  cityNightGroup.add(wrap);
+                  lightN++;
+                }
+              }
+            }
+          }
+        }
+
+        console.info('[夜景] 赛博楼群 ' + nightSpots.length + ' 栋（平台+摩天楼）· ' +
+                     propN + ' 件楼顶配件 · ' + lightN + ' 盏街灯');
+        buildSigns();
+      });
   });
 }
 
