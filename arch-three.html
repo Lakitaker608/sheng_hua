@@ -3215,6 +3215,7 @@ function updateNatureWeather(dt) {
 
   updateRain(dt, WX.rain, WX.wind);
   updateLightning(dt, WX.rain);
+  updateBiome(dt);
 
   /* 天气切换时打一条日志 */
   const kind = natureWeatherKind();
@@ -3230,6 +3231,185 @@ function natureWeatherKind() {
   const b = TONE.bright, t = TONE.tonal;
   if (b < 0.5) return t >= 0.5 ? '雾' : '雷雨';
   return t >= 0.5 ? '晴' : '大风';
+}
+
+/* ==========================================================
+   生态转换（自然风）：草地 <-> 沙漠 + 花丛/仙人掌渐生
+   基调 明亮+谐 -> 繁花盛开；低频重+暗 -> 沙漠化
+   地面用「草/沙」两层 canvas 按 arid 混合，只重绘贴图不换材质
+   ========================================================== */
+const BIO = { arid: 0, bloom: 0 };
+
+function biomeTargets() {
+  const b = TONE.bright, t = TONE.tonal, w = TONE.weight;
+  const arid  = Math.max(0, Math.min(1, 0.65 * w + 0.45 * (1 - b) - 0.30));
+  const bloom = Math.max(0, Math.min(1, 0.60 * b + 0.55 * t - 0.22));
+  return { arid, bloom };
+}
+
+/* ---------- 地面双色贴图 ---------- */
+const BIO_S = 256;
+let bioCanvas = null, bioTex = null, bioGrassCv = null, bioSandCv = null, bioMix = -1;
+
+function bioRand(seed) {
+  let x = seed | 0;
+  return function () { x = (x * 1103515245 + 12345) & 0x7fffffff; return x / 0x7fffffff; };
+}
+
+function makeBioLayer(base, dark, light, seed) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = BIO_S;
+  const g = cv.getContext('2d');
+  if (!g) return null;
+  const rnd = bioRand(seed);
+  g.fillStyle = base;
+  g.fillRect(0, 0, BIO_S, BIO_S);
+  for (let i = 0; i < 110; i++) {
+    const x = rnd() * BIO_S, y = rnd() * BIO_S;
+    const w = 16 + rnd() * 48, h = 16 + rnd() * 48;
+    g.fillStyle = rnd() < 0.5 ? dark : light;
+    g.fillRect(x - w / 2, y - h / 2, w, h);
+  }
+  for (let i = 0; i < 2800; i++) {
+    const x = rnd() * BIO_S, y = rnd() * BIO_S;
+    const w = 1 + rnd() * 2, h = 1 + rnd() * 3;
+    g.fillStyle = rnd() < 0.55 ? dark : light;
+    g.fillRect(x, y, w, h);
+  }
+  return cv;
+}
+
+function buildBioTextures() {
+  if (bioTex) return;
+  bioGrassCv = makeBioLayer('#7EA24F', 'rgba(92,120,56,0.30)', 'rgba(166,198,118,0.26)', 1234);
+  bioSandCv  = makeBioLayer('#C9A46A', 'rgba(168,132,84,0.30)', 'rgba(226,204,158,0.26)', 1234);
+  if (!bioGrassCv || !bioSandCv) return;
+  bioCanvas = document.createElement('canvas');
+  bioCanvas.width = bioCanvas.height = BIO_S;
+  const g = bioCanvas.getContext('2d');
+  if (!g) return;
+  g.drawImage(bioGrassCv, 0, 0);
+  bioTex = new THREE.CanvasTexture(bioCanvas);
+  bioTex.wrapS = bioTex.wrapT = THREE.RepeatWrapping;
+  bioTex.repeat.set(48, 48);
+  bioTex.colorSpace = THREE.SRGBColorSpace;
+  if (renderer.capabilities) bioTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  bioMix = 0;
+  console.info('[生态] 地面生态贴图就绪（草/沙）');
+}
+
+function updateBioTexture(arid) {
+  if (!bioTex || !bioCanvas) return;
+  if (Math.abs(arid - bioMix) < 0.02) return;
+  bioMix = arid;
+  const g = bioCanvas.getContext('2d');
+  if (!g) return;
+  g.globalAlpha = 1;
+  g.clearRect(0, 0, BIO_S, BIO_S);
+  g.drawImage(bioGrassCv, 0, 0);
+  g.globalAlpha = arid;
+  g.drawImage(bioSandCv, 0, 0);
+  g.globalAlpha = 1;
+  bioTex.needsUpdate = true;
+}
+
+/* ---------- 散生对象（花 / 仙人掌） ---------- */
+const SCATTERS = [];
+
+function buildScatter(loader, cfg) {
+  const d = {
+    cfg: cfg, meshes: [],
+    pos: [], quat: [], scl: [], thr: [],
+  };
+  const YAXIS = new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i < cfg.n; i++) {
+    const a = h1(i * 1.37 + cfg.seed) * Math.PI * 2;
+    const r = cfg.minR + Math.sqrt(h1(i * 2.71 + cfg.seed)) * (cfg.maxR - cfg.minR);
+    d.pos.push(new THREE.Vector3(Math.cos(a) * r, cfg.y, Math.sin(a) * r));
+    const q = new THREE.Quaternion();
+    q.setFromAxisAngle(YAXIS, h1(i * 4.13 + cfg.seed) * Math.PI * 2);
+    d.quat.push(q);
+    d.scl.push(cfg.scale[0] + h1(i * 7.7 + cfg.seed) * (cfg.scale[1] - cfg.scale[0]));
+    d.thr.push(h1(i * 9.1 + cfg.seed));
+  }
+  SCATTERS.push(d);
+  loader.loadAsync(KN_NAT + cfg.model + '.glb').then(g => {
+    const parts = gltfParts(g.scene);
+    for (const p of parts) {
+      const im = new THREE.InstancedMesh(p.geo, p.mat, cfg.n);
+      im.castShadow = false;
+      im.receiveShadow = true;
+      im.frustumCulled = false;
+      im.visible = false;
+      cfg.parent.add(im);
+      d.meshes.push(im);
+    }
+  }).catch(e => console.warn('[生态] ' + cfg.model, e && e.message));
+}
+
+const _bm4 = new THREE.Matrix4();
+const _bv  = new THREE.Vector3();
+
+function updateScatter(d, amount) {
+  if (!d.meshes.length) return;
+  const on = amount > 0.02;
+  for (const im of d.meshes) im.visible = on;
+  if (!on) return;
+  const span = 1 - 0.72;                 /* 阈值范围，越小越齐刷刷 */
+  for (let i = 0; i < d.pos.length; i++) {
+    const thr = d.thr[i] * 0.72;
+    let g = (amount - thr) / 0.30;
+    g = g < 0 ? 0 : (g > 1 ? 1 : g);
+    const sc = d.scl[i] * g;
+    _bv.set(sc, sc, sc);
+    _bm4.compose(d.pos[i], d.quat[i], _bv);
+    for (const im of d.meshes) im.setMatrixAt(i, _bm4);
+  }
+  for (const im of d.meshes) im.instanceMatrix.needsUpdate = true;
+}
+
+let bioBuilt = false;
+
+function buildBiomeScene() {
+  if (bioBuilt) return;
+  bioBuilt = true;
+  buildBioTextures();
+  const loader = new GLTFLoader();
+  /* 花：3 种颜色各 80 株 */
+  buildScatter(loader, { model: 'flower_redA',    n: 80, seed: 1.7, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup });
+  buildScatter(loader, { model: 'flower_yellowA', n: 80, seed: 3.1, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup });
+  buildScatter(loader, { model: 'flower_purpleA', n: 80, seed: 5.3, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup });
+  /* 仙人掌：沙漠化时渐生 */
+  buildScatter(loader, { model: 'cactus_short', n: 34, seed: 2.3, minR: 4.5, maxR: 18.0, y: 0.015, scale: [0.55, 0.95], parent: grassGroup });
+  buildScatter(loader, { model: 'cactus_tall',  n: 20, seed: 6.1, minR: 5.0, maxR: 18.0, y: 0.015, scale: [0.55, 0.90], parent: grassGroup });
+  console.info('[生态] 花 240 株 + 仙人掌 54 株');
+}
+
+/* 每帧更新生态 */
+function updateBiome(dt) {
+  if (mode !== 'nature') return;
+  buildBiomeScene();
+  if (!TONE.ready) {
+    BIO.arid  += (0 - BIO.arid)  * (1 - Math.exp(-dt / 2.4));
+    BIO.bloom += (0 - BIO.bloom) * (1 - Math.exp(-dt / 2.4));
+  } else {
+    const bt = biomeTargets();
+    BIO.arid  += (bt.arid  - BIO.arid)  * (1 - Math.exp(-dt / 2.2));
+    BIO.bloom += (bt.bloom - BIO.bloom) * (1 - Math.exp(-dt / 1.8));
+  }
+  /* 地面：把生态贴图挂上去 */
+  const gm = ensureGrassMat();
+  if (gm && bioTex && gm.map !== bioTex) {
+    gm.map = bioTex;
+    gm.needsUpdate = true;
+  }
+  updateBioTexture(BIO.arid);
+  /* 0=花，1..3=花，4..5=仙人掌 */
+  updateScatter(SCATTERS[0], BIO.bloom);
+  updateScatter(SCATTERS[1], BIO.bloom);
+  updateScatter(SCATTERS[2], BIO.bloom);
+  updateScatter(SCATTERS[3], BIO.arid);
+  updateScatter(SCATTERS[4], BIO.arid);
 }
 
 function setMode(m, opts) {
@@ -3294,6 +3474,7 @@ function setMode(m, opts) {
     WX.near = 62; WX.far = 310; WX.sun = 1.85; WX.hemi = 0.62;
     WX.fill = 0.28; WX.expo = 0.96; WX.sky = 2.60; WX.rain = 0; WX.wind = 0.25;
     WX.fogCol.setHex(0xC6C6BC); WX.sunCol.setHex(0xFFF4E2); WX.ready = false;
+    BIO.arid = 0; BIO.bloom = 0; bioMix = -1;
     buildNatureScene();
     setModeLabel('自然风');
   }
