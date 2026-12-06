@@ -786,13 +786,15 @@ function fitToCanvas(px, pz, halfW, cellHalf) {
    —— 之后建筑「样式」由 TONE 决定并锁定，不再随音乐抖动
    ========================================================== */
 const TONE_SEC = 10;
-const TONE = { bright: 0.5, tonal: 0.5, weight: 0.5, energy: 0.5, ready: false, t: 0 };
+const TONE = { bright: 0.5, tonal: 0.5, weight: 0.5, energy: 0.5, ready: false, t: 0, ver: 0 };
 
 function resetTone() {
   TONE.bright = TONE.tonal = TONE.weight = TONE.energy = 0.5;
   TONE.ready = false;
   TONE.t = 0;
   penArch = null;   // 基调重测 -> 建筑原型也重新选
+  TONE.ver++;
+  if (typeof resetCityTone === 'function') resetCityTone();
   for (const p of PEN) if (p) p.tinted = false;
   for (const p of NATURE_PENS) if (p) p.tinted = false;
 }
@@ -807,6 +809,7 @@ function updateTone(dt) {
   TONE.energy += (AVG.loud         - TONE.energy) * k;   // 能量
   if (TONE.t >= TONE_SEC) {
     TONE.ready = true;
+    TONE.ver++;
     console.info('[基调] 已定 明暗=' + TONE.bright.toFixed(2) +
                  ' 噪谐=' + TONE.tonal.toFixed(2) +
                  ' 轻重=' + TONE.weight.toFixed(2) +
@@ -825,6 +828,58 @@ function toneTint() {
 }
 
 /* ---------- 基调期的烟雾粒子 ---------- */
+/* ==========================================================
+   背景建筑配色：material.color 乘法
+   color 默认是 (1,1,1) —— 乘起来等于原色，什么都不改。
+   只有基调落定后，才按音色把 color 偏移一点点：
+     R/G/B 都往同一方向推（暖 or 冷），屋顶和窗户会一起偏。
+   CITY_TINT = 0     -> 完全关闭，永远原色
+   CITY_TINT = 0.55  -> 温和偏移（约 ±10%）
+   CITY_TINT = 1.0   -> 完整基调色调
+   ========================================================== */
+const CITY_TINT = 0.55;
+let cityTintVer = -1;
+let cityTintN   = -1;   // 上次上色时的建筑数（异步加载完的要补上色）
+
+function applyCityTone() {
+  if (CITY_TINT <= 0) return;
+  if (!TONE.ready) return;
+  /* 基调没变、建筑数也没变 -> 不用重复上色
+     （建筑是异步加载的，数量变化说明有新楼进来，需要补色） */
+  if (TONE.ver === cityTintVer && cityGroup.children.length === cityTintN) return;
+  cityTintVer = TONE.ver;
+  cityTintN   = cityGroup.children.length;
+
+  const c = toneTint();
+  const r = 1 + (c[0] - 1) * CITY_TINT;
+  const g = 1 + (c[1] - 1) * CITY_TINT;
+  const b = 1 + (c[2] - 1) * CITY_TINT;
+
+  let n = 0;
+  cityGroup.traverse(o => {
+    if (o.isMesh && o.material && o.material.color && o.material.color.setRGB) {
+      o.material.color.setRGB(r, g, b);
+      n++;
+    }
+  });
+  console.info('[配色] 背景建筑按基调上色 ' + n + ' 个材质 · ' +
+               r.toFixed(3) + '/' + g.toFixed(3) + '/' + b.toFixed(3));
+}
+
+/* 基调重测时把背景建筑颜色恢复成原色 */
+function resetCityTone() {
+  let n = 0;
+  cityGroup.traverse(o => {
+    if (o.isMesh && o.material && o.material.color && o.material.color.setRGB) {
+      o.material.color.setRGB(1, 1, 1);
+      n++;
+    }
+  });
+  cityTintVer = -1;
+  cityTintN   = -1;
+  if (n) console.info('[配色] 背景建筑恢复原色 ' + n + ' 个材质');
+}
+
 let smoke = null, smokeAmt = 0;
 
 function makeSmokeTexture() {
@@ -2352,6 +2407,7 @@ function rebuildBuilding() {
   } else if (mode === 'nature') {
     rebuildNaturePens();
   }
+  applyCityTone();   // 基调变了才真正执行（内部按 TONE.ver 守门）
   /* 曝光 = 模基准 * 音频微调（0.94~1.06），避免过曝又保持起伏 */
   const expMul = 0.94 + 0.12 * Math.max(0, Math.min(1, (P.expo - 0.78) / 0.35));
   renderer.toneMappingExposure = exposureBase * expMul;
