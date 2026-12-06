@@ -798,7 +798,10 @@ function resetTone() {
   LIVE_TONE.bright = LIVE_TONE.tonal = LIVE_TONE.weight = 0.5;
   /* 注意：这里刻意不调 resetCityTone() —— 保留上一次的配色，
      等新基调测定完成后再平滑换过去，避免重绘后 10 秒`没颜色` */
-  for (const p of PEN) if (p) p.tinted = false;
+  for (const p of PEN) if (p) { p.tinted = false; p.rippled = false; p.palK = 0; }
+  for (const g of cityGroup.children) {
+    g.traverse(o => { if (o.isMesh && o.userData && o.userData.baseMat) o.material = o.userData.baseMat; });
+  }
   for (const p of NATURE_PENS) if (p) p.tinted = false;
 }
 
@@ -929,14 +932,14 @@ function updateLiveTone(dt) {
   const b = 1 + (c[2] - 1) * CITY_TINT;
 
   /* 背景：共享材质，3 次写入覆盖全部 154 栋 */
+  /* 色盘跟着实时音色走（冷暖 + 饱和度） */
+  updatePalette(LIVE_TONE);
+
+  /* 尚未被辐射到的背景建筑：用整体冷暖色 */
   for (const mm of SHARED_MAT.values()) {
     if (mm.color && mm.color.setRGB) mm.color.setRGB(r, g, b);
   }
-  /* 画布绘制物：同一套值，保证画布内外一致 */
-  for (const p of PEN) {
-    if (!p || !p.mats) continue;
-    for (const mm of p.mats) if (mm.color && mm.color.setRGB) mm.color.setRGB(r, g, b);
-  }
+  /* 绘制物在 rebuildPens 里按色盘上色；自然风无背景可辐射，仍用整体色 */
   for (const p of NATURE_PENS) {
     if (!p || !p.mats) continue;
     for (const mm of p.mats) if (mm.color && mm.color.setRGB) mm.color.setRGB(r, g, b);
@@ -1382,7 +1385,7 @@ function buildPensForArch(arch) {
         wrap.position.set(slot.x, 0, slot.z);
         wrap.add(m);
         penGroup.add(wrap);
-        PEN[i] = { wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false };
+        PEN[i] = { wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false, rippled: false, palK: 0 };
       }).catch(e => console.warn('[绘制] ' + pick[1], e && e.message));
     });
 
@@ -1445,11 +1448,21 @@ function rebuildPens() {
     p.wrap.position.set(fit.x, 0, fit.z);
     p.wrap.scale.set(sxz, sy, sxz);
 
-    /* 基调定了之后，按音色给材质上一层色调（只做一次） */
-    if (TONE.ready && !p.tinted && p.mats) {
-      const c = toneTint();
-      for (const mm of p.mats) if (mm.color && mm.color.setRGB) mm.color.setRGB(c[0], c[1], c[2]);
-      p.tinted = true;
+    /* 每栋绘制物分到一个鲜明色，并每帧跟随色盘 */
+    if (!p.palK) p.palK = (i % PAL_N) + 1;
+    const pk = p.palK - 1;
+    const pcol = PAL_RGB[pk] || [1, 1, 1];
+    if (p.mats) {
+      for (const mm of p.mats) {
+        if (mm.color && mm.color.setRGB) mm.color.setRGB(pcol[0], pcol[1], pcol[2]);
+      }
+    }
+
+    /* 第一次被画出来时，把周边背景建筑也染成同色 */
+    if (!p.rippled) {
+      p.rippled = true;
+      const rn = rippleBackground(fit.x, fit.z, pk);
+      if (rn) console.info('[辐射] 绘制物 #' + i + ' -> ' + rn + ' 个背景材质');
     }
 
     /* 裁剪面按「层序号 x 阈值」逐层上抬，每层厚度完全一致 */
@@ -2382,9 +2395,91 @@ function unifyMaterial(pack, mat) {
 
 function unifyTree(root3d, pack) {
   if (!root3d) return;
+  if (!root3d.userData) root3d.userData = {};
+  root3d.userData.pack = pack;
   root3d.traverse(o => {
-    if (o.isMesh && o.material) o.material = unifyMaterial(pack, o.material);
+    if (!o.isMesh || !o.material) return;
+    if (!o.userData) o.userData = {};
+    o.userData.baseMat = o.material;
+    o.material = unifyMaterial(pack, o.material);
   });
+}
+
+/* ==========================================================
+   鲜明色盘：7 个高饱和色（暖 -> 冷排列）
+   每绘制一栋新建筑，取色盘一色，并把它辐射给周边背景建筑。
+   色盘整体随实时音色在暖端/冷端插值，并按噪声程度提高饱和度。
+   ========================================================== */
+const PAL_N = 7;
+
+const PAL_WARM = [
+  [1.50, 0.70, 0.54], [1.52, 0.94, 0.56], [1.42, 1.14, 0.62],
+  [1.06, 1.30, 0.68], [0.80, 1.24, 0.94], [0.82, 1.04, 1.30],
+  [1.14, 0.76, 1.24],
+];
+const PAL_COOL = [
+  [1.26, 0.84, 0.88], [1.32, 0.96, 0.78], [1.16, 1.12, 0.82],
+  [0.78, 1.30, 1.02], [0.66, 1.16, 1.40], [0.74, 0.92, 1.52],
+  [0.98, 0.78, 1.44],
+];
+
+const PAL_MAT = new Map();
+const PAL_RGB = [];
+for (let k = 0; k < PAL_N; k++) PAL_RGB.push([1, 1, 1]);
+
+function paletteMaterial(pack, baseMat, k) {
+  const key = pack + '|' + matSignature(pack, baseMat) + '|' + k;
+  const hit = PAL_MAT.get(key);
+  if (hit) return hit;
+  const m = (baseMat && typeof baseMat.clone === 'function') ? baseMat.clone() : baseMat;
+  if (!m) return baseMat;
+  m.__palK = k;
+  if (m.color && m.color.setRGB) m.color.setRGB(PAL_RGB[k][0], PAL_RGB[k][1], PAL_RGB[k][2]);
+  m.envMapIntensity = 0;
+  m.needsUpdate = true;
+  PAL_MAT.set(key, m);
+  return m;
+}
+
+function updatePalette(src) {
+  const t = src || { bright: 0.5, tonal: 0.5, weight: 0.5 };
+  let warm = 0.55 * t.weight + 0.45 * (1 - t.bright);
+  warm = warm < 0 ? 0 : (warm > 1 ? 1 : warm);
+  const satMul = 1.0 + 0.85 * (1 - t.tonal);
+  for (let k = 0; k < PAL_N; k++) {
+    const w = PAL_WARM[k], c = PAL_COOL[k];
+    for (let ch = 0; ch < 3; ch++) {
+      const v = c[ch] + (w[ch] - c[ch]) * warm;
+      PAL_RGB[k][ch] = 1 + (v - 1) * satMul;
+    }
+  }
+  for (const m of PAL_MAT.values()) {
+    const cc = PAL_RGB[m.__palK];
+    if (cc && m.color && m.color.setRGB) m.color.setRGB(cc[0], cc[1], cc[2]);
+  }
+}
+updatePalette(null);
+
+const RIPPLE_R = 7.6;
+
+function rippleBackground(px, pz, k) {
+  const kids = cityGroup.children;
+  if (!kids.length) return 0;
+  const r2 = RIPPLE_R * RIPPLE_R;
+  let n = 0;
+  for (const g of kids) {
+    if (!g || !g.position) continue;
+    const dx = g.position.x - px, dz = g.position.z - pz;
+    if (dx * dx + dz * dz > r2) continue;
+    const pack = (g.userData && g.userData.pack) || 'com';
+    g.traverse(o => {
+      if (o.isMesh && o.userData && o.userData.baseMat) {
+        o.material = paletteMaterial(pack, o.userData.baseMat, k);
+        n++;
+      }
+    });
+  }
+  return n;
 }
 
 function buildCity() {
