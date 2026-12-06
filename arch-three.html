@@ -84,6 +84,7 @@
     <button id="b-reset">复位视角</button>
     <button id="b-shadow">阴影 PCF</button>
     <button id="b-ssao">SSAO</button>
+      <button id="b-night">夜景</button>
   </div>
   <div class="bar-grp">
     <button id="b-file">导入音频</button>
@@ -2410,6 +2411,7 @@ function unifyTree(root3d, pack) {
     if (!o.userData) o.userData = {};
     o.userData.baseMat = o.material;
     o.material = unifyMaterial(pack, o.material);
+    o.userData.dayMat = o.material;          /* 白天/共享材质，夜景关闭时还原 */
   });
 }
 
@@ -2476,6 +2478,7 @@ const RIPPLES = [];
 
 /* 把环带 [r0, r1] 内的背景建筑染成第 k 色（每帧只处理新扫到的一圈） */
 function rippleRing(px, pz, k, r0, r1) {
+  if (NIGHT.t > 0.2) return 0;      /* 夜景模式由霓虹接管材质 */
   const kids = cityGroup.children;
   if (!kids.length) return 0;
   const a0 = r0 * r0, a1 = r1 * r1;
@@ -2572,6 +2575,7 @@ function buildCity() {
             o.receiveShadow = true;
           });
           unifyTree(m, Z.base);        /* 材质共享：同包同参数只留一份 */
+          m.userData.nightSlot = Math.floor(h1(idx * 31.7 + n * 11.3) * 6);
           cityGroup.add(m);
         }).catch(e => console.warn('[建筑] ' + name, e && e.message));
 
@@ -2692,7 +2696,8 @@ function rebuildBuilding() {
   }
   applyCityTone();          // 基调落定时的一次性上色（无音频时生效）
   updateLiveTone(drawDt);   // 有音频时每帧实时上色（覆盖上面）
-  updateRipples(drawDt);    // 推进颜色波（向外扩散）
+  updateRipples(drawDt);
+  updateNight(drawDt);
   updateNatureWeather(drawDt);   // 自然风：基调驱动天气/环境
   /* 曝光 = 模基准 * 音频微调（0.94~1.06），避免过曝又保持起伏 */
   const expMul = 0.94 + 0.12 * Math.max(0, Math.min(1, (P.expo - 0.78) / 0.35));
@@ -3412,6 +3417,130 @@ function updateBiome(dt) {
   updateScatter(SCATTERS[4], BIO.arid);
 }
 
+/* ==========================================================
+   城市夜景：建筑自发光 + 霓虹随情绪变化
+   · 用 colormap 当 emissiveMap -> 亮的地方（窗户）发光强、暗墙面几乎不亮
+   · 三套霓虹调色板：
+       轻快  (bright 高)       -> 浅色系，中速轻跳
+       重型  (暗+噪+高能)      -> 鲜艳色，快速闪烁
+       伤感  (暗+谐+低能)      -> 冷色，缓慢起伏
+   ========================================================== */
+let nightOn = false;
+const NIGHT = { t: 0, applied: false, mood: '', time: 0 };
+
+const NEON_N = 6;
+const NEON = {
+  light: [0xFFE3F0, 0xFFF6D8, 0xD8F8E8, 0xCFEAFF, 0xEFD9FF, 0xFFEBD2],
+  heavy: [0xFF2D95, 0x00E5FF, 0xB6FF00, 0xFF6A00, 0x8A2BE2, 0x00FF9D],
+  sad:   [0x2E4C86, 0x1F5C6B, 0x3B3A72, 0x27406B, 0x1B4A5A, 0x2E3A78],
+};
+
+const NIGHT_MAT = new Map();      /* pack|sig|slot -> 材质 */
+
+function nightMaterial(pack, baseMat, slot) {
+  const key = pack + '|' + matSignature(pack, baseMat) + '|' + slot;
+  const hit = NIGHT_MAT.get(key);
+  if (hit) return hit;
+  const m = (baseMat && typeof baseMat.clone === 'function') ? baseMat.clone() : null;
+  if (!m) return baseMat;
+  if (m.map) m.emissiveMap = m.map;        /* ★ 窗户亮处发光最强 */
+  if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
+  m.emissiveIntensity = 0;
+  m.needsUpdate = true;
+  m.__slot = slot;
+  NIGHT_MAT.set(key, m);
+  return m;
+}
+
+function neonMood() {
+  if (!TONE.ready) return 'light';
+  const b = TONE.bright, t = TONE.tonal, e = TONE.energy;
+  if (b > 0.55) return 'light';                 /* 明亮 -> 轻快 */
+  if (t < 0.50 && e > 0.50) return 'heavy';     /* 暗+噪+高能 -> 重型电子 */
+  return 'sad';                                  /* 暗+谐/低能 -> 伤感 */
+}
+
+function neonPulse(kind, tt, loud) {
+  if (kind === 'heavy') {
+    /* 快速闪烁：6.5 倍频 + 高频噪声，响度越高越猛 */
+    return 0.50 + 0.50 * Math.abs(Math.sin(tt * 6.5 + Math.sin(tt * 17.0) * 0.6)) * (0.35 + 0.85 * loud);
+  }
+  if (kind === 'sad') {
+    /* 缓慢起伏，几乎不闪 */
+    return 0.55 + 0.22 * Math.sin(tt * 0.55);
+  }
+  /* 轻快：中速轻跳 */
+  return 0.74 + 0.26 * Math.sin(tt * 2.2);
+}
+
+function applyNightMaterials(on) {
+  NIGHT.applied = on;
+  for (const g of cityGroup.children) {
+    if (!g || !g.userData) continue;
+    const pack = g.userData.pack || 'com';
+    const slot = g.userData.nightSlot || 0;
+    g.traverse(o => {
+      if (!o.isMesh || !o.userData) return;
+      if (on) {
+        if (o.userData.baseMat) o.material = nightMaterial(pack, o.userData.baseMat, slot);
+      } else {
+        if (o.userData.dayMat) o.material = o.userData.dayMat;
+        else if (o.userData.baseMat) o.material = o.userData.baseMat;
+      }
+    });
+  }
+  console.info('[夜景] ' + (on ? '开启 · 霓虹 ' + NIGHT_MAT.size + ' 份材质' : '关闭 · 还原白天材质'));
+}
+
+function updateNight(dt) {
+  NIGHT.time += dt;
+  const want = nightOn && mode === 'city' ? 1 : 0;
+  NIGHT.t += (want - NIGHT.t) * (1 - Math.exp(-dt * 2.2));
+
+  const on = NIGHT.t > 0.015;
+  if (on !== NIGHT.applied) applyNightMaterials(on);
+  if (!on) return;
+
+  /* ---- 情绪 -> 调色板（只在情绪切换时改颜色） ---- */
+  const kind = neonMood();
+  const pal = NEON[kind];
+  if (kind !== NIGHT.mood) {
+    NIGHT.mood = kind;
+    const col = new THREE.Color();
+    for (const m of NIGHT_MAT.values()) {
+      col.setHex(pal[m.__slot % NEON_N]);
+      if (m.emissive && m.emissive.copy) m.emissive.copy(col);
+      else if (m.emissive && m.emissive.setHex) m.emissive.setHex(pal[m.__slot % NEON_N]);
+    }
+    console.info('[夜景] 情绪=' + kind);
+  }
+
+  /* ---- 脉动强度（每帧） ---- */
+  const pulse = neonPulse(kind, NIGHT.time, AVG.loud);
+  const inten = pulse * NIGHT.t * 1.45;
+  for (const m of NIGHT_MAT.values()) m.emissiveIntensity = inten;
+
+  /* ---- 环境变暗 ---- */
+  const t = NIGHT.t;
+  const mix = (a, b) => a + (b - a) * t;
+
+  if (scene.fog) {
+    scene.fog.near = mix(45, 26);
+    scene.fog.far  = mix(175, 118);
+    if (scene.fog.color && scene.fog.color.setHex) {
+      const fc = new THREE.Color(0xA9A9A3).lerp(new THREE.Color(0x0B1220), t);
+      scene.fog.color.copy(fc);
+    }
+  }
+  sun.intensity  = mix(2.20, 0.24);
+  hemi.intensity = mix(0.85, 0.32);
+  fill.intensity = mix(0.38, 0.12);
+  exposureBase   = mix(0.98, 1.08);
+  if (typeof scene.backgroundIntensity === 'number') {
+    scene.backgroundIntensity = SKY_BG * mix(2.10, 0.16);
+  }
+}
+
 function setMode(m, opts) {
   const keepPicker = !!(opts && opts.keepPicker);
   mode = m;
@@ -3645,6 +3774,12 @@ document.getElementById('b-reset').addEventListener('click', () => {
 
 
 /* ---- 重绘 ---- */
+document.getElementById('b-night').addEventListener('click', e => {
+  nightOn = !nightOn;
+  e.currentTarget.classList.toggle('on', nightOn);
+  console.info('[夜景] ' + (nightOn ? '开' : '关') + '（仅城市风生效）');
+});
+
 document.getElementById('b-build').addEventListener('click', () => {
   resetAvg();                          // 重绘时平均参数归零，重新累计
   resetTone();                         // 基调也重新测定（会再次进入烟雾期）
