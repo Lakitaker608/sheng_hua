@@ -1435,6 +1435,14 @@ function buildPensForArch(arch) {
             } else {
               /* 结构件：基色提亮一点，夜景里不至于糊成黑影 */
               if (mt.color && mt.color.multiplyScalar) mt.color.multiplyScalar(1.75);
+              /* structure panels: a faint self-glow in their own base colour.
+                 kept deliberately low (0.22) so the geometry reads at night
+                 without washing out into flat white */
+              if (mt.emissive && mt.emissive.setRGB && mt.color) {
+                mt.emissive.setRGB(mt.color.r * 0.55, mt.color.g * 0.55, mt.color.b * 0.55);
+                mt.emissiveIntensity = 0.22;
+                mt.needsUpdate = true;
+              }
             }
           });
         }
