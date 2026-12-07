@@ -1362,6 +1362,16 @@ const PEN_POOL = [
   [KN_IND, 'building-q'],        [KN_IND, 'building-t'],
 ];
 
+/* 夜景绘制物专用池：只用「自带贴图发光灯牌」的两个 Cyberpunk Platform */
+const PEN_NIGHT_POOL = [
+  [CYB, 'Cyberpunk Platform-ctQ5CDmraQ'],
+  [CYB, 'Cyberpunk Platform-J3AJSwqmBJ'],
+  [CYB, 'Cyberpunk Platform-ctQ5CDmraQ'],
+  [CYB, 'Cyberpunk Platform-J3AJSwqmBJ'],
+  [CYB, 'Cyberpunk Platform'],
+  [CYB, 'Cyberpunk Platform-dHymLbsOMY'],
+];
+
 const PEN = [];
 let penReady = false;
 
@@ -1374,7 +1384,9 @@ function buildPensForArch(arch) {
   const loader = new GLTFLoader();
   loadColormaps().then(() => {
     if (token !== penToken) return;
-    const pool = ARCH_POOL[arch] || ARCH_POOL.C;
+    /* night: drawn pens switch to the cyberpunk platforms that carry glowing sign panels */
+    const useNightPool = nightOn && mode === 'city' && typeof PEN_NIGHT_POOL !== 'undefined';
+    const pool = useNightPool ? PEN_NIGHT_POOL : (ARCH_POOL[arch] || ARCH_POOL.C);
 
     PEN_SLOTS.forEach((slot, i) => {
       const pick = pool[i % pool.length];
@@ -1397,6 +1409,23 @@ function buildPensForArch(arch) {
           });
         }
 
+        /* night pens: pull the sign-panel materials out so they can glow with the music */
+        const signMats = [];
+        if (useNightPool) {
+          m.traverse(o => {
+            if (!o.isMesh || !o.material) return;
+            const nm = o.material.name || '';
+            if (o.material.map || /^Texture_Signs$/i.test(nm)) {
+              o.material = o.material.clone();
+              if (o.material.map) o.material.emissiveMap = o.material.map;
+              if (o.material.emissive && o.material.emissive.setHex) o.material.emissive.setHex(0xffffff);
+              o.material.emissiveIntensity = 0;
+              o.material.needsUpdate = true;
+              signMats.push(o.material);
+            }
+          });
+        }
+
         m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
         const mats = [];
         const clipPlane = attachLayerClip(m, mats);
@@ -1404,7 +1433,8 @@ function buildPensForArch(arch) {
         wrap.position.set(slot.x, 0, slot.z);
         wrap.add(m);
         penGroup.add(wrap);
-        PEN[i] = { wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false, rippled: false, palK: 0 };
+        PEN[i] = { wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false, rippled: false,
+                   nightPen: useNightPool, signMats: signMats, palK: 0 };
       }).catch(e => console.warn('[绘制] ' + pick[1], e && e.message));
     });
 
@@ -1471,7 +1501,7 @@ function rebuildPens() {
     if (!p.palK) p.palK = (i % PAL_N) + 1;
     const pk = p.palK - 1;
     const pcol = PAL_RGB[pk] || [1, 1, 1];
-    if (p.mats) {
+    if (p.mats && !p.nightPen) {          /* night pens glow via their sign panels */
       for (const mm of p.mats) {
         if (mm.color && mm.color.setRGB) mm.color.setRGB(pcol[0], pcol[1], pcol[2]);
       }
@@ -3497,6 +3527,28 @@ function neonPulse(kind, tt, loud) {
   return 0.74 + 0.26 * Math.sin(tt * 2.2);
 }
 
+/* continuous neon colour: follows the music instead of snapping between 3 moods.
+   mood -> base hue, energy -> flow speed/amplitude, tonality -> saturation, brightness -> lightness */
+function neonHSFor(slot, tt) {
+  const rd = TONE.ready;
+  const b  = rd ? Math.max(0, Math.min(1, TONE.bright)) : 0.62;
+  const tn = rd ? Math.max(0, Math.min(1, TONE.tonal))  : 0.60;
+  const en = rd ? Math.max(0, Math.min(1, TONE.energy)) : 0.50;
+
+  let baseH;
+  if (b > 0.55)        baseH = 0.50;
+  else if (tn < 0.50)  baseH = (en > 0.50) ? 0.90 : 0.78;
+  else                 baseH = 0.61;
+
+  const slotOff = (slot / NEON_N) * 0.26;
+  const speed   = 0.16 + en * 0.60;
+  const amp     = 0.04 + (1 - tn) * 0.12;
+  let h = baseH + slotOff + Math.sin(tt * speed + slot * 1.9) * amp;
+  h = h - Math.floor(h);
+
+  return [h, 0.50 + tn * 0.40, 0.40 + b * 0.32];
+}
+
 function updateNightVisibility() {
   const ready = cityNightGroup.children.length > 0;
   const showNight = nightOn && mode === 'city' && ready;
@@ -4062,46 +4114,52 @@ function updateNight(dt) {
   const shown = updateNightVisibility();
   if (!on) return;
 
-  /* ---- 情绪 -> 调色板（只在情绪切换时改颜色） ---- */
-  const kind = neonMood();
-  const pal = NEON[kind];
-  if (kind !== NIGHT.mood) {
-    NIGHT.mood = kind;
-    const col = new THREE.Color();
-    for (const m of NIGHT_MAT.values()) {
-      col.setHex(pal[m.__slot % NEON_N]);
-      if (m.emissive && m.emissive.copy) m.emissive.copy(col);
-      else if (m.emissive && m.emissive.setHex) m.emissive.setHex(pal[m.__slot % NEON_N]);
-    }
-    console.info('[夜景] 情绪=' + kind);
-  }
+  /* neon colour follows the music continuously (per frame) */
+  const tt = NIGHT.time;
+  const pulse = neonPulse(neonMood(), tt, AVG.loud);
+  const inten = pulse * NIGHT.t * 0.85;
 
-  /* ---- 脉动强度（每帧） ---- */
-  const pulse = neonPulse(kind, NIGHT.time, AVG.loud);
-  const inten = pulse * NIGHT.t * 0.85;        /* 整体调暗：原 1.45 太亮 */
   for (const m of NIGHT_MAT.values()) {
     const k = (m.__emisK || 0);
     if (k <= 0) { m.emissiveIntensity = 0; continue; }
     if (m.__neon) {
-      if (m.emissive && m.emissive.setHex) m.emissive.setHex(pal[m.__slot % NEON_N]);
+      const hs = neonHSFor(m.__slot || 0, tt);
+      if (m.emissive && m.emissive.setHSL) m.emissive.setHSL(hs[0], hs[1], hs[2]);
+      else if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
     } else if (m.emissive && m.__baseRGB) {
-      /* 高光部件用它自己的底色发光（橙色就发橙光，不会变白） */
       if (m.emissive.setRGB) m.emissive.setRGB(m.__baseRGB[0], m.__baseRGB[1], m.__baseRGB[2]);
       else if (m.emissive.set) m.emissive.set(m.__baseRGB[0], m.__baseRGB[1], m.__baseRGB[2]);
     }
     m.emissiveIntensity = inten * k;
   }
 
-  /* ---- 赛博招牌：颜色跟随情绪调色板，亮度跟随脉动 ---- */
+  /* mood log only (colour is continuous) */
+  const kind = neonMood();
+  if (kind !== NIGHT.mood) { NIGHT.mood = kind; console.info('[night] mood=' + kind); }
+
+  /* free-standing signboards */
   const signInten = (0.55 + 0.70 * pulse) * NIGHT.t * 1.75;
   for (let k = 0; k < SIGN_MATS.length; k++) {
-    const m = SIGN_MATS[k];
-    if (!m) continue;
-    if (m.emissive && m.emissive.setHex) m.emissive.setHex(pal[k % NEON_N]);
-    m.emissiveIntensity = signInten;
+    const mm = SIGN_MATS[k];
+    if (!mm) continue;
+    const hs = neonHSFor(k + 3, tt);
+    if (mm.emissive && mm.emissive.setHSL) mm.emissive.setHSL(hs[0], hs[1], hs[2]);
+    mm.emissiveIntensity = signInten;
   }
 
-  /* ---- 环境变暗 ---- */
+  /* drawn pens in the canvas: their sign panels follow the same colour logic */
+  const penInten = (0.75 + 0.55 * pulse) * NIGHT.t * 1.60;
+  for (let i = 0; i < PEN.length; i++) {
+    const p = PEN[i];
+    if (!p || !p.nightPen || !p.signMats || !p.signMats.length) continue;
+    for (let si = 0; si < p.signMats.length; si++) {
+      const mm = p.signMats[si];
+      const hs = neonHSFor(si + i, tt);
+      if (mm.emissive && mm.emissive.setHSL) mm.emissive.setHSL(hs[0], hs[1], hs[2]);
+      mm.emissiveIntensity = penInten;
+    }
+  }
+
   const t = NIGHT.t;
   const mix = (a, b) => a + (b - a) * t;
 
@@ -4357,6 +4415,8 @@ document.getElementById('b-reset').addEventListener('click', () => {
 /* ---- 重绘 ---- */
 document.getElementById('b-night').addEventListener('click', e => {
   nightOn = !nightOn;
+  penArch = null;          /* rebuild drawn pens for night / day */
+  penReady = false;
   e.currentTarget.classList.toggle('on', nightOn);
   console.info('[夜景] ' + (nightOn ? '开' : '关') + '（仅城市风生效）');
 });
