@@ -3913,9 +3913,10 @@ function buildSigns() {
       o.position.z -= ctr3.z;
       return bb;
     };
-    const clearance = (x, z, r) => {
+    const clearance = (x, z, r, skip) => {
       let best = 1e9;
       for (let k = 0; k < spots.length; k++) {
+        if (k === skip) continue;
         const dx = spots[k].x - x, dz = spots[k].z - z;
         const gap = Math.sqrt(dx * dx + dz * dz) - spots[k].half - r;
         if (gap < best) best = gap;
@@ -3935,7 +3936,7 @@ function buildSigns() {
 
     let placed = 0, noRoom = 0, thinned = 0;
 
-    spots.forEach((sp, i) => {
+    const placeOne = (sp, i, gapMin, thinMax) => {
       if (h1(i * 7.3 + 1.1) > 0.88) return;
 
       const si = Math.floor(h1(i * 3.9 + 2.7) * signNodes.length) % signNodes.length;
@@ -3961,8 +3962,8 @@ function buildSigns() {
       const sx = sp.x + Math.cos(ang) * outR;
       const sz = sp.z + Math.sin(ang) * outR;
 
-      if (clearance(sx, sz, signR + 0.28) < 0.28) { noRoom++; return; }
-      if (h1(i * 13.1 + 6.7) > 0.55) { thinned++; return; }
+      if (clearance(sx, sz, signR + 0.22, i) < gapMin) { noRoom++; return; }
+      if (h1(i * 13.1 + 6.7) > thinMax) { thinned++; return; }
 
       const wrap = new THREE.Group();
       wrap.position.set(sx, 0, sz);
@@ -4025,7 +4026,16 @@ function buildSigns() {
       wrap.userData.signBase = platTop > 0;
       cityNightGroup.add(wrap);
       placed++;
-    });
+    };
+
+    /* 第一轮：严格（只在建筑稀疏处） */
+    spots.forEach((sp, i) => placeOne(sp, i, 0.22, 0.55));
+    /* 兜底：一块都没放下时放宽再跑一轮，保证不会全部消失 */
+    if (placed === 0) {
+      console.warn('[night] signs: strict pass placed 0, relaxing');
+      noRoom = 0; thinned = 0;
+      spots.forEach((sp, i) => placeOne(sp, i, -0.30, 0.85));
+    }
 
     signsPlaced = placed;
     console.info('[night] signs ' + placed + ' (models ' + signNodes.length +
