@@ -3757,17 +3757,22 @@ function nightMaterial(pack, baseMat, slot) {
     m.__baseRGB = [m.color.r, m.color.g, m.color.b];
   }
 
-  /* Kenney 楼（com/sub/ind）：只让窗户发光 */
+  /* Kenney buildings: NO wall emission. Walls stay dark; only the window
+     mask emits. Previously unmapped wall materials still used __tint, which
+     made whole faces glow in a second hue (cyan-blue vs pink). */
   const isKenney = (pack === 'com' || pack === 'sub' || pack === 'ind');
-  if (isKenney && m.map && !isSign) {
-    const wmask = winMaskFor(m.map);
-    if (wmask) {
-      m.emissiveMap = wmask;
-      m.__win = true;
-      m.__tint = false;
-      m.__emisK = 1.00;
-      if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
-      m.emissiveIntensity = 0;
+  if (isKenney && !isSign) {
+    m.__tint = false;
+    m.__emisK = 0.00;
+    m.emissiveIntensity = 0;
+    if (m.map && !isAccent) {
+      const wmask = winMaskFor(m.map);
+      if (wmask) {
+        m.emissiveMap = wmask;
+        m.__win = true;
+        m.__emisK = 1.00;
+        if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
+      }
     }
   }
 
@@ -4691,10 +4696,14 @@ function updateNight(dt) {
   for (const m of NIGHT_MAT.values()) {
     /* Kenney 窗户：遮罩自发光，颜色/亮度逐帧跟随音乐 */
     if (m.__win) {
-      const whs = neonHSFor(m.__slot || 0, tt);
-      if (m.emissive && m.emissive.setHSL) m.emissive.setHSL(whs[0], 0.82, 0.62);
+      /* Kenney windows: one consistent magenta neon (like the reference),
+         brightness follows the music; hue breathes slightly with energy. */
+      const wE = TONE.ready ? Math.max(0, Math.min(1, TONE.energy)) : 0.5;
+      let wh = 0.9167 + Math.sin(tt * (0.10 + wE * 0.30)) * 0.020;
+      wh = wh - Math.floor(wh);
+      if (m.emissive && m.emissive.setHSL) m.emissive.setHSL(wh, 0.86, 0.62);
       else if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
-      m.emissiveIntensity = (0.40 + 0.75 * pulse) * NIGHT.t * 1.35;
+      m.emissiveIntensity = (0.45 + 0.75 * pulse) * NIGHT.t * 1.45;
       continue;
     }
     const k = (m.__emisK || 0);
