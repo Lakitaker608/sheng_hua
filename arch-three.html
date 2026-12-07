@@ -3667,6 +3667,8 @@ function neonHSFor(slot, tt) {
   return [h, 0.50 + tn * 0.40, 0.40 + b * 0.32];
 }
 
+let roadNightState = null;      /* 记录道路是否已按夜景压暗，避免每帧遍历 */
+
 function updateNightVisibility() {
   const ready = cityNightGroup.children.length > 0;
   const showNight = nightOn && mode === 'city' && ready;
@@ -3678,6 +3680,17 @@ function updateNightVisibility() {
   if (mode === 'city' && typeof ground !== 'undefined' && PIX.pavingNight) {
     const wantMat = showNight ? PIX.pavingNight : PIX.paving;
     if (ground.material !== wantMat) ground.material = wantMat;
+  }
+  /* 道路（Kenney 浅色路面，且 clone 共享材质）：夜景压暗，否则深色地面上像在发光 */
+  if (typeof roadGroup !== 'undefined' && roadNightState !== showNight) {
+    roadNightState = showNight;
+    const k = showNight ? 0.16 : 1;
+    roadGroup.traverse(o => {
+      if (!o.isMesh || !o.material || !o.material.color) return;
+      const m = o.material;
+      if (!m.__roadRGB) m.__roadRGB = [m.color.r, m.color.g, m.color.b];
+      if (m.color.setRGB) m.color.setRGB(m.__roadRGB[0] * k, m.__roadRGB[1] * k, m.__roadRGB[2] * k);
+    });
   }
   return showNight;
 }
@@ -3786,8 +3799,8 @@ function buildNightLampPools() {
   const scl = new THREE.Vector3();
   const YAX = new THREE.Vector3(0, 1, 0);
   /* PlaneGeometry(1,1) 缩放后边长就是 R —— 所以 R 是「直径」。
-     R=2.2 时半径 1.1，覆盖 80*pi*1.21 / 829 ≈ 37%，光斑清晰独立 */
-  const R = 2.2;
+     R=1.4 -> 半径 0.7，覆盖 80*pi*0.49/829 ≈ 15%，小而独立 */
+  const R = 1.4;
   for (let i = 0; i < NIGHT_LAMP_POS.length; i++) {
     const p = NIGHT_LAMP_POS[i];
     pos.set(p.x, 0.022, p.z);
@@ -4393,7 +4406,7 @@ function updateNight(dt) {
         lampPools.material.color.copy(_ptCol);
       }
       /* opacity 就是"亮度"：加法混合下 0.2~0.5 只会在灯下压出柔和光圈 */
-      lampPools.material.opacity = Math.min(0.40, (0.18 + 0.10 * pulse) * NIGHT.t);
+      lampPools.material.opacity = Math.min(0.20, (0.10 + 0.05 * pulse) * NIGHT.t);
       lampPools.visible = NIGHT.t > 0.02;
     }
   }
