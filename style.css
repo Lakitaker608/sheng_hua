@@ -337,3 +337,71 @@ button{appearance:none;border:0;background:transparent;color:inherit;
   .mp-card::before{transition:none}
   button{transition:none}
 }
+
+/* ==========================================================
+   夜景按钮：赛博朋克霓虹风（独立于其他日式极简按钮）
+   ========================================================== */
+#bar button#b-night{
+  position:relative; overflow:hidden;
+  color:#8FF4FF;
+  border:1px solid rgba(0,229,255,.55);
+  background:linear-gradient(180deg, rgba(0,28,42,.92), rgba(2,10,18,.95));
+  padding:4px 13px;
+  letter-spacing:.18em;
+  text-shadow:0 0 6px rgba(0,229,255,.9), 0 0 16px rgba(0,229,255,.45);
+  box-shadow:inset 0 0 8px rgba(0,229,255,.28),
+             0 0 10px rgba(0,229,255,.30),
+             0 0 22px rgba(0,229,255,.14);
+  transition:color .18s ease, box-shadow .22s ease, border-color .22s ease;
+  animation:cyberIdle 3.2s ease-in-out infinite;
+}
+#bar button#b-night::before{
+  content:""; position:absolute; inset:0; pointer-events:none; opacity:.5;
+  background:repeating-linear-gradient(180deg, rgba(0,229,255,.10) 0 1px, transparent 1px 3px);
+}
+#bar button#b-night::after{
+  content:""; position:absolute; inset:0; pointer-events:none; opacity:.8;
+  background:
+    linear-gradient(#00e5ff,#00e5ff) left  top   /7px 1px no-repeat,
+    linear-gradient(#00e5ff,#00e5ff) left  top   /1px 7px no-repeat,
+    linear-gradient(#00e5ff,#00e5ff) right bottom/7px 1px no-repeat,
+    linear-gradient(#00e5ff,#00e5ff) right bottom/1px 7px no-repeat;
+}
+#bar button#b-night:hover{
+  color:#D8FBFF;
+  border-color:rgba(0,229,255,.95);
+  box-shadow:inset 0 0 12px rgba(0,229,255,.45),
+             0 0 16px rgba(0,229,255,.55),
+             0 0 34px rgba(0,229,255,.28);
+}
+#bar button#b-night.on{
+  color:#FFE6FB;
+  border-color:rgba(255,45,149,.95);
+  background:linear-gradient(180deg, rgba(58,0,34,.95), rgba(16,0,12,.96));
+  text-shadow:0 0 6px rgba(255,45,149,.95), 0 0 18px rgba(255,45,149,.55);
+  box-shadow:inset 0 0 12px rgba(255,45,149,.42),
+             0 0 16px rgba(255,45,149,.55),
+             0 0 36px rgba(255,45,149,.26);
+  animation:cyberOn 1.1s ease-in-out infinite;
+}
+#bar button#b-night.on::before{
+  background:repeating-linear-gradient(180deg, rgba(255,45,149,.12) 0 1px, transparent 1px 3px);
+}
+#bar button#b-night.on::after{
+  background:
+    linear-gradient(#ff2d95,#ff2d95) left  top   /7px 1px no-repeat,
+    linear-gradient(#ff2d95,#ff2d95) left  top   /1px 7px no-repeat,
+    linear-gradient(#ff2d95,#ff2d95) right bottom/7px 1px no-repeat,
+    linear-gradient(#ff2d95,#ff2d95) right bottom/1px 7px no-repeat;
+}
+@keyframes cyberIdle{
+  0%,100%{ box-shadow:inset 0 0 8px rgba(0,229,255,.28),0 0 10px rgba(0,229,255,.30),0 0 22px rgba(0,229,255,.14); }
+  50%    { box-shadow:inset 0 0 13px rgba(0,229,255,.46),0 0 17px rgba(0,229,255,.50),0 0 32px rgba(0,229,255,.24); }
+}
+@keyframes cyberOn{
+  0%,100%{ opacity:1; }
+  50%    { opacity:.80; }
+}
+@media (prefers-reduced-motion: reduce){
+  #bar button#b-night, #bar button#b-night.on{ animation:none; }
+}

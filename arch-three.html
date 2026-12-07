@@ -1067,12 +1067,11 @@ function attachLayerClip(m, outMats) {
     mat.clippingPlanes = [plane];
     mat.clipShadows = true;
     mat.envMapIntensity = 0;
-    /* 没有环境贴图时，任何金属度都会渲染成黑色 —— 只要 >0 就压到 0 */
-    if (mat.metalness !== undefined && mat.metalness > 0.001) {
-      mat.metalness = 0.0;
-    }
-    if (mat.roughness !== undefined && mat.roughness < 0.85) {
-      mat.roughness = 0.85;
+    /* 没有环境贴图时金属度过高会发黑，但不能压成 0 —— 全压平会丢失材质质感。
+       保留 0.18 一点点金属感，粗糙度限制在 [0.42, 0.78] 让高光回来 */
+    if (mat.metalness !== undefined && mat.metalness > 0.18) mat.metalness = 0.18;
+    if (mat.roughness !== undefined) {
+      mat.roughness = Math.min(0.78, Math.max(0.42, mat.roughness));
     }
     o.material = mat;
     if (outMats) outMats.push(mat);
@@ -1500,13 +1499,13 @@ function buildPensForArch(arch) {
               signMats.push(mt);
             } else {
               /* 结构件：基色提亮一点，夜景里不至于糊成黑影 */
-              if (mt.color && mt.color.multiplyScalar) mt.color.multiplyScalar(1.75);
+              if (mt.color && mt.color.multiplyScalar) mt.color.multiplyScalar(1.35);
               /* structure panels: a faint self-glow in their own base colour.
                  kept deliberately low (0.22) so the geometry reads at night
                  without washing out into flat white */
               if (mt.emissive && mt.emissive.setRGB && mt.color) {
                 mt.emissive.setRGB(mt.color.r * 0.55, mt.color.g * 0.55, mt.color.b * 0.55);
-                mt.emissiveIntensity = 0.22;
+                mt.emissiveIntensity = 0.10;
                 mt.needsUpdate = true;
               }
             }
@@ -3610,9 +3609,11 @@ function nightMaterial(pack, baseMat, slot) {
   m.__baseRGB = (m.color && typeof m.color.r === 'number')
     ? [m.color.r, m.color.g, m.color.b] : [1, 1, 1];
 
-  /* 没有环境贴图：金属度必须归零，否则整块发黑 */
-  if (m.metalness !== undefined && m.metalness > 0.001) m.metalness = 0;
-  if (m.roughness !== undefined && m.roughness < 0.85) m.roughness = 0.85;
+  /* 保留一点金属感和高光，否则整栋楼会糊成没有细节的哑光块 */
+  if (m.metalness !== undefined && m.metalness > 0.18) m.metalness = 0.18;
+  if (m.roughness !== undefined) {
+    m.roughness = Math.min(0.78, Math.max(0.42, m.roughness));
+  }
 
   if (isSign && m.map) m.emissiveMap = m.map;
   const _pal = NEON[NIGHT.mood || 'light'] || NEON.light;
@@ -4423,8 +4424,8 @@ function updateNight(dt) {
     }
   }
   sun.intensity  = mix(2.20, 0.24);
-  hemi.intensity = mix(0.85, 0.34);
-  fill.intensity = mix(0.38, 0.14);
+  hemi.intensity = mix(0.85, 0.20);
+  fill.intensity = mix(0.38, 0.07);
   exposureBase   = mix(0.98, 1.08);
   if (typeof scene.backgroundIntensity === 'number') {
     scene.backgroundIntensity = SKY_BG * mix(2.10, 0.16);
