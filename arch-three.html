@@ -3769,9 +3769,10 @@ function nightMaterial(pack, baseMat, slot) {
        metalness 0.28，方向光会在同一朝向的立面上打出镜面高光,
        所有楼的同一个面都会发白。背景楼改成 matte 消除高光带。 */
     if (m.metalness !== undefined) m.metalness = 0.0;
-    if (m.roughness !== undefined) m.roughness = 0.94;
+    if (m.roughness !== undefined) m.roughness = 1.0;
+    if (m.envMapIntensity !== undefined) m.envMapIntensity = 0.0;
     /* Kenney colormap 本身是浅粉/白色，再压一半让墙面真的暗下来 */
-    if (m.color && m.color.multiplyScalar) m.color.multiplyScalar(0.52);
+    if (m.color && m.color.multiplyScalar) m.color.multiplyScalar(0.42);
     if (m.map && !isAccent) {
       const wmask = winMaskFor(m.map);
       if (wmask) {
@@ -4785,7 +4786,7 @@ function updateNight(dt) {
   if (rimLight) {
     const rhs = neonHSFor(2, tt);
     if (rimLight.color && rimLight.color.setHSL) rimLight.color.setHSL(rhs[0], 0.88, 0.55);
-    rimLight.intensity = 0.14 * NIGHT.t;   /* 只做轻微勾边，避免一侧过亮 */
+    rimLight.intensity = 0.06 * NIGHT.t;   /* 只做轻微勾边，避免一侧过亮 */
   }
 
   const t = NIGHT.t;
@@ -4799,9 +4800,9 @@ function updateNight(dt) {
       scene.fog.color.copy(fc);
     }
   }
-  sun.intensity  = mix(2.20, 0.24);
-  hemi.intensity = mix(0.85, 0.09);
-  fill.intensity = mix(0.38, 0.035);
+  sun.intensity  = mix(2.20, 0.18);
+  hemi.intensity = mix(0.85, 0.12);
+  fill.intensity = mix(0.38, 0.05);
   exposureBase   = mix(0.98, 0.86);
   if (typeof scene.backgroundIntensity === 'number') {
     scene.backgroundIntensity = SKY_BG * mix(2.10, 0.05);
