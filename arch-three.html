@@ -569,6 +569,13 @@ scene.add(sun);
 scene.add(sun.target);
 
 const fill = new THREE.DirectionalLight(0x6fa0d8, 0.85);
+
+/* 夜景科技轮廓光：从太阳反方向打一盏冷色光，只勾建筑边缘（rim light）
+   强度只在夜景生效，颜色跟随音乐色相 -> 科幻霓虹感 */
+const rimLight = new THREE.DirectionalLight(0x00e5ff, 0.0);
+rimLight.position.set(6.4, 4.6, -6.8);
+rimLight.castShadow = false;
+scene.add(rimLight);
 fill.position.set(5.5, 3.2, -7.8);
 scene.add(fill);
 
@@ -1069,9 +1076,9 @@ function attachLayerClip(m, outMats) {
     mat.envMapIntensity = 0;
     /* 没有环境贴图时金属度过高会发黑，但不能压成 0 —— 全压平会丢失材质质感。
        保留 0.18 一点点金属感，粗糙度限制在 [0.42, 0.78] 让高光回来 */
-    if (mat.metalness !== undefined && mat.metalness > 0.18) mat.metalness = 0.18;
+    if (mat.metalness !== undefined && mat.metalness > 0.28) mat.metalness = 0.28;
     if (mat.roughness !== undefined) {
-      mat.roughness = Math.min(0.78, Math.max(0.42, mat.roughness));
+      mat.roughness = Math.min(0.52, Math.max(0.26, mat.roughness));
     }
     o.material = mat;
     if (outMats) outMats.push(mat);
@@ -3607,15 +3614,15 @@ function nightMaterial(pack, baseMat, slot) {
      只有 Orange / MetalLight / Screen / Light 这些点缀件才轻微自发光 */
   const isAccent = !isSign && /^(Orange|MetalLight|Screen|Light)$/i.test(nm);
 
-  m.__emisK = isSign ? 1.00 : (isAccent ? 0.30 : 0.00);
+  m.__emisK = isSign ? 1.00 : (isAccent ? 0.55 : 0.00);
   m.__neon  = isSign;
   m.__baseRGB = (m.color && typeof m.color.r === 'number')
     ? [m.color.r, m.color.g, m.color.b] : [1, 1, 1];
 
   /* 保留一点金属感和高光，否则整栋楼会糊成没有细节的哑光块 */
-  if (m.metalness !== undefined && m.metalness > 0.18) m.metalness = 0.18;
+  if (m.metalness !== undefined && m.metalness > 0.28) m.metalness = 0.28;
   if (m.roughness !== undefined) {
-    m.roughness = Math.min(0.78, Math.max(0.42, m.roughness));
+    m.roughness = Math.min(0.52, Math.max(0.26, m.roughness));
   }
   /* 环境光压低后，楼体基色提一点点，避免建筑跟着环境一起变暗 */
   if (m.color && m.color.multiplyScalar) m.color.multiplyScalar(1.45);
@@ -3670,7 +3677,7 @@ function neonHSFor(slot, tt) {
   let h = baseH + slotOff + Math.sin(tt * speed + slot * 1.9) * amp;
   h = h - Math.floor(h);
 
-  return [h, 0.50 + tn * 0.40, 0.40 + b * 0.32];
+  return [h, 0.62 + tn * 0.34, 0.42 + b * 0.30];
 }
 
 let roadNightState = null;      /* 记录道路是否已按夜景压暗，避免每帧遍历 */
@@ -4347,6 +4354,7 @@ function updateNight(dt) {
   const on = NIGHT.t > 0.015;
   if (nightOn && mode === 'city') buildNightCity();
   const shown = updateNightVisibility();
+  if (rimLight) rimLight.intensity = 0;   /* 白天归零，夜景分支里再赋 */
   if (!on) return;
 
   /* neon colour follows the music continuously (per frame) */
@@ -4410,23 +4418,30 @@ function updateNight(dt) {
     }
   }
 
+  /* ---- 科技轮廓光：冷色勾边，颜色跟随音乐色相 ---- */
+  if (rimLight) {
+    const rhs = neonHSFor(2, tt);
+    if (rimLight.color && rimLight.color.setHSL) rimLight.color.setHSL(rhs[0], 0.88, 0.55);
+    rimLight.intensity = 0.55 * NIGHT.t;   /* 略高于主光，只勾边不抢主体 */
+  }
+
   const t = NIGHT.t;
   const mix = (a, b) => a + (b - a) * t;
 
   if (scene.fog) {
-    scene.fog.near = mix(45, 26);
-    scene.fog.far  = mix(175, 118);
+    scene.fog.near = mix(45, 20);
+    scene.fog.far  = mix(175, 92);
     if (scene.fog.color && scene.fog.color.setHex) {
       const fc = new THREE.Color(0xA9A9A3).lerp(new THREE.Color(0x0B1220), t);
       scene.fog.color.copy(fc);
     }
   }
-  sun.intensity  = mix(2.20, 0.22);
-  hemi.intensity = mix(0.85, 0.13);
-  fill.intensity = mix(0.38, 0.04);
-  exposureBase   = mix(0.98, 1.00);
+  sun.intensity  = mix(2.20, 0.30);
+  hemi.intensity = mix(0.85, 0.055);
+  fill.intensity = mix(0.38, 0.02);
+  exposureBase   = mix(0.98, 0.92);
   if (typeof scene.backgroundIntensity === 'number') {
-    scene.backgroundIntensity = SKY_BG * mix(2.10, 0.08);
+    scene.backgroundIntensity = SKY_BG * mix(2.10, 0.05);
   }
 }
 
