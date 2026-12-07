@@ -3765,6 +3765,11 @@ function nightMaterial(pack, baseMat, slot) {
     m.__tint = false;
     m.__emisK = 0.00;
     m.emissiveIntensity = 0;
+    /* 墙面压成纯哑光：之前 roughness 被夹到 0.26~0.52、
+       metalness 0.28，方向光会在同一朝向的立面上打出镜面高光,
+       所有楼的同一个面都会发白。背景楼改成 matte 消除高光带。 */
+    if (m.metalness !== undefined) m.metalness = 0.0;
+    if (m.roughness !== undefined) m.roughness = 0.94;
     /* Kenney colormap 本身是浅粉/白色，再压一半让墙面真的暗下来 */
     if (m.color && m.color.multiplyScalar) m.color.multiplyScalar(0.52);
     if (m.map && !isAccent) {
