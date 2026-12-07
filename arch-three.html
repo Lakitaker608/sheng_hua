@@ -3898,12 +3898,17 @@ function buildSigns() {
     const spots = nightSpots;
     const sz3  = new THREE.Vector3();
     const ctr3 = new THREE.Vector3();
+
+    const PLAT_W = 1.06;                       /* \u5e95\u5ea7\u5bbd\u5ea6\uff08\u5fc5\u987b < 2*minHalf\uff09 */
+    const PLAT_HALF = PLAT_W * 0.5;
+
     const measure = (o) => {
       o.updateMatrixWorld(true);
       const bb = new THREE.Box3().setFromObject(o);
       bb.getSize(sz3);
       return sz3;
     };
+    /* \u5e95\u9762\u4e2d\u5fc3\u5f52\u5230\u539f\u70b9 */
     const groundAndCenter = (o) => {
       o.updateMatrixWorld(true);
       const bb = new THREE.Box3().setFromObject(o);
@@ -3913,15 +3918,15 @@ function buildSigns() {
       o.position.z -= ctr3.z;
       return bb;
     };
-    const clearance = (x, z, r, skip) => {
-      let best = 1e9;
+    /* \u5468\u56f4\u5efa\u7b51\u5bc6\u5ea6\uff08\u534a\u5f84 3.4 \u5185\u7684\u697c\u6570\uff0c\u4e0d\u542b\u81ea\u5df1\uff09 */
+    const densityOf = (x, z, skip) => {
+      let n = 0;
       for (let k = 0; k < spots.length; k++) {
         if (k === skip) continue;
         const dx = spots[k].x - x, dz = spots[k].z - z;
-        const gap = Math.sqrt(dx * dx + dz * dz) - spots[k].half - r;
-        if (gap < best) best = gap;
+        if (dx * dx + dz * dz <= 3.4 * 3.4) n++;
       }
-      return best;
+      return n;
     };
     const darken = (root) => {
       root.traverse(o => {
@@ -3934,16 +3939,21 @@ function buildSigns() {
       });
     };
 
-    let placed = 0, noRoom = 0, thinned = 0;
+    let placed = 0, dense = 0, thinned = 0;
 
-    const placeOne = (sp, i, gapMin, thinMax) => {
-      if (h1(i * 7.3 + 1.1) > 0.88) return;
+    const placeOne = (sp, i, maxDens, thinMax) => {
+      if (h1(i * 7.3 + 1.1) > 0.90) return;
+
+      /* ---- \u53ea\u4fdd\u7559\u5efa\u7b51\u8f83\u5c11\u7684\u533a\u57df ---- */
+      if (densityOf(sp.x, sp.z, i) > maxDens) { dense++; return; }
+      if (h1(i * 13.1 + 6.7) > thinMax) { thinned++; return; }
 
       const si = Math.floor(h1(i * 3.9 + 2.7) * signNodes.length) % signNodes.length;
       let clone;
       try { clone = signNodes[si].clone(true); } catch (e) { return; }
       if (!clone) return;
 
+      /* ---- \u5c3a\u5bf8 ---- */
       let ox = 1, oy = 1, oz = 1;
       try {
         measure(clone);
@@ -3952,35 +3962,36 @@ function buildSigns() {
         oz = Math.max(0.001, sz3.z);
       } catch (e) {}
       const maxO = Math.max(ox, oy, oz);
-      const target = Math.max(0.95, Math.min(1.95, 1.10 + h1(i * 5.7 + 4.3) * 0.85));
+      /* \u706f\u724c\u6700\u5927\u5c3a\u5bf8 0.80~1.15\uff1a\u5916\u63a5\u534a\u5f84 <= 0.82\uff0c\u80fd\u653e\u5728\u6700\u5c0f\u697c\u9876(0.96) \u4e0a */
+      const target = 0.80 + h1(i * 5.7 + 4.3) * 0.35;
       const f  = target / maxO;
       const sw = ox * f, sh = oy * f, sd = oz * f;
-      const signR = Math.max(sw, sd) * 0.5;
 
-      const ang = h1(i * 12.7 + 3.3) * Math.PI * 2;
-      const outR = sp.half + 0.55 + signR;
-      const sx = sp.x + Math.cos(ang) * outR;
-      const sz = sp.z + Math.sin(ang) * outR;
-
-      if (clearance(sx, sz, signR + 0.22, i) < gapMin) { noRoom++; return; }
-      if (h1(i * 13.1 + 6.7) > thinMax) { thinned++; return; }
+      /* ---- \u88c5\u914d\u6302\u5728\u697c\u9876\uff1aplatform -> \u652f\u67b6 -> \u706f\u724c ---- */
+      const roofY = sp.top;
+      /* \u5e95\u5ea7\u53ef\u5728\u697c\u9876\u5185\u90e8\u5c0f\u5e45\u6f02\u79fb\uff0c\u4f46\u4e0d\u8d85\u51fa\u9876\u9762 */
+      const jit = Math.max(0, sp.half - PLAT_HALF - 0.06);
+      const jx = (h1(i * 2.9 + 1.7) - 0.5) * 2 * jit * 0.7;
+      const jz = (h1(i * 6.3 + 2.1) - 0.5) * 2 * jit * 0.7;
 
       const wrap = new THREE.Group();
-      wrap.position.set(sx, 0, sz);
+      wrap.position.set(sp.x + jx, roofY, sp.z + jz);
 
       let platTop = 0;
       if (platProto) {
         const pb = platProto.clone(true);
         const bbP = groundAndCenter(pb);
         const sP = new THREE.Vector3(); bbP.getSize(sP);
-        const fP = 1.50 / Math.max(0.001, Math.max(sP.x, sP.z));
+        const fP = PLAT_W / Math.max(0.001, Math.max(sP.x, sP.z));
         pb.scale.multiplyScalar(fP);
         platTop = sP.y * fP;
         darken(pb);
         wrap.add(pb);
       }
 
-      const signBottom = Math.max(platTop + 0.45, 2.05 + h1(i * 4.1 + 8.3) * 1.10);
+      /* \u652f\u67b6\uff1a\u4ece\u5e95\u5ea7\u9876\u9762\u5411\u4e0a\u5ef6\u4f38 */
+      const strutLen = 0.45 + h1(i * 4.1 + 8.3) * 0.75;
+      const signBottom = platTop + strutLen;
       if (supProto) {
         const st = supProto.clone(true);
         groundAndCenter(st);
@@ -3998,6 +4009,7 @@ function buildSigns() {
         wrap.add(bar);
       }
 
+      /* \u706f\u724c\uff1a\u5750\u5728\u652f\u67b6\u9876\u7aef */
       const signWrap = new THREE.Group();
       signWrap.add(clone);
       clone.updateMatrixWorld(true);
@@ -4005,7 +4017,7 @@ function buildSigns() {
       const cC = new THREE.Vector3(); bbC.getCenter(cC);
       clone.position.sub(cC);
       signWrap.scale.setScalar(f);
-      signWrap.rotation.y = Math.atan2(sx, sz) + (h1(i * 8.9 + 5.3) - 0.5) * 0.45;
+      signWrap.rotation.y = Math.atan2(sp.x, sp.z) + (h1(i * 8.9 + 5.3) - 0.5) * 0.45;
       signWrap.position.y = signBottom + sh * 0.5;
       wrap.add(signWrap);
 
@@ -4028,18 +4040,18 @@ function buildSigns() {
       placed++;
     };
 
-    /* 第一轮：严格（只在建筑稀疏处） */
-    spots.forEach((sp, i) => placeOne(sp, i, 0.22, 0.55));
-    /* 兜底：一块都没放下时放宽再跑一轮，保证不会全部消失 */
+    /* \u7b2c\u4e00\u8f6e\uff1a\u4ec5\u5efa\u7b51\u7a00\u758f\u5904\uff08\u5bc6\u5ea6<=2\uff09 + 55% \u62bd\u7a00 */
+    spots.forEach((sp, i) => placeOne(sp, i, 2, 0.55));
+    /* \u515c\u5e95\uff1a\u4e00\u5757\u90fd\u6ca1\u653e\u4e0b\u65f6\u653e\u5bbd */
     if (placed === 0) {
       console.warn('[night] signs: strict pass placed 0, relaxing');
-      noRoom = 0; thinned = 0;
-      spots.forEach((sp, i) => placeOne(sp, i, -0.30, 0.85));
+      dense = 0; thinned = 0;
+      spots.forEach((sp, i) => placeOne(sp, i, 6, 0.85));
     }
 
     signsPlaced = placed;
     console.info('[night] signs ' + placed + ' (models ' + signNodes.length +
-                 ', no-room ' + noRoom + ', thinned ' + thinned +
+                 ', dense ' + dense + ', thinned ' + thinned +
                  ', platform ' + (platProto ? 'yes' : 'no') +
                  ', strut ' + (supProto ? 'yes' : 'no') + ')');
   }).catch(e => console.warn('[night] sign build failed', e && e.message));
