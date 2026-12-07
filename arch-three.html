@@ -629,6 +629,37 @@ const PIX = {
               color: 0x8A7455, roughness: 1.0, metalness: 0.0 }),
 };
 
+/* ---- tech decoration: cyan grid on the night canvas ---- */
+try {
+  const GR = 256;
+  const gcv = document.createElement('canvas');
+  gcv.width = gcv.height = GR;
+  const g2 = gcv.getContext('2d');
+  if (g2) {
+    g2.fillStyle = '#0C141C';
+    g2.fillRect(0, 0, GR, GR);
+    g2.strokeStyle = 'rgba(0,240,255,0.15)';
+    g2.lineWidth = 2;
+    for (let k = 0; k <= 8; k++) {
+      const p = Math.round((k / 8) * GR) + 0.5;
+      g2.beginPath(); g2.moveTo(p, 0);  g2.lineTo(p, GR); g2.stroke();
+      g2.beginPath(); g2.moveTo(0, p);  g2.lineTo(GR, p); g2.stroke();
+    }
+    g2.strokeStyle = 'rgba(0,240,255,0.30)';
+    g2.lineWidth = 3;
+    g2.strokeRect(0, 0, GR, GR);
+    const gtex = new THREE.CanvasTexture(gcv);
+    gtex.colorSpace = THREE.SRGBColorSpace;
+    if (THREE.RepeatWrapping !== undefined) {
+      gtex.wrapS = THREE.RepeatWrapping;
+      gtex.wrapT = THREE.RepeatWrapping;
+    }
+    if (gtex.repeat && gtex.repeat.set) gtex.repeat.set(6, 6);
+    PIX.canvasNight.map = gtex;
+    PIX.canvasNight.needsUpdate = true;
+  }
+} catch (e) { /* canvas unavailable */ }
+
 /* ==========================================================
    8. HDR 环境（Radiance .hdr 手动解析，不依赖 addon）
    ========================================================== */
@@ -3698,15 +3729,25 @@ function neonHSFor(slot, tt) {
   const tn = rd ? Math.max(0, Math.min(1, TONE.tonal))  : 0.60;
   const en = rd ? Math.max(0, Math.min(1, TONE.energy)) : 0.50;
 
-  let baseH;
-  if (b > 0.55)        baseH = 0.50;
-  else if (tn < 0.50)  baseH = (en > 0.50) ? 0.90 : 0.78;
-  else                 baseH = 0.61;
+  /* ---- neon palette discipline: only 3 hues allowed ----
+     cyan #00f0ff (primary), magenta #ff00e5 (secondary), yellow #ffe600 (accent) */
+  const HUE_CYAN    = 0.5000;
+  const HUE_MAGENTA = 0.9167;
+  const HUE_YELLOW  = 0.1444;
 
-  const slotOff = (slot / NEON_N) * 0.26;
-  const speed   = 0.16 + en * 0.60;
-  const amp     = 0.04 + (1 - tn) * 0.12;
-  let h = baseH + slotOff + Math.sin(tt * speed + slot * 1.9) * amp;
+  const m6 = ((slot % 6) + 6) % 6;
+  let baseH;
+  if (m6 === 5)                              baseH = HUE_YELLOW;
+  else if (m6 === 0 || m6 === 2 || m6 === 4) baseH = HUE_CYAN;
+  else                                       baseH = HUE_MAGENTA;
+
+  /* music shifts the cyan/magenta balance */
+  if (b > 0.70 && m6 === 1) baseH = HUE_CYAN;
+  if (b < 0.38 && m6 === 0) baseH = HUE_MAGENTA;
+
+  /* tiny wobble inside the band, no full hue rotation */
+  const wob = Math.sin(tt * (0.16 + en * 0.60) + slot * 1.9) * 0.012;
+  let h = baseH + wob;
   h = h - Math.floor(h);
 
   return [h, 0.62 + tn * 0.34, 0.42 + b * 0.30];
