@@ -2997,22 +2997,32 @@ let last = performance.now();
 let t0 = performance.now();
 let acc = 0, frames = 0, fps = 0, msAvg = 0;
 
+/* ratio = 渲染倍率（相对 CSS 像素），可以 >1 做超采样 SSAA：
+   1.0 = 原生；2.0 = 每轴 2 倍 = 4 倍像素，边缘最干净但最吃显卡。
+   注：旧版用 Math.min(q.ratio, devicePixelRatio, 2) 封顶，
+   1x 屏幕上永远只能到 1.0，高档档位形同虚设。 */
 const QUALITY = [
+  { ratio: 2.5, shadow: 2048, name: '极致' },
   { ratio: 2.0, shadow: 2048, name: '高' },
   { ratio: 1.5, shadow: 1536, name: '中' },
   { ratio: 1.0, shadow: 1024, name: '低' },
-  { ratio: 0.75, shadow: 512, name: '流畅' },
+  { ratio: 0.75, shadow: 512, name: '省电' },
 ];
-let qIdx = 0;
+let qIdx = 1;                     /* 默认「高」= 2.0x 超采样 */
+const RES_MAX = 2.5;              /* 渲染倍率硬上限，防显存爆 */
 
 function applyQuality() {
   const q = QUALITY[qIdx];
-  pixelRatio = Math.min(q.ratio, window.devicePixelRatio || 1, 2);
+  /* 旧版受 devicePixelRatio 封顶，1x 屏上永远只能 1.0。
+     新版直接按档位，允许 >1 做超采样。 */
+  pixelRatio = Math.min(q.ratio, RES_MAX);
   sun.shadow.mapSize.set(q.shadow, q.shadow);
   if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
   layout();
   elSharp.textContent = q.name;
 }
+
+applyQuality();          /* 启动即套用默认画质档位 */
 
 function drawScene(now) {
   const dtRaw = (now - last) / 1000;
@@ -3095,7 +3105,7 @@ function drawScene(now) {
     else {
       const tSec = now / 1000;
       const since = tSec - lastResizeAt;
-      const cap = QUALITY[qIdx].ratio;
+      const cap = Math.min(QUALITY[qIdx].ratio, RES_MAX);
       if (emaDt > 0.036 && pixelRatio > 0.72 && since > 1.5) {
         pixelRatio = Math.max(0.72, pixelRatio * 0.90);
         layout(); warmup = 45; lastResizeAt = tSec;
