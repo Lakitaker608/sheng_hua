@@ -3060,6 +3060,7 @@ function applyQuality() {
   sun.shadow.mapSize.set(q.shadow, q.shadow);
   if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
   layout();
+  emaDt = 0.016;                 /* 重置帧时估值，避免刚切档就被砍分辨率 */
   elSharp.textContent = q.name;
 }
 
@@ -3147,11 +3148,12 @@ function drawScene(now) {
       const tSec = now / 1000;
       const since = tSec - lastResizeAt;
       const cap = Math.min(QUALITY[qIdx].ratio, RES_MAX);
-      if (emaDt > 0.036 && pixelRatio > 0.72 && since > 1.5) {
-        pixelRatio = Math.max(0.72, pixelRatio * 0.90);
+      const floorPR = Math.min(1.00, cap);   /* 分辨率下限：不低于 1x 原生 */
+      if (emaDt > 0.040 && pixelRatio > floorPR + 1e-6 && since > 1.5) {
+        pixelRatio = Math.max(floorPR, pixelRatio * 0.90);
         layout(); warmup = 45; lastResizeAt = tSec;
-      } else if (emaDt < 0.0135 && pixelRatio < cap && since > 3.0) {
-        pixelRatio = Math.min(cap, pixelRatio * 1.05);
+      } else if (emaDt < 0.0200 && pixelRatio < cap - 1e-6 && since > 1.5) {
+        pixelRatio = Math.min(cap, pixelRatio * 1.10);
         layout(); warmup = 120; lastResizeAt = tSec;
       }
     }
