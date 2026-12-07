@@ -4093,6 +4093,99 @@ function signMatFor(slot, base) {
   return m;
 }
 
+/* ==========================================================
+   Night searchlights
+   Double-layer additive cones on the tallest rooftops. 2 beams sweep at low
+   energy, up to 4 in the chorus. No real lights -> no shader cost.
+   ========================================================== */
+const BEAM_N = 4;
+const BEAMS = [];
+let beamsBuilt = false;
+
+function makeBeamTexture() {
+  try {
+    const cv = document.createElement('canvas');
+    cv.width = 8; cv.height = 64;
+    const g2 = cv.getContext('2d');
+    if (!g2) return null;
+    const grd = g2.createLinearGradient(0, 0, 0, 64);
+    grd.addColorStop(0.00, 'rgba(255,255,255,0.95)');
+    grd.addColorStop(0.22, 'rgba(255,255,255,0.58)');
+    grd.addColorStop(0.58, 'rgba(255,255,255,0.22)');
+    grd.addColorStop(1.00, 'rgba(255,255,255,0.00)');
+    g2.fillStyle = grd;
+    g2.fillRect(0, 0, 8, 64);
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    if (THREE.RepeatWrapping !== undefined) t.wrapS = THREE.RepeatWrapping;
+    t.needsUpdate = true;
+    return t;
+  } catch (e) { return null; }
+}
+
+function buildSearchlights() {
+  if (beamsBuilt || !nightSpots.length) return;
+  beamsBuilt = true;
+  const tex = makeBeamTexture();
+
+  /* tallest rooftops */
+  const sorted = nightSpots.slice().sort((a, b) =>
+    ((b.boxTop || b.top) - (a.boxTop || a.top)));
+  const picks = sorted.slice(0, BEAM_N);
+
+  for (let i = 0; i < picks.length; i++) {
+    const sp = picks[i];
+    const roofY = (typeof sp.boxTop === 'number') ? sp.boxTop : sp.top;
+    let itemTop = sp.top + 0.90;
+    const items = sp.roofItems || [];
+    for (let q = 0; q < items.length; q++) {
+      const tq = items[q];
+      if (typeof tq.top === 'number' && tq.top > itemTop) itemTop = tq.top;
+    }
+    const y = Math.max(roofY + 0.45, itemTop + 0.30);
+
+    const pivot = new THREE.Group();
+    const side = (i % 2 === 0) ? 1 : -1;
+    pivot.position.set(sp.x + side * sp.half * 0.55, y, sp.z);
+    const tilt = new THREE.Group();
+    tilt.rotation.x = -0.95;
+    pivot.add(tilt);
+
+    const mkBeam = (rad) => {
+      const geo = new THREE.ConeGeometry(rad, 1, 20, 1, true);
+      geo.translate(0, 0.5, 0);                 /* base at origin, tip at +1 */
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: true,
+        opacity: 0,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.frustumCulled = false;
+      return mesh;
+    };
+    const outer = mkBeam(1.70);
+    const inner = mkBeam(0.45);
+    tilt.add(outer);
+    tilt.add(inner);
+
+    pivot.userData.isBeam = true;
+    cityNightGroup.add(pivot);
+    BEAMS.push({
+      pivot: pivot, tilt: tilt, outer: outer, inner: inner, sp: sp,
+      fade: 0,
+      baseAz: h1(i * 7.1 + 2.3) * Math.PI * 2,
+      phase: h1(i * 3.3 + 5.7) * Math.PI * 2,
+      len: 12.0 + h1(i * 9.1 + 4.4) * 4.0,
+    });
+  }
+  console.info('[night] searchlights ' + BEAMS.length +
+               ' (base ' + Math.min(2, BEAMS.length) + ', chorus max ' + BEAMS.length + ')');
+}
+
 function buildSigns() {
   if (signsBuilt) return;
   signsBuilt = true;
@@ -4762,6 +4855,7 @@ function buildNightCity() {
           console.info('[night] patrol mechs: ' + rn);
         });
         buildSigns();
+    buildSearchlights();
       });
   });
 }
@@ -4860,6 +4954,36 @@ function updateNight(dt) {
       }
       lampGlow.material.opacity = Math.min(0.95, (0.55 + 0.32 * pulse) * NIGHT.t);
       lampGlow.visible = NIGHT.t > 0.02;
+    }
+  }
+
+  /* ---- 探照灯：2 盏常扫，副歌增到 4 盏 ---- */
+  if (BEAMS.length) {
+    const eRaw = Math.max(AVG.loud || 0, TONE.ready ? TONE.energy : 0.35);
+    /* 能量 <0.45 时 2 盏；0.45~0.75 线性升到 4 盏 */
+    const wantN = 2 + Math.min(2, Math.max(0, (eRaw - 0.45) / 0.30) * 2);
+    const swing = 0.18 + (TONE.ready ? TONE.energy : 0.4) * 0.78;
+    const _bc = _ptCol;
+    for (let bi = 0; bi < BEAMS.length; bi++) {
+      const b = BEAMS[bi];
+      const want = (bi < wantN) ? 1 : 0;
+      b.fade += (want - b.fade) * 0.07;
+      if (b.fade < 0.01) { b.pivot.visible = false; continue; }
+      b.pivot.visible = NIGHT.t > 0.02;
+      b.pivot.rotation.y = b.baseAz + Math.sin(tt * swing + b.phase) * 1.05;
+      b.tilt.rotation.x = -(0.78 + Math.sin(tt * swing * 0.55 + b.phase) * 0.30);
+
+      const bhs = neonHSFor(bi, tt);
+      if (_bc && _bc.setHSL) _bc.setHSL(bhs[0], 0.90, 0.62);
+      if (b.outer.material.color && _bc) b.outer.material.color.copy(_bc);
+      if (b.inner.material.color && _bc) b.inner.material.color.copy(_bc);
+
+      const blen = b.len * (0.85 + 0.35 * pulse);
+      b.outer.scale.set(1, blen, 1);
+      b.inner.scale.set(1, blen, 1);
+      const bop = b.fade * NIGHT.t * (0.75 + 0.55 * pulse);
+      b.outer.material.opacity = 0.095 * bop;
+      b.inner.material.opacity = 0.250 * bop;
     }
   }
 
