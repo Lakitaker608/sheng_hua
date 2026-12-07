@@ -3728,6 +3728,26 @@ let nightCityStarted = false;
    · emissiveMap = 招牌贴图 -> 只有图案亮，边框不亮
    ========================================================== */
 const nightSpots = [];
+/* 赛博路灯位置（给点光源池用） */
+const NIGHT_LAMP_POS = [];
+/* 点光源池：只点亮离相机最近的 N 盏，避免 80 盏全开拖垮性能 */
+const NIGHT_PT_N = 8;
+let NIGHT_PT = null;
+const _ptCol = (typeof THREE !== 'undefined') ? new THREE.Color() : null;
+
+function ensureNightPointLights() {
+  if (NIGHT_PT) return NIGHT_PT;
+  NIGHT_PT = { lights: [], sel: [], timer: 0 };
+  for (let i = 0; i < NIGHT_PT_N; i++) {
+    const L = new THREE.PointLight(0x7fb8ff, 0, 7.0, 2);
+    L.castShadow = false;          /* 点光源投影太贵，关掉 */
+    L.visible = false;
+    cityNightGroup.add(L);
+    NIGHT_PT.lights.push(L);
+  }
+  console.info('[night] street point lights: ' + NIGHT_PT_N);
+  return NIGHT_PT;
+}
 const SIGN_MATS = [];
 let signsBuilt = false, signsPlaced = 0;
 
@@ -4229,6 +4249,7 @@ function buildNightCity() {
                   if (!fit) continue;
                   const wrap = new THREE.Group();
                   wrap.position.set(pair[0], fit.h * 0.5, pair[1]);
+                  NIGHT_LAMP_POS.push({ x: pair[0], y: fit.h * 0.95, z: pair[1] });
                   wrap.rotation.y = h1(pair[0] * 1.7 + pair[1] * 4.9) * Math.PI * 2;
                   wrap.add(fit.wrap);
                   wrap.userData.isLamp = true;
@@ -4306,6 +4327,39 @@ function updateNight(dt) {
       const hs = neonHSFor(si + i, tt);
       if (mm.emissive && mm.emissive.setHSL) mm.emissive.setHSL(hs[0], hs[1], hs[2]);
       mm.emissiveIntensity = penInten;
+    }
+  }
+
+  /* ---- 赛博路灯单点光源：动态池，只点亮离相机最近的 N 盏 ---- */
+  if (NIGHT_LAMP_POS.length) {
+    const NP = ensureNightPointLights();
+    NP.timer -= dt;
+    if (NP.timer <= 0 || NP.sel.length === 0) {
+      NP.timer = 0.35;                       /* 每 0.35s 重新挑最近的几盏 */
+      const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z;
+      const arr = [];
+      for (let li = 0; li < NIGHT_LAMP_POS.length; li++) {
+        const p = NIGHT_LAMP_POS[li];
+        const dx = p.x - cx, dy = p.y - cy, dz = p.z - cz;
+        arr.push({ i: li, d: dx * dx + dy * dy + dz * dz });
+      }
+      arr.sort((a, b) => a.d - b.d);
+      NP.sel.length = 0;
+      for (let k = 0; k < NIGHT_PT_N && k < arr.length; k++) NP.sel.push(arr[k].i);
+    }
+    /* 颜色跟随音乐（与灯牌同一套逻辑，但压暗饱和、提亮明度，当照明用） */
+    const lhs = neonHSFor(0, tt);
+    _ptCol.setHSL(lhs[0], Math.min(0.75, lhs[1] * 0.85), 0.58);
+    const lampInten = (7.0 + 4.0 * pulse) * NIGHT.t;
+    for (let k = 0; k < NP.lights.length; k++) {
+      const L = NP.lights[k];
+      const li = NP.sel[k];
+      if (li === undefined || NIGHT.t < 0.02) { L.visible = false; L.intensity = 0; continue; }
+      const p = NIGHT_LAMP_POS[li];
+      L.position.set(p.x, p.y, p.z);
+      L.visible = true;
+      if (L.color && L.color.copy) L.color.copy(_ptCol);
+      L.intensity = lampInten;
     }
   }
 
