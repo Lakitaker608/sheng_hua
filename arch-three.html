@@ -1378,6 +1378,68 @@ const PEN_NIGHT_POOL = [
 const PEN = [];
 let penReady = false;
 
+/* ---- robots (small drones): light accents only, never large ---- */
+const CYB_ROBOTS = [
+  CYB + 'Robot Enemy Flying.glb',
+  CYB + 'Robot Enemy Flying Gun.glb',
+];
+let ROBOT_PROTOS = null;
+let robotLoading = null;
+function loadRobots(loader) {
+  if (ROBOT_PROTOS) return Promise.resolve(ROBOT_PROTOS);
+  if (robotLoading) return robotLoading;
+  robotLoading = Promise.all(
+    CYB_ROBOTS.map(u => loader.loadAsync(u).then(g => g.scene).catch(() => null))
+  ).then(list => {
+    ROBOT_PROTOS = list.filter(Boolean);
+    console.info('[night] robot prototypes: ' + ROBOT_PROTOS.length);
+    return ROBOT_PROTOS;
+  });
+  return robotLoading;
+}
+
+/* stretch only the lower "support" section vertically (k-times);
+   the upper body just moves up rigidly. A plain scale.y would stretch
+   the whole building including windows, which looks wrong. */
+function stretchSupportSection(root, k, splitRatio) {
+  if (!(k > 1)) return;
+  root.updateMatrixWorld(true);
+  const bb0 = new THREE.Box3().setFromObject(root);
+  const yMin = bb0.min.y;
+  const hTot = Math.max(0.001, bb0.max.y - bb0.min.y);
+  const y0 = yMin + hTot * (splitRatio || 0.36);
+  const dy = (k - 1) * (y0 - yMin);
+
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const l2r = new THREE.Matrix4();
+  const r2l = new THREE.Matrix4();
+  const v = new THREE.Vector3();
+  const doneGeo = new Set();
+
+  root.traverse(o => {
+    if (!o.isMesh || !o.geometry) return;
+    const g = o.geometry;
+    if (doneGeo.has(g.uuid)) return;
+    doneGeo.add(g.uuid);
+    const pos = g.attributes && g.attributes.position;
+    if (!pos || pos.count === 0) return;
+
+    l2r.multiplyMatrices(invRoot, o.matrixWorld);
+    r2l.copy(l2r).invert();
+    for (let ci = 0; ci < pos.count; ci++) {
+      v.set(pos.getX(ci), pos.getY(ci), pos.getZ(ci)).applyMatrix4(l2r);
+      if (v.y < y0) v.y = yMin + (v.y - yMin) * k;
+      else          v.y = v.y + dy;
+      v.applyMatrix4(r2l);
+      pos.setXYZ(ci, v.x, v.y, v.z);
+    }
+    pos.needsUpdate = true;
+    g.computeBoundingBox();
+    g.computeBoundingSphere();
+  });
+  root.updateMatrixWorld(true);
+}
+
 function buildPensForArch(arch) {
   const token = ++penToken;
   /* 清掉上一个原型的绘制物 */
@@ -1385,7 +1447,7 @@ function buildPensForArch(arch) {
   PEN.length = 0;
 
   const loader = new GLTFLoader();
-  loadColormaps().then(() => {
+  loadColormaps().then(() => loadRobots(loader)).then(() => {
     if (token !== penToken) return;
     /* night: drawn pens switch to the cyberpunk platforms that carry glowing sign panels */
     const useNightPool = nightOn && mode === 'city' && typeof PEN_NIGHT_POOL !== 'undefined';
@@ -1396,6 +1458,7 @@ function buildPensForArch(arch) {
       loader.loadAsync(pick[0] + pick[1] + '.glb').then(g => {
         if (token !== penToken) return;
         const m = g.scene;
+        if (useNightPool) { try { stretchSupportSection(m, 1.90, 0.36); } catch (e) {} }
         const bb = new THREE.Box3().setFromObject(m);
         const rawH = Math.max(0.01, bb.max.y - bb.min.y);
         const rawW = Math.max(0.01, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
@@ -1446,6 +1509,36 @@ function buildPensForArch(arch) {
             }
           });
         }
+        /* night pens: some rooftops get one small drone (sized in model units so it
+           stays small after the pen's own fit-to-canvas scaling) */
+        if (useNightPool && ROBOT_PROTOS && ROBOT_PROTOS.length) {
+          if (h1(i * 8.3 + 2.9) < 0.45) {
+            try {
+              const proto = ROBOT_PROTOS[i % ROBOT_PROTOS.length];
+              const d = makeDetail(proto, Math.max(0.8, rawW * 0.40), 0, 0);
+              if (d) {
+                const rw = new THREE.Group();
+                rw.position.set(
+                  (h1(i * 3.1) - 0.5) * rawW * 0.35,
+                  rawH * 0.92 + d.h * 0.5,
+                  (h1(i * 5.7) - 0.5) * rawW * 0.35
+                );
+                rw.rotation.y = h1(i * 2.3) * Math.PI * 2;
+                rw.add(d.wrap);
+                nightify(rw, 'cyb', 0, false);
+                /* robots must respect the layer clip, otherwise they float in early */
+                rw.traverse(o => {
+                  if (!o.isMesh || !o.material) return;
+                  o.material.clippingPlanes = [clipPlane];
+                  o.material.clipShadows = true;
+                  mats.push(o.material);
+                });
+                m.add(rw);
+              }
+            } catch (e) {}
+          }
+        }
+
         const wrap = new THREE.Group();
         wrap.position.set(slot.x, 0, slot.z);
         wrap.add(m);
@@ -1496,8 +1589,9 @@ function rebuildPens() {
     const w0 = slot.w * kQ * qW * SH.w;
 
     const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, w0 / 2, CITY_CELL_HALF);
-    const sy  = Math.max(0.001, (h0 * fit.vBoost) / p.rawH);
     const sxz = Math.max(0.001, (w0 * fit.hFactor) / p.rawW);
+    /* night pens: uniform scale (height already comes from the stretched support section) */
+    const sy  = p.nightPen ? sxz : Math.max(0.001, (h0 * fit.vBoost) / p.rawH);
     const topY = p.rawH * sy;
 
     /* ---- 层数 = 整栋高度 / 每层阈值（楼越高层数越多） ---- */
@@ -3829,6 +3923,36 @@ function detailBlocked(wrap) {
   return false;
 }
 
+/* background: a few small drones hovering above rooftops (0.85~1.40, deliberately small) */
+function buildNightRobots() {
+  if (!ROBOT_PROTOS || !ROBOT_PROTOS.length) return 0;
+  let n = 0;
+  for (let i = 0; i < nightSpots.length; i += 2) {
+    if (h1(i * 4.7 + 1.3) > 0.50) continue;
+    const sp = nightSpots[i];
+    try {
+      const proto = ROBOT_PROTOS[Math.floor(h1(i * 9.1) * ROBOT_PROTOS.length) % ROBOT_PROTOS.length];
+      const d = makeDetail(proto, 0.85 + h1(i * 6.7) * 0.55, 0, 0);
+      if (!d) continue;
+      const wrap = new THREE.Group();
+      const ro = sp.half * 0.55;
+      const ra = h1(i * 2.9) * Math.PI * 2;
+      wrap.position.set(
+        sp.x + Math.cos(ra) * ro,
+        (sp.boxTop || sp.top) + 0.50 + h1(i * 5.1) * 0.95,
+        sp.z + Math.sin(ra) * ro
+      );
+      wrap.rotation.y = h1(i * 7.3) * Math.PI * 2;
+      wrap.add(d.wrap);
+      wrap.userData.isRobot = true;
+      nightify(wrap, 'cyb', 0, false);
+      cityNightGroup.add(wrap);
+      n++;
+    } catch (e) {}
+  }
+  return n;
+}
+
 function buildNightDetails(P) {
   const cnt = { cable: 0, door: 0, pipe: 0, ant: 0, beam: 0 };
   let skipped = 0;
@@ -4120,6 +4244,10 @@ function buildNightCity() {
         console.info('[夜景] 赛博楼群 ' + nightSpots.length + ' 栋（平台+摩天楼）· ' +
                      propN + ' 件楼顶配件 · ' + lightN + ' 盏街灯');
         buildNightDetails(P);
+        loadRobots(new GLTFLoader()).then(() => {
+          const rn = buildNightRobots();
+          console.info('[night] patrol mechs: ' + rn);
+        });
         buildSigns();
       });
   });
