@@ -3613,9 +3613,12 @@ function nightMaterial(pack, baseMat, slot) {
   /* LightGrey / Grey / DarkGrey / Black 是结构主色（大面积），一律不发光；
      只有 Orange / MetalLight / Screen / Light 这些点缀件才轻微自发光 */
   const isAccent = !isSign && /^(Orange|MetalLight|Screen|Light)$/i.test(nm);
+  const isStruct = !isSign && !isAccent;
 
-  m.__emisK = isSign ? 1.00 : (isAccent ? 0.55 : 0.00);
+  /* 结构件也给自发光：底色 x 音乐霓虹色 -> 楼体整体线性发出彩色光 */
+  m.__emisK = isSign ? 1.00 : (isAccent ? 0.55 : 0.42);
   m.__neon  = isSign;
+  m.__tint  = isStruct;
   m.__baseRGB = (m.color && typeof m.color.r === 'number')
     ? [m.color.r, m.color.g, m.color.b] : [1, 1, 1];
 
@@ -3768,6 +3771,7 @@ const NIGHT_LAMP_POS = [];
    80 盏全铺，1 次 draw call，亮度完全可控（不会再出现平方反比失控把地面烧白）。 */
 let lampGlow = null;
 const _ptCol = (typeof THREE !== 'undefined') ? new THREE.Color() : null;
+const _tintCol = (typeof THREE !== 'undefined') ? new THREE.Color() : null;
 
 /* small concentrated glow texture */
 function makeGlowTexture() {
@@ -4369,6 +4373,13 @@ function updateNight(dt) {
       const hs = neonHSFor(m.__slot || 0, tt);
       if (m.emissive && m.emissive.setHSL) m.emissive.setHSL(hs[0], hs[1], hs[2]);
       else if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
+    } else if (m.__tint && m.__baseRGB && m.emissive && m.emissive.setRGB && _tintCol) {
+      /* 楼体线性发出彩色光：底色 x 霓虹色，保留材质之间的明暗层次 */
+      const hs = neonHSFor(m.__slot || 0, tt);
+      _tintCol.setHSL(hs[0], Math.min(0.90, hs[1] * 1.15), hs[2]);
+      m.emissive.setRGB(m.__baseRGB[0] * _tintCol.r,
+                        m.__baseRGB[1] * _tintCol.g,
+                        m.__baseRGB[2] * _tintCol.b);
     } else if (m.emissive && m.__baseRGB) {
       if (m.emissive.setRGB) m.emissive.setRGB(m.__baseRGB[0], m.__baseRGB[1], m.__baseRGB[2]);
       else if (m.emissive.set) m.emissive.set(m.__baseRGB[0], m.__baseRGB[1], m.__baseRGB[2]);
@@ -4422,7 +4433,7 @@ function updateNight(dt) {
   if (rimLight) {
     const rhs = neonHSFor(2, tt);
     if (rimLight.color && rimLight.color.setHSL) rimLight.color.setHSL(rhs[0], 0.88, 0.55);
-    rimLight.intensity = 0.55 * NIGHT.t;   /* 略高于主光，只勾边不抢主体 */
+    rimLight.intensity = 0.14 * NIGHT.t;   /* 只做轻微勾边，避免一侧过亮 */
   }
 
   const t = NIGHT.t;
@@ -4436,9 +4447,9 @@ function updateNight(dt) {
       scene.fog.color.copy(fc);
     }
   }
-  sun.intensity  = mix(2.20, 0.30);
-  hemi.intensity = mix(0.85, 0.055);
-  fill.intensity = mix(0.38, 0.02);
+  sun.intensity  = mix(2.20, 0.24);
+  hemi.intensity = mix(0.85, 0.12);
+  fill.intensity = mix(0.38, 0.05);
   exposureBase   = mix(0.98, 0.92);
   if (typeof scene.backgroundIntensity === 'number') {
     scene.backgroundIntensity = SKY_BG * mix(2.10, 0.05);
