@@ -3939,14 +3939,22 @@ function buildSigns() {
       });
     };
 
+    const SIGN_GAP = 4.00;              /* 相邻灯牌最小间距，直接消除堆叠 */
+    const placedPts = [];
     let placed = 0, dense = 0, thinned = 0;
 
     const placeOne = (sp, i, maxDens, thinMax) => {
-      if (h1(i * 7.3 + 1.1) > 0.94) return;
+      if (h1(i * 7.3 + 1.1) > 0.90) return;
 
       /* ---- \u53ea\u4fdd\u7559\u5efa\u7b51\u8f83\u5c11\u7684\u533a\u57df ---- */
       if (densityOf(sp.x, sp.z, i) > maxDens) { dense++; return; }
       if (h1(i * 13.1 + 6.7) > thinMax) { thinned++; return; }
+      /* 与已放灯牌保持最小间距，避免成片重叠 */
+      for (let q = 0; q < placedPts.length; q++) {
+        const pp = placedPts[q];
+        const ddx = pp.x - sp.x, ddz = pp.z - sp.z;
+        if (Math.sqrt(ddx * ddx + ddz * ddz) < SIGN_GAP) { thinned++; return; }
+      }
 
       const si = Math.floor(h1(i * 3.9 + 2.7) * signNodes.length) % signNodes.length;
       let clone;
@@ -3963,7 +3971,7 @@ function buildSigns() {
       } catch (e) {}
       const maxO = Math.max(ox, oy, oz);
       /* \u706f\u724c\u6700\u5927\u5c3a\u5bf8 0.80~1.15\uff1a\u5916\u63a5\u534a\u5f84 <= 0.82\uff0c\u80fd\u653e\u5728\u6700\u5c0f\u697c\u9876(0.96) \u4e0a */
-      const target = 0.80 + h1(i * 5.7 + 4.3) * 0.35;
+      const target = 0.68 + h1(i * 5.7 + 4.3) * 0.28;
       const f  = target / maxO;
       const sw = ox * f, sh = oy * f, sd = oz * f;
 
@@ -4074,6 +4082,7 @@ function buildSigns() {
         }
       });
 
+      placedPts.push({ x: sp.x, z: sp.z });
       wrap.userData.isSign = true;
       wrap.userData.signBase = platTop > 0;
       cityNightGroup.add(wrap);
@@ -4081,12 +4090,12 @@ function buildSigns() {
     };
 
     /* \u7b2c\u4e00\u8f6e\uff1a\u4ec5\u5efa\u7b51\u7a00\u758f\u5904\uff08\u5bc6\u5ea6<=2\uff09 + 55% \u62bd\u7a00 */
-    spots.forEach((sp, i) => placeOne(sp, i, 3, 0.72));
+    spots.forEach((sp, i) => placeOne(sp, i, 2, 0.62));
     /* \u515c\u5e95\uff1a\u4e00\u5757\u90fd\u6ca1\u653e\u4e0b\u65f6\u653e\u5bbd */
     if (placed === 0) {
       console.warn('[night] signs: strict pass placed 0, relaxing');
       dense = 0; thinned = 0;
-      spots.forEach((sp, i) => placeOne(sp, i, 9, 0.92));
+      spots.forEach((sp, i) => placeOne(sp, i, 4, 0.78));
     }
 
     signsPlaced = placed;
