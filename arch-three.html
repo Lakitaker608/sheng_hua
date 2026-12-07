@@ -1489,8 +1489,8 @@ function buildPensForArch(arch) {
             if (!o.isMesh || !o.material) return;
             const mt = o.material;
             const nm = mt.name || '';
-            const isSignTex = !!mt.map;
-            const isSignFlat = /^Texture_Signs$/i.test(nm);
+            const isSignTex = /^Texture_Signs$/i.test(nm) && !!mt.map;
+            const isSignFlat = /^Texture_Signs$/i.test(nm) && !mt.map;
             if (isSignTex || isSignFlat) {
               if (isSignTex) mt.emissiveMap = mt.map;
               if (mt.emissive && mt.emissive.setHex) mt.emissive.setHex(0xffffff);
@@ -3599,7 +3599,10 @@ function nightMaterial(pack, baseMat, slot) {
   /* ★ 只有「带贴图的招牌面」和「少量高光部件」才自发光。
      赛博模型绝大多数材质没有贴图（LightGrey/Grey/Black 等纯色），
      给它们上满强度霓虹 emissive 会整块发白 —— 这是之前"变白"的原因。 */
-  const isSign   = !!(m.map);
+  /* ONLY materials literally named Texture_Signs are sign panels.
+     Kenney colormap materials also carry a map, so !!m.map wrongly lit
+     entire Kenney skyscrapers as neon signs -> whole scene washed white. */
+  const isSign   = /^Texture_Signs$/i.test(nm);
   /* LightGrey / Grey / DarkGrey / Black 是结构主色（大面积），一律不发光；
      只有 Orange / MetalLight / Screen / Light 这些点缀件才轻微自发光 */
   const isAccent = !isSign && /^(Orange|MetalLight|Screen|Light)$/i.test(nm);
@@ -3754,20 +3757,21 @@ const nightSpots = [];
 const NIGHT_LAMP_POS = [];
 /* 地面光斑：径向渐变贴图 + 加法混合。
    80 盏全铺，1 次 draw call，亮度完全可控（不会再出现平方反比失控把地面烧白）。 */
-let lampPools = null;
+let lampGlow = null;
 const _ptCol = (typeof THREE !== 'undefined') ? new THREE.Color() : null;
 
-function makePoolTexture() {
+/* small concentrated glow texture */
+function makeGlowTexture() {
   try {
-    const S = 128;
+    const S = 64;
     const cv = document.createElement('canvas');
     cv.width = cv.height = S;
     const g = cv.getContext('2d');
     if (!g) return null;
     const grd = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
-    grd.addColorStop(0.00, 'rgba(255,255,255,0.90)');
-    grd.addColorStop(0.22, 'rgba(255,255,255,0.34)');
-    grd.addColorStop(0.50, 'rgba(255,255,255,0.08)');
+    grd.addColorStop(0.00, 'rgba(255,255,255,1.00)');
+    grd.addColorStop(0.22, 'rgba(255,255,255,0.62)');
+    grd.addColorStop(0.55, 'rgba(255,255,255,0.14)');
     grd.addColorStop(1.00, 'rgba(255,255,255,0.00)');
     g.fillStyle = grd;
     g.fillRect(0, 0, S, S);
@@ -3777,42 +3781,35 @@ function makePoolTexture() {
   } catch (e) { return null; }
 }
 
-function buildNightLampPools() {
-  if (lampPools || !NIGHT_LAMP_POS.length) return;
-  const geo = new THREE.PlaneGeometry(1, 1);
-  if (geo.rotateX) geo.rotateX(-Math.PI / 2);
-  const mat = new THREE.MeshBasicMaterial({
-    map: makePoolTexture(),
+/* lamp-tip glow: Points = always camera-facing, 1 draw call, fixed pixel size */
+function buildNightLampGlow() {
+  if (lampGlow || !NIGHT_LAMP_POS.length) return;
+  const n = NIGHT_LAMP_POS.length;
+  const arr = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const p = NIGHT_LAMP_POS[i];
+    arr[i * 3]     = p.x;
+    arr[i * 3 + 1] = p.y;
+    arr[i * 3 + 2] = p.z;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+  const mat = new THREE.PointsMaterial({
+    map: makeGlowTexture(),
+    size: 7,
+    sizeAttenuation: false,
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     opacity: 0,
     color: 0xffffff,
   });
-  lampPools = new THREE.InstancedMesh(geo, mat, NIGHT_LAMP_POS.length);
-  lampPools.frustumCulled = false;
-  lampPools.renderOrder = 3;
-  lampPools.visible = false;
-
-  const m4 = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const pos = new THREE.Vector3();
-  const scl = new THREE.Vector3();
-  const YAX = new THREE.Vector3(0, 1, 0);
-  /* PlaneGeometry(1,1) 缩放后边长就是 R —— 所以 R 是「直径」。
-     R=1.4 -> 半径 0.7，覆盖 80*pi*0.49/829 ≈ 15%，小而独立 */
-  const R = 1.4;
-  for (let i = 0; i < NIGHT_LAMP_POS.length; i++) {
-    const p = NIGHT_LAMP_POS[i];
-    pos.set(p.x, 0.022, p.z);
-    q.setFromAxisAngle(YAX, (i * 1.7) % (Math.PI * 2));
-    scl.set(R, 1, R);
-    m4.compose(pos, q, scl);
-    lampPools.setMatrixAt(i, m4);
-  }
-  lampPools.instanceMatrix.needsUpdate = true;
-  cityNightGroup.add(lampPools);
-  console.info('[night] ground light pools: ' + NIGHT_LAMP_POS.length);
+  lampGlow = new THREE.Points(geo, mat);
+  lampGlow.frustumCulled = false;
+  lampGlow.renderOrder = 4;
+  lampGlow.visible = false;
+  cityNightGroup.add(lampGlow);
+  console.info('[night] lamp tip glow: ' + n);
 }
 const SIGN_MATS = [];
 let signsBuilt = false, signsPlaced = 0;
@@ -4399,16 +4396,15 @@ function updateNight(dt) {
   /* ---- 赛博路灯单点光源：动态池，只点亮离相机最近的 N 盏 ---- */
   /* ---- 路灯地面光斑：颜色跟随音乐，亮度克制 ---- */
   if (NIGHT_LAMP_POS.length) {
-    if (!lampPools) buildNightLampPools();
-    if (lampPools && lampPools.material) {
+    if (!lampGlow) buildNightLampGlow();
+    if (lampGlow && lampGlow.material) {
       const hs = neonHSFor(0, tt);
-      _ptCol.setHSL(hs[0], Math.min(0.80, hs[1] * 0.95), 0.56);
-      if (lampPools.material.color && lampPools.material.color.copy) {
-        lampPools.material.color.copy(_ptCol);
+      _ptCol.setHSL(hs[0], Math.min(0.85, hs[1]), 0.62);
+      if (lampGlow.material.color && lampGlow.material.color.copy) {
+        lampGlow.material.color.copy(_ptCol);
       }
-      /* opacity 就是"亮度"：加法混合下 0.2~0.5 只会在灯下压出柔和光圈 */
-      lampPools.material.opacity = Math.min(0.20, (0.10 + 0.05 * pulse) * NIGHT.t);
-      lampPools.visible = NIGHT.t > 0.02;
+      lampGlow.material.opacity = Math.min(0.95, (0.55 + 0.32 * pulse) * NIGHT.t);
+      lampGlow.visible = NIGHT.t > 0.02;
     }
   }
 
