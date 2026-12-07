@@ -3617,6 +3617,8 @@ function nightMaterial(pack, baseMat, slot) {
   if (m.roughness !== undefined) {
     m.roughness = Math.min(0.78, Math.max(0.42, m.roughness));
   }
+  /* 环境光压低后，楼体基色提一点点，避免建筑跟着环境一起变暗 */
+  if (m.color && m.color.multiplyScalar) m.color.multiplyScalar(1.45);
 
   if (isSign && m.map) m.emissiveMap = m.map;
   const _pal = NEON[NIGHT.mood || 'light'] || NEON.light;
@@ -4419,12 +4421,12 @@ function updateNight(dt) {
       scene.fog.color.copy(fc);
     }
   }
-  sun.intensity  = mix(2.20, 0.24);
-  hemi.intensity = mix(0.85, 0.20);
-  fill.intensity = mix(0.38, 0.07);
-  exposureBase   = mix(0.98, 1.08);
+  sun.intensity  = mix(2.20, 0.22);
+  hemi.intensity = mix(0.85, 0.13);
+  fill.intensity = mix(0.38, 0.04);
+  exposureBase   = mix(0.98, 1.00);
   if (typeof scene.backgroundIntensity === 'number') {
-    scene.backgroundIntensity = SKY_BG * mix(2.10, 0.16);
+    scene.backgroundIntensity = SKY_BG * mix(2.10, 0.08);
   }
 }
 
