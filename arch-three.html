@@ -3658,6 +3658,65 @@ const NIGHT_MAT = new Map();      /* pack|sig|slot -> 材质 */
    (white = window, black = wall) once per colormap texture so emissiveMap
    can light ONLY the windows.
    ========================================================== */
+/* ==========================================================
+   Kenney night map
+   Kenney buildings all share the same rotation, so one model face maps to a
+   bright/white region of the colormap -> that face is always white no matter
+   where the camera is. Bake a darkened copy that compresses highlights and
+   use it as the diffuse map.
+   ========================================================== */
+const NIGHT_MAP = new Map();
+let nightMapCount = 0;
+
+function nightMapFor(tex) {
+  if (!tex) return null;
+  const key = tex.uuid || 'nokey';
+  if (NIGHT_MAP.has(key)) return NIGHT_MAP.get(key);
+  NIGHT_MAP.set(key, null);
+  const img = tex.image;
+  if (!img || !img.width || !img.height) return null;
+  try {
+    const MW = Math.min(512, img.width);
+    const MH = Math.min(512, img.height);
+    const cv = document.createElement('canvas');
+    cv.width = MW; cv.height = MH;
+    const g2 = cv.getContext('2d');
+    if (!g2) return null;
+    g2.drawImage(img, 0, 0, MW, MH);
+    const id = g2.getImageData(0, 0, MW, MH);
+    const d = id.data;
+    let hi = 0;
+    for (let p = 0; p < d.length; p += 4) {
+      const r = d[p], g = d[p + 1], b = d[p + 2];
+      const lum = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
+      /* highlight compression: lum<=0.45 keeps f=1, lum=1 -> f=0.20 */
+      const f = 1 - 0.80 * Math.max(0, (lum - 0.45) / 0.55);
+      if (lum > 0.7) hi++;
+      /* slight cool tint so the walls read as night concrete */
+      d[p]     = Math.round(r * f * 0.94);
+      d[p + 1] = Math.round(g * f * 0.97);
+      d[p + 2] = Math.round(b * f * 1.06 > 255 ? 255 : b * f * 1.06);
+    }
+    g2.putImageData(id, 0, 0);
+    const ntex = new THREE.CanvasTexture(cv);
+    ntex.colorSpace = THREE.SRGBColorSpace;
+    if (tex.repeat && ntex.repeat && ntex.repeat.copy) {
+      try { ntex.repeat.copy(tex.repeat); } catch (e) {}
+    }
+    if (tex.offset && ntex.offset && ntex.offset.copy) {
+      try { ntex.offset.copy(tex.offset); } catch (e) {}
+    }
+    ntex.needsUpdate = true;
+    NIGHT_MAP.set(key, ntex);
+    nightMapCount++;
+    console.info('[night] night map ' + MW + 'x' + MH + ' brightpx=' + hi +
+                 ' (' + nightMapCount + ' total)');
+    return ntex;
+  } catch (e) {
+    return null;
+  }
+}
+
 const WIN_MASK = new Map();
 let winMaskCount = 0;
 
@@ -3765,6 +3824,12 @@ function nightMaterial(pack, baseMat, slot) {
     m.__tint = false;
     m.__emisK = 0.00;
     m.emissiveIntensity = 0;
+    /* 换成压缩过高光的夜景贴图，固定的白面就没了 */
+    const _origMap = m.map;
+    if (_origMap) {
+      const nmap = nightMapFor(_origMap);
+      if (nmap) m.map = nmap;
+    }
     /* 墙面压成纯哑光：之前 roughness 被夹到 0.26~0.52、
        metalness 0.28，方向光会在同一朝向的立面上打出镜面高光,
        所有楼的同一个面都会发白。背景楼改成 matte 消除高光带。 */
@@ -3772,9 +3837,10 @@ function nightMaterial(pack, baseMat, slot) {
     if (m.roughness !== undefined) m.roughness = 1.0;
     if (m.envMapIntensity !== undefined) m.envMapIntensity = 0.0;
     /* Kenney colormap 本身是浅粉/白色，再压一半让墙面真的暗下来 */
-    if (m.color && m.color.multiplyScalar) m.color.multiplyScalar(0.42);
-    if (m.map && !isAccent) {
-      const wmask = winMaskFor(m.map);
+    if (m.color && m.color.multiplyScalar) m.color.multiplyScalar(0.62);
+    if ((m.map || _origMap) && !isAccent) {
+      const _wtex = _origMap || m.map;
+      const wmask = winMaskFor(_wtex);
       if (wmask) {
         m.emissiveMap = wmask;
         m.__win = true;
