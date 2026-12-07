@@ -3730,23 +3730,65 @@ let nightCityStarted = false;
 const nightSpots = [];
 /* 赛博路灯位置（给点光源池用） */
 const NIGHT_LAMP_POS = [];
-/* 点光源池：只点亮离相机最近的 N 盏，避免 80 盏全开拖垮性能 */
-const NIGHT_PT_N = 8;
-let NIGHT_PT = null;
+/* 地面光斑：径向渐变贴图 + 加法混合。
+   80 盏全铺，1 次 draw call，亮度完全可控（不会再出现平方反比失控把地面烧白）。 */
+let lampPools = null;
 const _ptCol = (typeof THREE !== 'undefined') ? new THREE.Color() : null;
 
-function ensureNightPointLights() {
-  if (NIGHT_PT) return NIGHT_PT;
-  NIGHT_PT = { lights: [], sel: [], timer: 0 };
-  for (let i = 0; i < NIGHT_PT_N; i++) {
-    const L = new THREE.PointLight(0x7fb8ff, 0, 7.0, 2);
-    L.castShadow = false;          /* 点光源投影太贵，关掉 */
-    L.visible = false;
-    cityNightGroup.add(L);
-    NIGHT_PT.lights.push(L);
+function makePoolTexture() {
+  try {
+    const S = 128;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d');
+    if (!g) return null;
+    const grd = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+    grd.addColorStop(0.00, 'rgba(255,255,255,0.95)');
+    grd.addColorStop(0.30, 'rgba(255,255,255,0.46)');
+    grd.addColorStop(0.62, 'rgba(255,255,255,0.14)');
+    grd.addColorStop(1.00, 'rgba(255,255,255,0.00)');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, S, S);
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  } catch (e) { return null; }
+}
+
+function buildNightLampPools() {
+  if (lampPools || !NIGHT_LAMP_POS.length) return;
+  const geo = new THREE.PlaneGeometry(1, 1);
+  if (geo.rotateX) geo.rotateX(-Math.PI / 2);
+  const mat = new THREE.MeshBasicMaterial({
+    map: makePoolTexture(),
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    opacity: 0,
+    color: 0xffffff,
+  });
+  lampPools = new THREE.InstancedMesh(geo, mat, NIGHT_LAMP_POS.length);
+  lampPools.frustumCulled = false;
+  lampPools.renderOrder = 3;
+  lampPools.visible = false;
+
+  const m4 = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const pos = new THREE.Vector3();
+  const scl = new THREE.Vector3();
+  const YAX = new THREE.Vector3(0, 1, 0);
+  const R = 2.0;
+  for (let i = 0; i < NIGHT_LAMP_POS.length; i++) {
+    const p = NIGHT_LAMP_POS[i];
+    pos.set(p.x, 0.022, p.z);
+    q.setFromAxisAngle(YAX, (i * 1.7) % (Math.PI * 2));
+    scl.set(R, 1, R);
+    m4.compose(pos, q, scl);
+    lampPools.setMatrixAt(i, m4);
   }
-  console.info('[night] street point lights: ' + NIGHT_PT_N);
-  return NIGHT_PT;
+  lampPools.instanceMatrix.needsUpdate = true;
+  cityNightGroup.add(lampPools);
+  console.info('[night] ground light pools: ' + NIGHT_LAMP_POS.length);
 }
 const SIGN_MATS = [];
 let signsBuilt = false, signsPlaced = 0;
@@ -4331,35 +4373,18 @@ function updateNight(dt) {
   }
 
   /* ---- 赛博路灯单点光源：动态池，只点亮离相机最近的 N 盏 ---- */
+  /* ---- 路灯地面光斑：颜色跟随音乐，亮度克制 ---- */
   if (NIGHT_LAMP_POS.length) {
-    const NP = ensureNightPointLights();
-    NP.timer -= dt;
-    if (NP.timer <= 0 || NP.sel.length === 0) {
-      NP.timer = 0.35;                       /* 每 0.35s 重新挑最近的几盏 */
-      const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z;
-      const arr = [];
-      for (let li = 0; li < NIGHT_LAMP_POS.length; li++) {
-        const p = NIGHT_LAMP_POS[li];
-        const dx = p.x - cx, dy = p.y - cy, dz = p.z - cz;
-        arr.push({ i: li, d: dx * dx + dy * dy + dz * dz });
+    if (!lampPools) buildNightLampPools();
+    if (lampPools && lampPools.material) {
+      const hs = neonHSFor(0, tt);
+      _ptCol.setHSL(hs[0], Math.min(0.80, hs[1] * 0.95), 0.56);
+      if (lampPools.material.color && lampPools.material.color.copy) {
+        lampPools.material.color.copy(_ptCol);
       }
-      arr.sort((a, b) => a.d - b.d);
-      NP.sel.length = 0;
-      for (let k = 0; k < NIGHT_PT_N && k < arr.length; k++) NP.sel.push(arr[k].i);
-    }
-    /* 颜色跟随音乐（与灯牌同一套逻辑，但压暗饱和、提亮明度，当照明用） */
-    const lhs = neonHSFor(0, tt);
-    _ptCol.setHSL(lhs[0], Math.min(0.75, lhs[1] * 0.85), 0.58);
-    const lampInten = (7.0 + 4.0 * pulse) * NIGHT.t;
-    for (let k = 0; k < NP.lights.length; k++) {
-      const L = NP.lights[k];
-      const li = NP.sel[k];
-      if (li === undefined || NIGHT.t < 0.02) { L.visible = false; L.intensity = 0; continue; }
-      const p = NIGHT_LAMP_POS[li];
-      L.position.set(p.x, p.y, p.z);
-      L.visible = true;
-      if (L.color && L.color.copy) L.color.copy(_ptCol);
-      L.intensity = lampInten;
+      /* opacity 就是"亮度"：加法混合下 0.2~0.5 只会在灯下压出柔和光圈 */
+      lampPools.material.opacity = Math.min(0.55, (0.26 + 0.16 * pulse) * NIGHT.t);
+      lampPools.visible = NIGHT.t > 0.02;
     }
   }
 
