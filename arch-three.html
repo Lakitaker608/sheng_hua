@@ -3620,7 +3620,7 @@ function nightMaterial(pack, baseMat, slot) {
   const isStruct = !isSign && !isAccent;
 
   /* 结构件也给自发光：底色 x 音乐霓虹色 -> 楼体整体线性发出彩色光 */
-  m.__emisK = isSign ? 1.00 : (isAccent ? 0.48 : 0.28);
+  m.__emisK = isSign ? 1.00 : (isAccent ? 0.48 : (m.map ? 0.12 : 0.28));
   m.__neon  = isSign;
   m.__tint  = isStruct;
   m.__baseRGB = (m.color && typeof m.color.r === 'number')
@@ -3636,11 +3636,13 @@ function nightMaterial(pack, baseMat, slot) {
      非贴图材质（赛博纯色）才需要提亮。两者都设硬上限。 */
   if (m.color && m.color.multiplyScalar) {
     const _hasMap = !!m.map;
-    m.color.multiplyScalar(_hasMap ? 0.72 : 1.25);
-    const _lim = _hasMap ? 0.85 : 0.55;
+    m.color.multiplyScalar(_hasMap ? 0.55 : 1.25);
+    const _lim = _hasMap ? 0.75 : 0.55;
     if (m.color.r > _lim) m.color.r = _lim;
     if (m.color.g > _lim) m.color.g = _lim;
     if (m.color.b > _lim) m.color.b = _lim;
+    /* tint 自发光要用「调整后的最终底色」，否则 Kenney 的白色会发得很猛 */
+    m.__baseRGB = [m.color.r, m.color.g, m.color.b];
   }
 
   if (isSign && m.map) m.emissiveMap = m.map;
