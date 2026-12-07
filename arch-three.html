@@ -3765,6 +3765,8 @@ function nightMaterial(pack, baseMat, slot) {
     m.__tint = false;
     m.__emisK = 0.00;
     m.emissiveIntensity = 0;
+    /* Kenney colormap 本身是浅粉/白色，再压一半让墙面真的暗下来 */
+    if (m.color && m.color.multiplyScalar) m.color.multiplyScalar(0.52);
     if (m.map && !isAccent) {
       const wmask = winMaskFor(m.map);
       if (wmask) {
@@ -4699,7 +4701,9 @@ function updateNight(dt) {
       /* Kenney windows: one consistent magenta neon (like the reference),
          brightness follows the music; hue breathes slightly with energy. */
       const wE = TONE.ready ? Math.max(0, Math.min(1, TONE.energy)) : 0.5;
-      let wh = 0.9167 + Math.sin(tt * (0.10 + wE * 0.30)) * 0.020;
+      /* 青色窗 / 粉色窗 交替出现 */
+      const cyanWin = (((m.__slot || 0) % 2) === 0);
+      let wh = (cyanWin ? 0.5000 : 0.9167) + Math.sin(tt * (0.10 + wE * 0.30)) * 0.020;
       wh = wh - Math.floor(wh);
       if (m.emissive && m.emissive.setHSL) m.emissive.setHSL(wh, 0.86, 0.62);
       else if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
