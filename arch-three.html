@@ -3693,9 +3693,9 @@ function nightMapFor(tex) {
       const f = 1 - 0.80 * Math.max(0, (lum - 0.45) / 0.55);
       if (lum > 0.7) hi++;
       /* slight cool tint so the walls read as night concrete */
-      d[p]     = Math.round(r * f * 0.94);
-      d[p + 1] = Math.round(g * f * 0.97);
-      d[p + 2] = Math.round(b * f * 1.06 > 255 ? 255 : b * f * 1.06);
+      d[p]     = Math.round(r * f * 0.98);
+      d[p + 1] = Math.round(g * f);
+      d[p + 2] = Math.round(b * f * 1.03 > 255 ? 255 : b * f * 1.03);
     }
     g2.putImageData(id, 0, 0);
     const ntex = new THREE.CanvasTexture(cv);
@@ -3706,6 +3706,13 @@ function nightMapFor(tex) {
     if (tex.offset && ntex.offset && ntex.offset.copy) {
       try { ntex.offset.copy(tex.offset); } catch (e) {}
     }
+    /* glTF textures have flipY = false; a fresh CanvasTexture defaults to true.
+       Without copying this the map is sampled upside-down. */
+    if (tex.flipY !== undefined) ntex.flipY = tex.flipY;
+    if (tex.wrapS !== undefined) ntex.wrapS = tex.wrapS;
+    if (tex.wrapT !== undefined) ntex.wrapT = tex.wrapT;
+    if (tex.center && ntex.center && ntex.center.copy) { try { ntex.center.copy(tex.center); } catch (e2) {} }
+    if (tex.rotation !== undefined) ntex.rotation = tex.rotation;
     ntex.needsUpdate = true;
     NIGHT_MAP.set(key, ntex);
     nightMapCount++;
@@ -3759,6 +3766,14 @@ function winMaskFor(tex) {
     if (mk.repeat && tex.repeat && mk.repeat.copy && tex.repeat) {
       try { mk.repeat.copy(tex.repeat); } catch (e) {}
     }
+    if (tex.offset && mk.offset && mk.offset.copy) { try { mk.offset.copy(tex.offset); } catch (e) {} }
+    /* glTF textures have flipY = false; a fresh CanvasTexture defaults to true.
+       Without copying this the map is sampled upside-down. */
+    if (tex.flipY !== undefined) mk.flipY = tex.flipY;
+    if (tex.wrapS !== undefined) mk.wrapS = tex.wrapS;
+    if (tex.wrapT !== undefined) mk.wrapT = tex.wrapT;
+    if (tex.center && mk.center && mk.center.copy) { try { mk.center.copy(tex.center); } catch (e2) {} }
+    if (tex.rotation !== undefined) mk.rotation = tex.rotation;
     mk.needsUpdate = true;
     WIN_MASK.set(key, mk);
     winMaskCount++;
