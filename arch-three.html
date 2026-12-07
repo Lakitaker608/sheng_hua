@@ -636,26 +636,32 @@ try {
   gcv.width = gcv.height = GR;
   const g2 = gcv.getContext('2d');
   if (g2) {
-    g2.fillStyle = '#0C141C';
+    /* mid-dark base so the grid survives being multiplied in */
+    g2.fillStyle = '#1A2632';
     g2.fillRect(0, 0, GR, GR);
-    g2.strokeStyle = 'rgba(0,240,255,0.15)';
+    g2.strokeStyle = 'rgba(0,240,255,0.55)';
     g2.lineWidth = 2;
     for (let k = 0; k <= 8; k++) {
       const p = Math.round((k / 8) * GR) + 0.5;
       g2.beginPath(); g2.moveTo(p, 0);  g2.lineTo(p, GR); g2.stroke();
       g2.beginPath(); g2.moveTo(0, p);  g2.lineTo(GR, p); g2.stroke();
     }
-    g2.strokeStyle = 'rgba(0,240,255,0.30)';
-    g2.lineWidth = 3;
-    g2.strokeRect(0, 0, GR, GR);
+    g2.strokeStyle = 'rgba(0,240,255,0.90)';
+    g2.lineWidth = 4;
+    g2.strokeRect(2, 2, GR - 4, GR - 4);
     const gtex = new THREE.CanvasTexture(gcv);
     gtex.colorSpace = THREE.SRGBColorSpace;
     if (THREE.RepeatWrapping !== undefined) {
       gtex.wrapS = THREE.RepeatWrapping;
       gtex.wrapT = THREE.RepeatWrapping;
     }
-    if (gtex.repeat && gtex.repeat.set) gtex.repeat.set(6, 6);
+    /* 2x2 tiles, 8 cells each -> 0.30 world units per cell (visible) */
+    if (gtex.repeat && gtex.repeat.set) gtex.repeat.set(2, 2);
     PIX.canvasNight.map = gtex;
+    PIX.canvasNight.emissiveMap = gtex;
+    if (PIX.canvasNight.color && PIX.canvasNight.color.setHex) PIX.canvasNight.color.setHex(0xFFFFFF);
+    if (PIX.canvasNight.emissive && PIX.canvasNight.emissive.setHex) PIX.canvasNight.emissive.setHex(0xFFFFFF);
+    PIX.canvasNight.emissiveIntensity = 0.52;
     PIX.canvasNight.needsUpdate = true;
   }
 } catch (e) { /* canvas unavailable */ }
