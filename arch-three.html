@@ -2961,6 +2961,10 @@ let warmup = 40;
 let emaDt = 0.016;
 let lastResizeAt = 0;
 
+/* 这些必须在 layout() 之前声明：layout() 会读 composer，
+   而 applyQuality() 在模块顶层就会调 layout()。 */
+let ssaoOn = true, composer = null, ssaoPass = null, outputPass = null;
+
 function layout() {
   const w = cvs.clientWidth || window.innerWidth;
   const h = cvs.clientHeight || window.innerHeight;
@@ -4601,7 +4605,8 @@ function applyShadowMode() {
    SSAO 后处理（EffectComposer + SSAOPass）
    动态导入：addon 文件缺失时只打印警告，不影响主程序
    ========================================================== */
-let ssaoOn = true, composer = null, ssaoPass = null, outputPass = null;   // 默认开启
+/* ssaoOn / composer / ssaoPass / outputPass 已提到 layout() 之前声明，
+   否则 applyQuality() -> layout() 访问 composer 会在 TDZ 里抛 ReferenceError */   // 默认开启
 
 async function initSSAO() {
   if (composer) return true;
