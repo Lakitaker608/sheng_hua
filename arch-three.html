@@ -1064,9 +1064,12 @@ function attachLayerClip(m, outMats) {
     mat.clippingPlanes = [plane];
     mat.clipShadows = true;
     mat.envMapIntensity = 0;
-    if (mat.metalness !== undefined && mat.metalness > 0.5) {
+    /* 没有环境贴图时，任何金属度都会渲染成黑色 —— 只要 >0 就压到 0 */
+    if (mat.metalness !== undefined && mat.metalness > 0.001) {
       mat.metalness = 0.0;
-      mat.roughness = 1.0;
+    }
+    if (mat.roughness !== undefined && mat.roughness < 0.85) {
+      mat.roughness = 0.85;
     }
     o.material = mat;
     if (outMats) outMats.push(mat);
@@ -1409,26 +1412,32 @@ function buildPensForArch(arch) {
           });
         }
 
-        /* night pens: pull the sign-panel materials out so they can glow with the music */
+        m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+        const mats = [];
+        const clipPlane = attachLayerClip(m, mats);
+
+        /* night pens: 必须在 attachLayerClip 之后取材质 —— 它会 clone 一遍，
+           之前提前取的材质引用会变成没人用的孤儿，灯牌就不会亮 */
         const signMats = [];
         if (useNightPool) {
           m.traverse(o => {
             if (!o.isMesh || !o.material) return;
-            const nm = o.material.name || '';
-            if (o.material.map || /^Texture_Signs$/i.test(nm)) {
-              o.material = o.material.clone();
-              if (o.material.map) o.material.emissiveMap = o.material.map;
-              if (o.material.emissive && o.material.emissive.setHex) o.material.emissive.setHex(0xffffff);
-              o.material.emissiveIntensity = 0;
-              o.material.needsUpdate = true;
-              signMats.push(o.material);
+            const mt = o.material;
+            const nm = mt.name || '';
+            const isSignTex = !!mt.map;
+            const isSignFlat = /^Texture_Signs$/i.test(nm);
+            if (isSignTex || isSignFlat) {
+              if (isSignTex) mt.emissiveMap = mt.map;
+              if (mt.emissive && mt.emissive.setHex) mt.emissive.setHex(0xffffff);
+              mt.emissiveIntensity = 0;
+              mt.needsUpdate = true;
+              signMats.push(mt);
+            } else {
+              /* 结构件：基色提亮一点，夜景里不至于糊成黑影 */
+              if (mt.color && mt.color.multiplyScalar) mt.color.multiplyScalar(1.75);
             }
           });
         }
-
-        m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-        const mats = [];
-        const clipPlane = attachLayerClip(m, mats);
         const wrap = new THREE.Group();
         wrap.position.set(slot.x, 0, slot.z);
         wrap.add(m);
@@ -3495,6 +3504,10 @@ function nightMaterial(pack, baseMat, slot) {
   m.__neon  = isSign;
   m.__baseRGB = (m.color && typeof m.color.r === 'number')
     ? [m.color.r, m.color.g, m.color.b] : [1, 1, 1];
+
+  /* 没有环境贴图：金属度必须归零，否则整块发黑 */
+  if (m.metalness !== undefined && m.metalness > 0.001) m.metalness = 0;
+  if (m.roughness !== undefined && m.roughness < 0.85) m.roughness = 0.85;
 
   if (isSign && m.map) m.emissiveMap = m.map;
   const _pal = NEON[NIGHT.mood || 'light'] || NEON.light;
