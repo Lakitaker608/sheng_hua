@@ -3652,6 +3652,65 @@ const NEON = {
 
 const NIGHT_MAT = new Map();      /* pack|sig|slot -> 材质 */
 
+/* ==========================================================
+   Kenney window mask
+   Kenney's colormap has light-blue windows on grey walls. Build a mask
+   (white = window, black = wall) once per colormap texture so emissiveMap
+   can light ONLY the windows.
+   ========================================================== */
+const WIN_MASK = new Map();
+let winMaskCount = 0;
+
+function winMaskFor(tex) {
+  if (!tex) return null;
+  const key = tex.uuid || 'nokey';
+  if (WIN_MASK.has(key)) return WIN_MASK.get(key);
+  WIN_MASK.set(key, null);              /* reserve: never retry on failure */
+  const img = tex.image;
+  if (!img || !img.width || !img.height) return null;
+  try {
+    const MW = Math.min(512, img.width);
+    const MH = Math.min(512, img.height);
+    const cv = document.createElement('canvas');
+    cv.width = MW; cv.height = MH;
+    const g2 = cv.getContext('2d');
+    if (!g2) return null;
+    g2.drawImage(img, 0, 0, MW, MH);
+    const id = g2.getImageData(0, 0, MW, MH);
+    const d = id.data;
+    let lit = 0;
+    for (let p = 0; p < d.length; p += 4) {
+      const r = d[p], g = d[p + 1], b = d[p + 2];
+      const lum = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
+      const blue = b - r;
+      /* window = bright enough AND bluish (walls are neutral grey/tan) */
+      let w = 0;
+      if (blue > 4 && lum > 0.30) {
+        const a = Math.min(1, (blue - 4) / 30);
+        const lb = Math.min(1, (lum - 0.30) / 0.30);
+        w = a * lb;
+      }
+      const v = Math.round(w * 255);
+      if (v > 40) lit++;
+      d[p] = v; d[p + 1] = v; d[p + 2] = v; d[p + 3] = 255;
+    }
+    g2.putImageData(id, 0, 0);
+    const mk = new THREE.CanvasTexture(cv);
+    mk.colorSpace = THREE.SRGBColorSpace;
+    if (mk.repeat && tex.repeat && mk.repeat.copy && tex.repeat) {
+      try { mk.repeat.copy(tex.repeat); } catch (e) {}
+    }
+    mk.needsUpdate = true;
+    WIN_MASK.set(key, mk);
+    winMaskCount++;
+    console.info('[night] window mask ' + MW + 'x' + MH + ' lit=' + lit +
+                 '/' + (MW * MH) + '  (' + winMaskCount + ' total)');
+    return mk;
+  } catch (e) {
+    return null;
+  }
+}
+
 function nightMaterial(pack, baseMat, slot) {
   const nm = (baseMat && baseMat.name) ? String(baseMat.name) : '';
   const key = pack + '|' + matSignature(pack, baseMat) + '|' + nm + '|' + slot;
@@ -3696,6 +3755,20 @@ function nightMaterial(pack, baseMat, slot) {
     if (m.color.b > _lim) m.color.b = _lim;
     /* tint 自发光要用「调整后的最终底色」，否则 Kenney 的白色会发得很猛 */
     m.__baseRGB = [m.color.r, m.color.g, m.color.b];
+  }
+
+  /* Kenney 楼（com/sub/ind）：只让窗户发光 */
+  const isKenney = (pack === 'com' || pack === 'sub' || pack === 'ind');
+  if (isKenney && m.map && !isSign) {
+    const wmask = winMaskFor(m.map);
+    if (wmask) {
+      m.emissiveMap = wmask;
+      m.__win = true;
+      m.__tint = false;
+      m.__emisK = 1.00;
+      if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
+      m.emissiveIntensity = 0;
+    }
   }
 
   if (isSign && m.map) m.emissiveMap = m.map;
@@ -4616,6 +4689,14 @@ function updateNight(dt) {
   const inten = pulse * NIGHT.t * 0.85;
 
   for (const m of NIGHT_MAT.values()) {
+    /* Kenney 窗户：遮罩自发光，颜色/亮度逐帧跟随音乐 */
+    if (m.__win) {
+      const whs = neonHSFor(m.__slot || 0, tt);
+      if (m.emissive && m.emissive.setHSL) m.emissive.setHSL(whs[0], 0.82, 0.62);
+      else if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
+      m.emissiveIntensity = (0.40 + 0.75 * pulse) * NIGHT.t * 1.35;
+      continue;
+    }
     const k = (m.__emisK || 0);
     if (k <= 0) { m.emissiveIntensity = 0; continue; }
     if (m.__neon) {
