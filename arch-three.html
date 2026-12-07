@@ -4701,11 +4701,15 @@ function updateNight(dt) {
       /* Kenney windows: one consistent magenta neon (like the reference),
          brightness follows the music; hue breathes slightly with energy. */
       const wE = TONE.ready ? Math.max(0, Math.min(1, TONE.energy)) : 0.5;
-      /* 青色窗 / 粉色窗 交替出现 */
-      const cyanWin = (((m.__slot || 0) % 2) === 0);
-      let wh = (cyanWin ? 0.5000 : 0.9167) + Math.sin(tt * (0.10 + wE * 0.30)) * 0.020;
+      /* 窗户霓虹色板：青 / 冰蓝 / 紫 / 品红 / 琥珀黄 */
+      const WIN_HUES = [0.5000, 0.6200, 0.7500, 0.9167, 0.1444];
+      const wslot = ((m.__slot || 0) % WIN_HUES.length + WIN_HUES.length) % WIN_HUES.length;
+      let wh = WIN_HUES[wslot] + Math.sin(tt * (0.10 + wE * 0.30) + wslot * 1.7) * 0.020;
       wh = wh - Math.floor(wh);
-      if (m.emissive && m.emissive.setHSL) m.emissive.setHSL(wh, 0.86, 0.62);
+      /* 同色相的楼也错开饱和度 / 明度 */
+      const wsat = Math.min(0.95, 0.80 + (wslot % 3) * 0.05);
+      const wlig = Math.min(0.72, 0.56 + (wslot % 2) * 0.07);
+      if (m.emissive && m.emissive.setHSL) m.emissive.setHSL(wh, wsat, wlig);
       else if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
       m.emissiveIntensity = (0.45 + 0.75 * pulse) * NIGHT.t * 1.45;
       continue;
