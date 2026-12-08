@@ -1689,6 +1689,9 @@ function buildPens() {
   buildPensForArch(arch);
 }
 
+/* nature mode: draw-area models (trees + houses) 24% larger */
+const NATURE_PEN_BOOST = 1.24;
+
 function rebuildPens() {
   const bH = easeBar(buildT, 0.10, 0.52);
   const k0 = avgScale();
@@ -1717,10 +1720,14 @@ function rebuildPens() {
     const h0 = slot.h * kQ * qH * SH.h * (0.35 + 0.65 * bH);
     const w0 = slot.w * kQ * qW * SH.w;
 
-    const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, w0 / 2, CITY_CELL_HALF);
-    const sxz = Math.max(0.001, (w0 * fit.hFactor) / p.rawW);
+    /* nature mode 整体等比放大：把放大后的半宽交给 fitToCanvas，
+       让它自己缩 hFactor 收进画布，避免放大后互相压到 */
+    const penBoost = (mode === 'nature') ? NATURE_PEN_BOOST : 1;
+    const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, (w0 * penBoost) / 2, CITY_CELL_HALF);
+    const sxz = Math.max(0.001, (w0 * penBoost * fit.hFactor) / p.rawW);
     /* night pens: uniform scale (height already comes from the stretched support section) */
-    const sy  = p.nightPen ? sxz : Math.max(0.001, (h0 * fit.vBoost) / p.rawH);
+    const sy  = p.nightPen ? sxz
+              : Math.max(0.001, (h0 * penBoost * fit.vBoost) / p.rawH);
     const topY = p.rawH * sy;
 
     /* ---- 层数 = 整栋高度 / 每层阈值（楼越高层数越多） ---- */
@@ -1868,8 +1875,9 @@ function applyVegSway(mat, hLocal) {
         'float vgCo = cos(uVegTime * 1.28 + vgPh * 1.3) + 0.30 * cos(uVegTime * 2.60 + vgPh);',
         'float vgT  = clamp(transformed.y / uVegH, 0.0, 1.0);',
         'float vgB  = vgT * vgT;',
-        'transformed.x += vgSw * uVegWind * vgB * uVegH * 0.115;',
-        'transformed.z += vgCo * uVegWind * vgB * uVegH * 0.062;',
+        'float vgAmp = 0.170 - 0.110 * clamp(uVegH / 2.50, 0.0, 1.0);',
+        'transformed.x += vgSw * uVegWind * vgB * uVegH * vgAmp;',
+        'transformed.z += vgCo * uVegWind * vgB * uVegH * vgAmp * 0.54;',
       ].join('\n')
     );
   };
@@ -1920,9 +1928,9 @@ function buildNature(loader, parkCells) {
 
     /* ① 公园街区：树 + 灌木 + 草花（投影开启） */
     for (const p of parkCells) {
-      for (let t = 0; t < 2; t++) {
+      for (let t = 0; t < 3; t++) {
         const a = h1(p.i * 3.1 + t) * Math.PI * 2;
-        const r = 0.22 + h1(p.i * 4.2 + t) * 0.36;
+        const r = 0.20 + h1(p.i * 4.2 + t) * 0.44;
         put(pick(NAT_TREES, p.i * 7 + t),
             p.x + Math.cos(a) * r, p.z + Math.sin(a) * r,
             h1(p.i * 5.5 + t) * Math.PI * 2,
@@ -2554,6 +2562,10 @@ const NATURE_VEG = [
   { model: 'flower_redA',    count: 70,  sMin: 0.8, sMax: 1.7, seed: 4.3 },
   { model: 'flower_purpleA', count: 60,  sMin: 0.8, sMax: 1.7, seed: 5.9 },
   { model: 'plant_bush',     count: 45,  sMin: 0.9, sMax: 1.7, seed: 7.1 },
+  /* extra mid-ground trees */
+  { model: 'tree_default',   count: 42,  sMin: 1.10, sMax: 1.95, seed: 8.3 },
+  { model: 'tree_pineTallA', count: 30,  sMin: 1.15, sMax: 2.05, seed: 9.7 },
+  { model: 'tree_oak',       count: 36,  sMin: 1.10, sMax: 1.90, seed: 11.3 },
 ];
 
 function natureVegetation(loader) {
@@ -2570,7 +2582,7 @@ function natureVegetation(loader) {
           Y, h1(k * 4.7 + it.seed) * Math.PI * 2);
         return new THREE.Matrix4().compose(pos, q, new THREE.Vector3(sc, sc, sc));
       },
-      natureBgGroup, { receiveShadow: false }
+      natureBgGroup, { receiveShadow: false, swing: true }
     );
   }
 }
@@ -3637,7 +3649,7 @@ function updateNatureWeather(dt) {
 
   /* vegetation sway: gentle always, dramatic in storm */
   VEG_U.time.value += dt;
-  VEG_U.wind.value = 0.25 + WX.wind * 1.20;
+  VEG_U.wind.value = 0.20 + WX.wind * 0.95;
   updateBiome(dt);
 
   /* 天气切换时打一条日志 */
