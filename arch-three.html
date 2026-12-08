@@ -784,10 +784,12 @@ async function ensureNightSkyTex() {
 
 async function ensureSkyTex() {
   if (skyCached) return skyCached;
-  for (const name of ['sky.hdr', 'studio.hdr']) {
+  for (const name of ['hdri/sky.hdr', 'sky.hdr', 'studio.hdr']) {
     try {
       skyCached = await loadHDR(name, 2048);
       skyName = name;
+      console.info('[sky] loaded ' + name + ' (' + Math.round(skyCached.image.width) + 'x' +
+                   Math.round(skyCached.image.height) + ')');
       return skyCached;
     } catch (e) { /* 试下一个 */ }
   }
