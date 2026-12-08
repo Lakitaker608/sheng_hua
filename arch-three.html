@@ -158,8 +158,8 @@ const MH = 0.30;   // 层间距
    ========================================================== */
 /* 两种模式的相机预设 —— 都是「侧方位俯视」 */
 const CAM_PRESET = {
-  city:   { theta: 0.42, phi: 0.34, dist: 17.0, fov: 54, target: [0.0, 0.95, 0.0] },
-  nature: { theta: 0.42, phi: 0.20, dist: 14.5, fov: 58, target: [0.0, 1.00, 0.0] },
+  city:   { theta: 0.42, phi: 0.22, dist: 26.0, fov: 56, target: [0.0, 2.60, 0.0] },
+  nature: { theta: 0.42, phi: 0.17, dist: 19.0, fov: 58, target: [0.0, 1.70, 0.0] },
 };
 const cam = {
   theta: 0.42, phi: 0.38, dist: 6.6,
@@ -170,12 +170,21 @@ const CAM_DEFAULT = { theta: 0.42, phi: 0.38, dist: 6.6 };
 
 let mode = null;          // 'city' | 'nature' | null(未选择)
 
-function camBasis() {
+/* night framing boost: pulled back + target raised so the diagonal
+   searchlight beams stay inside the frame */
+let camNightBoost = 0;
+const NIGHT_DIST_MUL = 0.42;     /* +42% distance at night */
+const NIGHT_TARGET_UP = 2.30;    /* raise the look-at point 2.3 units */
+
+function camBasis(distMul, targetYAdd) {
+  const dm = distMul || 1, tya = targetYAdd || 0;
   const cp = Math.cos(cam.phi), sp = Math.sin(cam.phi);
+  const ty = cam.target[1] + tya;
+  const d  = cam.dist * dm;
   const pos = [
-    cam.target[0] + cam.dist * cp * Math.sin(cam.theta),
-    cam.target[1] + cam.dist * sp,
-    cam.target[2] + cam.dist * cp * Math.cos(cam.theta)
+    cam.target[0] + d * cp * Math.sin(cam.theta),
+    Math.max(0.30, ty + d * sp),
+    cam.target[2] + d * cp * Math.cos(cam.theta)
   ];
   return pos;
 }
@@ -2974,12 +2983,12 @@ cvs.addEventListener('pointermove', e => {
       panTarget(dx, dy, cam.dist * 0.0011);
     } else {
       cam.theta -= dx * 0.006;
-      cam.phi = Math.min(1.15, Math.max(-0.12, cam.phi + dy * 0.005));
+      cam.phi = Math.min(1.42, Math.max(-0.30, cam.phi + dy * 0.005));
     }
   } else if (pointers.size === 2 && pinch.d > 0) {
     const [a, b] = [...pointers.values()];
     const d = Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1);
-    cam.dist = Math.min(28, Math.max(2.2, pinch.dist * (pinch.d / d)));
+    cam.dist = Math.min(70, Math.max(3.0, pinch.dist * (pinch.d / d)));
   }
 });
 
@@ -2993,7 +3002,7 @@ cvs.addEventListener('pointercancel', endPointer);
 
 cvs.addEventListener('wheel', e => {
   e.preventDefault();
-  cam.dist = Math.min(28, Math.max(2.2, cam.dist + e.deltaY * 0.0022));
+  cam.dist = Math.min(70, Math.max(3.0, cam.dist * (1 + e.deltaY * 0.0012)));
 }, { passive: false });
 
 /* ---- 键盘微调：WASD 平移 / QE 俯仰 / +- 缩放 / R 复位 ---- */
@@ -3011,10 +3020,13 @@ window.addEventListener('keydown', e => {
   else if (k === 's' || k === 'arrowdown')  move(0, -step);
   else if (k === 'a' || k === 'arrowleft')  move(-step, 0);
   else if (k === 'd' || k === 'arrowright') move( step, 0);
-  else if (k === 'q') cam.phi = Math.min(1.15, cam.phi + 0.035);
-  else if (k === 'e') cam.phi = Math.max(-0.12, cam.phi - 0.035);
-  else if (k === '=' || k === '+') cam.dist = Math.min(28, cam.dist * 1.06);
-  else if (k === '-' || k === '_') cam.dist = Math.max(2.2, cam.dist / 1.06);
+  else if (k === 'q') cam.phi = Math.min(1.42, cam.phi + 0.035);
+  else if (k === 'e') cam.phi = Math.max(-0.30, cam.phi - 0.035);
+  else if (k === '=' || k === '+') cam.dist = Math.min(70, cam.dist * 1.06);
+  else if (k === '-' || k === '_') cam.dist = Math.max(3.0, cam.dist / 1.06);
+  /* 视点升降：[/] 或 PageDown/PageUp */
+  else if (k === '[' || k === 'pagedown') cam.target[1] = Math.max(-1.0, cam.target[1] - step * 0.5);
+  else if (k === ']' || k === 'pageup')   cam.target[1] = Math.min(14.0, cam.target[1] + step * 0.5);
   else used = false;
   if (used) e.preventDefault();
 });
@@ -3123,10 +3135,15 @@ function drawScene(now) {
   updateSmoke(drawDt, t);
   rebuildBuilding();
 
-  /* 相机 */
-  const pos = camBasis();
+  /* 相机（夜景自动拉远抬高，让光柱进画） */
+  const wantNightCam = (nightOn && mode === 'city') ? 1 : 0;
+  camNightBoost += (wantNightCam - camNightBoost) * Math.min(1, drawDt * 1.8);
+  if (camNightBoost < 0.0005) camNightBoost = 0;
+  const distMul = 1 + NIGHT_DIST_MUL * camNightBoost;
+  const upAdd   = NIGHT_TARGET_UP * camNightBoost;
+  const pos = camBasis(distMul, upAdd);
   camera.position.set(pos[0], pos[1], pos[2]);
-  camera.lookAt(cam.target[0], cam.target[1], cam.target[2]);
+  camera.lookAt(cam.target[0], cam.target[1] + upAdd, cam.target[2]);
   camera.fov = cam.fov * 180 / Math.PI;
   camera.updateProjectionMatrix();
   camera.updateMatrixWorld(true);
@@ -5065,6 +5082,7 @@ function setMode(m, opts) {
   cam.target = pr.target.slice();
   if (pr.fov) cam.fov = pr.fov * Math.PI / 180;
   CAM_DEFAULT.theta = pr.theta; CAM_DEFAULT.phi = pr.phi; CAM_DEFAULT.dist = pr.dist;
+  CAM_DEFAULT.targetY = pr.target[1];
   if (pr.fov) CAM_DEFAULT.fov = pr.fov * Math.PI / 180;
 
   applyModeMaterials();
@@ -5283,7 +5301,7 @@ document.getElementById('b-reset').addEventListener('click', () => {
   cam.theta = CAM_DEFAULT.theta;
   cam.phi = CAM_DEFAULT.phi;
   cam.dist = CAM_DEFAULT.dist;
-  cam.target = [0, CAM_DEFAULT.phi > 0.3 ? 0.95 : 1.15, 0];
+  cam.target = [0, (CAM_DEFAULT.targetY !== undefined) ? CAM_DEFAULT.targetY : 2.00, 0];
   if (CAM_DEFAULT.fov) cam.fov = CAM_DEFAULT.fov;
 });
 
