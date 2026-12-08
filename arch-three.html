@@ -1079,7 +1079,7 @@ function updateLiveTone(dt) {
 
   /* 背景：共享材质，3 次写入覆盖全部 154 栋 */
   /* 色盘跟着实时音色走（冷暖 + 饱和度） */
-  updatePalette(LIVE_TONE);
+  updatePalette(LIVE_TONE, dt);
 
   /* 尚未被辐射到的背景建筑：用整体冷暖色 */
   for (const mm of SHARED_MAT.values()) {
@@ -2699,6 +2699,8 @@ function unifyTree(root3d, pack) {
    色盘整体随实时音色在暖端/冷端插值，并按噪声程度提高饱和度。
    ========================================================== */
 const PAL_N = 7;
+/* palette saturation scale: 1.0 = original, smaller = softer. */
+const PAL_SAT = 0.70;
 
 const PAL_WARM = [
   [1.50, 0.70, 0.54], [1.52, 0.94, 0.56], [1.42, 1.14, 0.62],
@@ -2712,6 +2714,7 @@ const PAL_COOL = [
 ];
 
 const PAL_MAT = new Map();
+const PAL_MESH = new Set();   /* per-mesh palette materials (smooth fade) */
 const PAL_RGB = [];
 for (let k = 0; k < PAL_N; k++) PAL_RGB.push([1, 1, 1]);
 
@@ -2729,7 +2732,25 @@ function paletteMaterial(pack, baseMat, k) {
   return m;
 }
 
-function updatePalette(src) {
+/* Per-mesh palette material: each mesh keeps its own colour so the ripple can
+   fade instead of hard-swapping to a shared slot material. */
+function paletteMaterialForMesh(o, pack, k) {
+  let m = o.userData.palMat;
+  if (!m) {
+    const base = o.userData.baseMat;
+    m = (base && typeof base.clone === 'function') ? base.clone() : base;
+    if (!m) return base;
+    m.envMapIntensity = 0;
+    m.needsUpdate = true;
+    o.userData.palMat = m;
+    PAL_MESH.add(m);
+    o.material = m;
+  }
+  m.__palK = k;
+  return m;
+}
+
+function updatePalette(src, dt) {
   const t = src || { bright: 0.5, tonal: 0.5, weight: 0.5 };
   let warm = 0.55 * t.weight + 0.45 * (1 - t.bright);
   warm = warm < 0 ? 0 : (warm > 1 ? 1 : warm);
@@ -2738,12 +2759,17 @@ function updatePalette(src) {
     const w = PAL_WARM[k], c = PAL_COOL[k];
     for (let ch = 0; ch < 3; ch++) {
       const v = c[ch] + (w[ch] - c[ch]) * warm;
-      PAL_RGB[k][ch] = 1 + (v - 1) * satMul;
+      PAL_RGB[k][ch] = 1 + (v - 1) * satMul * PAL_SAT;
     }
   }
-  for (const m of PAL_MAT.values()) {
+  /* smooth fade toward the target slot colour (~0.3s time constant) */
+  const kmix = 1 - Math.exp(-(dt || 0.016) * 9.0);
+  for (const m of PAL_MESH) {
     const cc = PAL_RGB[m.__palK];
-    if (cc && m.color && m.color.setRGB) m.color.setRGB(cc[0], cc[1], cc[2]);
+    if (!cc || !m.color) continue;
+    m.color.r += (cc[0] - m.color.r) * kmix;
+    m.color.g += (cc[1] - m.color.g) * kmix;
+    m.color.b += (cc[2] - m.color.b) * kmix;
   }
 }
 updatePalette(null);
@@ -2769,7 +2795,7 @@ function rippleRing(px, pz, k, r0, r1) {
     const pack = (g.userData && g.userData.pack) || 'com';
     g.traverse(o => {
       if (o.isMesh && o.userData && o.userData.baseMat) {
-        o.material = paletteMaterial(pack, o.userData.baseMat, k);
+        paletteMaterialForMesh(o, pack, k);   /* 只设目标色，颜色逐帧渐变 */
         n++;
       }
     });
