@@ -20,8 +20,8 @@
   </div>
 
   <div class="mp-wrap">
-    <p class="mp-eyebrow">SHENG · HUA</p>
-    <h1 class="mp-title">声 · 画<span class="mp-seal" aria-hidden="true">声画</span></h1>
+    <p class="mp-eyebrow">AUDIFICE</p>
+    <h1 class="mp-title">声 · 画<span class="mp-seal" aria-hidden="true">三维</span></h1>
     <p class="mp-sub">让声音，长成一座城</p>
 
     <div class="mp-wave" aria-hidden="true">
@@ -35,8 +35,8 @@
         <span class="mp-accent"></span>
         <div class="mp-name">城 市 风</div>
         <div class="mp-en">CITY</div>
-        <p class="mp-desc">低多边形城市沙盘，路网、街灯与车流，<br>声音在中央画布上生成楼群。</p>
-        <div class="mp-chips"><span>Kenney 素材</span><span>路网车流</span><span>网格街区</span></div>
+        <p class="mp-desc">砖石在白昼垒成楼群，入夜沉入霓虹，<br>光柱随乐游走。</p>
+        <div class="mp-chips"><span>Kenney</span><span>路网车流</span><span>网格街区</span></div>
         <span class="mp-go">进入<svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg></span>
       </button>
 
@@ -45,8 +45,8 @@
         <span class="mp-accent"></span>
         <div class="mp-name">自 然 风</div>
         <div class="mp-en">NATURE</div>
-        <p class="mp-desc">森林与草地，树影随声音生长，<br>天地之间只有自然的呼吸。</p>
-        <div class="mp-chips"><span>Nature Kit</span><span>草地地表</span><span>HDR 天空</span></div>
+        <p class="mp-desc">草木随旋律舒展，晴雨因声而改，<br>花开与沙化只在一念。</p>
+        <div class="mp-chips"><span>Kenney</span><span>草地地表</span><span>HDR 天空</span></div>
         <span class="mp-go">进入<svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg></span>
       </button>
     </div>
@@ -1811,12 +1811,81 @@ function buildStreetTrees(loader) {
   };
 
   if (A.length) instanceModel(loader, KN_NAT + 'tree_default.glb', A.length,
-                              mkGen(A, 1.1), natureGroup, { castShadow: true });
+                              mkGen(A, 1.1), natureGroup, { castShadow: true, swing: true });
   if (B.length) instanceModel(loader, KN_NAT + 'tree_simple.glb', B.length,
-                              mkGen(B, 2.7), natureGroup, { castShadow: true });
+                              mkGen(B, 2.7), natureGroup, { castShadow: true, swing: true });
 
   console.info('[行道树] ' + pts.length + ' 棵（沿全网格道路两侧）');
 }
+
+/* ==========================================================
+   Vegetation wind sway
+   A vertex-shader bend injected through onBeforeCompile. Works for cloned
+   meshes and for InstancedMesh (the phase comes from the instance matrix
+   translation, so every plant sways out of step). The amplitude is a fraction
+   of the model's own height, so grass and trees move consistently.
+   Zero extra draw calls.
+   ========================================================== */
+const VEG_U = { time: { value: 0 }, wind: { value: 0.25 } };
+
+function vegGeoHeight(geo) {
+  if (!geo) return 1;
+  try {
+    if (!geo.boundingBox && geo.computeBoundingBox) geo.computeBoundingBox();
+    const bb = geo.boundingBox;
+    if (bb) {
+      const h = bb.max.y - bb.min.y;
+      if (h > 0.02 && isFinite(h)) return h;
+    }
+  } catch (e) {}
+  return 1;
+}
+
+function applyVegSway(mat, hLocal) {
+  if (!mat || mat.__vegSway) return;
+  mat.__vegSway = true;
+  const HH = Math.max(0.05, hLocal || 1.0);
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uVegTime = VEG_U.time;
+    shader.uniforms.uVegWind = VEG_U.wind;
+    shader.uniforms.uVegH    = { value: HH };
+    shader.vertexShader =
+      'uniform float uVegTime;\n' +
+      'uniform float uVegWind;\n' +
+      'uniform float uVegH;\n' +
+      shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      [
+        '#include <begin_vertex>',
+        '#ifdef USE_INSTANCING',
+        '  vec3 vgP = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);',
+        '#else',
+        '  vec3 vgP = vec3(0.0);',
+        '#endif',
+        'float vgPh = vgP.x * 2.13 + vgP.z * 1.71;',
+        'float vgSw = sin(uVegTime * 1.55 + vgPh) + 0.42 * sin(uVegTime * 3.10 + vgPh * 1.7);',
+        'float vgCo = cos(uVegTime * 1.28 + vgPh * 1.3) + 0.30 * cos(uVegTime * 2.60 + vgPh);',
+        'float vgT  = clamp(transformed.y / uVegH, 0.0, 1.0);',
+        'float vgB  = vgT * vgT;',
+        'transformed.x += vgSw * uVegWind * vgB * uVegH * 0.115;',
+        'transformed.z += vgCo * uVegWind * vgB * uVegH * 0.062;',
+      ].join('\n')
+    );
+  };
+  mat.customProgramCacheKey = () => 'vegSway1';
+  mat.needsUpdate = true;
+}
+
+/* patch every material of a vegetation mesh */
+function vegSwayMesh(o) {
+  if (!o || !o.isMesh || !o.material) return;
+  const mats = Array.isArray(o.material) ? o.material : [o.material];
+  const h = vegGeoHeight(o.geometry);
+  for (let i = 0; i < mats.length; i++) applyVegSway(mats[i], h);
+}
+
+let vegSwayCount = 0;
 
 function buildNature(loader, parkCells) {
   const files = NAT_TREES.concat(NAT_BUSH, NAT_GRASS, NAT_FLOWER);
@@ -1839,6 +1908,8 @@ function buildNature(loader, parkCells) {
           c.castShadow = !!shadow;
           c.receiveShadow = true;
           if (c.material) c.material.envMapIntensity = 0;
+          vegSwayMesh(c);
+          vegSwayCount++;
         }
       });
       natureGroup.add(m);
@@ -2201,6 +2272,7 @@ function instanceModel(loader, url, count, matrixGen, parent, opts) {
       im.receiveShadow = !!o.receiveShadow;
       for (let i = 0; i < count; i++) im.setMatrixAt(i, mats[i]);
       im.instanceMatrix.needsUpdate = true;
+      if (o.swing) { applyVegSway(p.mat, vegGeoHeight(p.geo)); vegSwayCount++; }
       parent.add(im);
     }
     if (typeof o.onParts === 'function') o.onParts(parts);
@@ -2239,6 +2311,9 @@ function buildNatureScene() {
       m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
       const mats = [];
       const clipPlane = attachLayerClip(m, mats);
+      /* 绘制区的树 pen 也随风摆动（房屋不摆），
+         必须放在 attachLayerClip 之后，因为它会克隆材质 */
+      if (!isHouse) m.traverse(o => { if (o.isMesh) vegSwayMesh(o); });
       const wrap = new THREE.Group();
       wrap.position.set(slot.x, 0, slot.z);
       wrap.add(m);
@@ -2280,7 +2355,7 @@ function natureTreeRing(loader, model, count, rMin, rMax, sMin, sMax, seed) {
     const sc = new THREE.Vector3(s0, s0, s0);
     return new THREE.Matrix4().compose(pos, q, sc);
   };
-  instanceModel(loader, KN_NAT + model + '.glb', count, GEN, natureBgGroup, {});
+  instanceModel(loader, KN_NAT + model + '.glb', count, GEN, natureBgGroup, { swing: true });
 }
 
 function natureMountainRing(count, rMin, rMax, hMin, hMax, seed, color) {
@@ -3559,6 +3634,10 @@ function updateNatureWeather(dt) {
 
   updateRain(dt, WX.rain, WX.wind);
   updateLightning(dt, WX.rain);
+
+  /* vegetation sway: gentle always, dramatic in storm */
+  VEG_U.time.value += dt;
+  VEG_U.wind.value = 0.25 + WX.wind * 1.20;
   updateBiome(dt);
 
   /* 天气切换时打一条日志 */
@@ -3685,6 +3764,8 @@ function buildScatter(loader, cfg) {
       im.receiveShadow = true;
       im.frustumCulled = false;
       im.visible = false;
+      applyVegSway(p.mat, vegGeoHeight(p.geo));
+      vegSwayCount++;
       cfg.parent.add(im);
       d.meshes.push(im);
     }
