@@ -2557,27 +2557,46 @@ function buildSuburbanVillages(loader) {
    全部 InstancedMesh，每个模型 1~2 个 draw call
    ========================================================== */
 const NATURE_VEG = [
-  { model: 'grass',          count: 150, sMin: 0.9, sMax: 1.9, seed: 1.1 },
-  { model: 'grass_large',    count: 100, sMin: 0.8, sMax: 1.6, seed: 2.7 },
-  { model: 'flower_redA',    count: 70,  sMin: 0.8, sMax: 1.7, seed: 4.3 },
-  { model: 'flower_purpleA', count: 60,  sMin: 0.8, sMax: 1.7, seed: 5.9 },
-  { model: 'plant_bush',     count: 45,  sMin: 0.9, sMax: 1.7, seed: 7.1 },
-  /* extra mid-ground trees */
-  { model: 'tree_default',   count: 42,  sMin: 1.10, sMax: 1.95, seed: 8.3 },
-  { model: 'tree_pineTallA', count: 30,  sMin: 1.15, sMax: 2.05, seed: 9.7 },
-  { model: 'tree_oak',       count: 36,  sMin: 1.10, sMax: 1.90, seed: 11.3 },
+  /* ground cover stays close to the canvas */
+  { model: 'grass',          count: 150, sMin: 0.9,  sMax: 1.9, seed: 1.1,  rMin: 3.5, rMax: 11.0 },
+  { model: 'grass_large',    count: 100, sMin: 0.8,  sMax: 1.6, seed: 2.7,  rMin: 3.5, rMax: 12.0 },
+  { model: 'flower_redA',    count: 70,  sMin: 0.8,  sMax: 1.7, seed: 4.3,  rMin: 3.5, rMax: 10.5 },
+  { model: 'flower_purpleA', count: 60,  sMin: 0.8,  sMax: 1.7, seed: 5.9,  rMin: 3.5, rMax: 10.5 },
+  { model: 'plant_bush',     count: 45,  sMin: 0.9,  sMax: 1.7, seed: 7.1,  rMin: 4.5, rMax: 13.0 },
+  /* extra trees: pushed out to a far belt so they frame the view instead of
+     crowding the canvas */
+  { model: 'tree_default',   count: 42,  sMin: 1.10, sMax: 1.95, seed: 8.3,  rMin: 11.0, rMax: 24.0 },
+  { model: 'tree_pineTallA', count: 30,  sMin: 1.15, sMax: 2.05, seed: 9.7,  rMin: 13.0, rMax: 27.0 },
+  { model: 'tree_oak',       count: 36,  sMin: 1.10, sMax: 1.90, seed: 11.3, rMin: 11.5, rMax: 25.0 },
 ];
 
 function natureVegetation(loader) {
   const Y = new THREE.Vector3(0, 1, 0);
+  /* suburban villages sit at r 13..34 -- keep vegetation out of their footprint */
+  const inVillageZone = (x, z) => {
+    for (let vi = 0; vi < VILLAGES.length; vi++) {
+      const V = VILLAGES[vi];
+      const vx = V.R * Math.sin(V.a), vz = V.R * Math.cos(V.a);
+      if (Math.sqrt((x - vx) * (x - vx) + (z - vz) * (z - vz)) < 8.5) return true;
+    }
+    return false;
+  };
   for (const it of NATURE_VEG) {
     instanceModel(loader, KN_NAT + it.model + '.glb', it.count,
       (k) => {
         const a = h1(k * 1.7 + it.seed) * Math.PI * 2;
         /* sqrt 让半径分布均匀，3.2–28 之间铺开，避开中央空地 */
-        const r = 3.5 + Math.sqrt(h1(k * 2.3 + it.seed)) * 10.5;    // 3.2–11.5，房舍环从 14 开始
+                /* per-item radial band so trees can sit in a far belt */
+        const rMin = (it.rMin !== undefined) ? it.rMin : 3.5;
+        const rMax = (it.rMax !== undefined) ? it.rMax : 14.0;
+        const r = rMin + Math.sqrt(h1(k * 2.3 + it.seed)) * (rMax - rMin);
         const sc = it.sMin + h1(k * 3.1 + it.seed) * (it.sMax - it.sMin);
-        const pos = new THREE.Vector3(Math.cos(a) * r, 0.006, Math.sin(a) * r);
+        let ax = Math.cos(a) * r, az = Math.sin(a) * r;
+        for (let tr = 0; tr < 8 && inVillageZone(ax, az); tr++) {
+          const aa = a + (tr + 1) * 1.2566;
+          ax = Math.cos(aa) * r; az = Math.sin(aa) * r;
+        }
+        const pos = new THREE.Vector3(ax, 0.006, az);
         const q = new THREE.Quaternion().setFromAxisAngle(
           Y, h1(k * 4.7 + it.seed) * Math.PI * 2);
         return new THREE.Matrix4().compose(pos, q, new THREE.Vector3(sc, sc, sc));
