@@ -72,7 +72,7 @@
   <div><span class="k">音频</span><b id="v-file">—</b></div>
 </div>
 
-<div id="tip">拖动旋转 · 右键/Shift 拖动平移<br>滚轮缩放 · WASD 移动 · QE 俯仰</div>
+<div id="tip">拖动旋转 · 右键/Shift 拖动平移<br>滚轮缩放 · WASD 移动 · QE 俯仰 · F 聚焦</div>
 
 <div id="bar">
   <div class="bar-grp">
@@ -175,6 +175,45 @@ let mode = null;          // 'city' | 'nature' | null(未选择)
 let camNightBoost = 0;
 const NIGHT_DIST_MUL = 0.42;     /* +42% distance at night */
 const NIGHT_TARGET_UP = 2.30;    /* raise the look-at point 2.3 units */
+
+/* ---- camera focus tween: overview <-> drawing-area close-up (F key) ---- */
+let camTween = null;
+let camFocused = false;
+let camFocusBlend = 0;   /* smoothed 0..1, used to suppress the night boost */
+
+function camSnap() {
+  return { theta: cam.theta, phi: cam.phi, dist: cam.dist, target: cam.target.slice() };
+}
+function focusPreset() {
+  return { theta: cam.theta, phi: 0.30, dist: 12.0, target: [0, 1.55, 0] };
+}
+function overviewPreset() {
+  const pr = CAM_PRESET[mode] || CAM_PRESET.city;
+  return { theta: pr.theta, phi: pr.phi, dist: pr.dist, target: pr.target.slice() };
+}
+function startCamTween(to, dur) {
+  camTween = { from: camSnap(), to: to, t: 0, dur: dur || 0.75 };
+}
+function cancelCamTween() { camTween = null; }
+function updateCamTween(dt) {
+  if (!camTween) return;
+  camTween.t += dt;
+  const k = Math.min(1, camTween.t / camTween.dur);
+  const e = k < 0.5 ? (2 * k * k) : (1 - Math.pow(-2 * k + 2, 2) / 2);
+  const A = camTween.from, B = camTween.to;
+  cam.theta = A.theta + (B.theta - A.theta) * e;
+  cam.phi   = A.phi   + (B.phi   - A.phi)   * e;
+  cam.dist  = A.dist  + (B.dist  - A.dist)  * e;
+  cam.target[0] = A.target[0] + (B.target[0] - A.target[0]) * e;
+  cam.target[1] = A.target[1] + (B.target[1] - A.target[1]) * e;
+  cam.target[2] = A.target[2] + (B.target[2] - A.target[2]) * e;
+  if (k >= 1) camTween = null;
+}
+function toggleCamFocus() {
+  camFocused = !camFocused;
+  startCamTween(camFocused ? focusPreset() : overviewPreset(), 0.75);
+  console.info('[cam] ' + (camFocused ? 'focus drawing area (press F to go back)' : 'overview'));
+}
 
 function camBasis(distMul, targetYAdd) {
   const dm = distMul || 1, tya = targetYAdd || 0;
@@ -2961,6 +3000,7 @@ function panTarget(dx, dy, k) {
 }
 
 cvs.addEventListener('pointerdown', e => {
+  cancelCamTween();
   cvs.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   panMode = (e.button === 2 || e.button === 1 || e.shiftKey);
@@ -3000,8 +3040,11 @@ function endPointer(e) {
 cvs.addEventListener('pointerup', endPointer);
 cvs.addEventListener('pointercancel', endPointer);
 
+cvs.addEventListener('dblclick', () => { toggleCamFocus(); });
+
 cvs.addEventListener('wheel', e => {
   e.preventDefault();
+  cancelCamTween();
   cam.dist = Math.min(70, Math.max(3.0, cam.dist * (1 + e.deltaY * 0.0012)));
 }, { passive: false });
 
@@ -3025,6 +3068,7 @@ window.addEventListener('keydown', e => {
   else if (k === '=' || k === '+') cam.dist = Math.min(70, cam.dist * 1.06);
   else if (k === '-' || k === '_') cam.dist = Math.max(3.0, cam.dist / 1.06);
   /* 视点升降：[/] 或 PageDown/PageUp */
+  else if (k === 'f') toggleCamFocus();
   else if (k === '[' || k === 'pagedown') cam.target[1] = Math.max(-1.0, cam.target[1] - step * 0.5);
   else if (k === ']' || k === 'pageup')   cam.target[1] = Math.min(14.0, cam.target[1] + step * 0.5);
   else used = false;
@@ -3135,12 +3179,18 @@ function drawScene(now) {
   updateSmoke(drawDt, t);
   rebuildBuilding();
 
+  updateCamTween(drawDt);
+
   /* 相机（夜景自动拉远抬高，让光柱进画） */
   const wantNightCam = (nightOn && mode === 'city') ? 1 : 0;
   camNightBoost += (wantNightCam - camNightBoost) * Math.min(1, drawDt * 1.8);
   if (camNightBoost < 0.0005) camNightBoost = 0;
-  const distMul = 1 + NIGHT_DIST_MUL * camNightBoost;
-  const upAdd   = NIGHT_TARGET_UP * camNightBoost;
+  /* when focusing the drawing area, suppress most of the night pull-back
+     so F really does give a close-up */
+  camFocusBlend += ((camFocused ? 1 : 0) - camFocusBlend) * Math.min(1, drawDt * 3.2);
+  const nightK = camNightBoost * (1 - 0.85 * camFocusBlend);
+  const distMul = 1 + NIGHT_DIST_MUL * nightK;
+  const upAdd   = NIGHT_TARGET_UP * nightK;
   const pos = camBasis(distMul, upAdd);
   camera.position.set(pos[0], pos[1], pos[2]);
   camera.lookAt(cam.target[0], cam.target[1] + upAdd, cam.target[2]);
