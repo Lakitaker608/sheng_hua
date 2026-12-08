@@ -2565,9 +2565,9 @@ const NATURE_VEG = [
   { model: 'plant_bush',     count: 45,  sMin: 0.9,  sMax: 1.7, seed: 7.1,  rMin: 4.5, rMax: 13.0 },
   /* extra trees: pushed out to a far belt so they frame the view instead of
      crowding the canvas */
-  { model: 'tree_default',   count: 42,  sMin: 1.10, sMax: 1.95, seed: 8.3,  rMin: 11.0, rMax: 24.0 },
-  { model: 'tree_pineTallA', count: 30,  sMin: 1.15, sMax: 2.05, seed: 9.7,  rMin: 13.0, rMax: 27.0 },
-  { model: 'tree_oak',       count: 36,  sMin: 1.10, sMax: 1.90, seed: 11.3, rMin: 11.5, rMax: 25.0 },
+  { model: 'tree_default',   count: 42,  sMin: 1.10, sMax: 1.95, seed: 8.3,  rMin: 9.0,  rMax: 30.0, layout: 'forest' },
+  { model: 'tree_pineTallA', count: 30,  sMin: 1.15, sMax: 2.05, seed: 9.7,  rMin: 12.0, rMax: 34.0, layout: 'forest' },
+  { model: 'tree_oak',       count: 36,  sMin: 1.10, sMax: 1.90, seed: 11.3, rMin: 10.0, rMax: 32.0, layout: 'forest' },
 ];
 
 function natureVegetation(loader) {
@@ -2581,21 +2581,79 @@ function natureVegetation(loader) {
     }
     return false;
   };
+  /* ----------------------------------------------------------
+     Natural forest layout
+     A handful of irregular groves with clearings between them, plus a few
+     lone trees. Grove centres sit at random angles and random radii (never on
+     a ring); each grove has its own radius and density weight, and the trees
+     inside it are gaussian-scattered around the centre.
+     ---------------------------------------------------------- */
+  const makeForestPoints = (count, seed, rMin, rMax) => {
+    const pts = [];
+    const groves = Math.max(3, Math.round(count / 11));
+    const gcs = [];
+    let totalW = 0;
+    for (let g = 0; g < groves; g++) {
+      const ga = h1(g * 7.13 + seed) * Math.PI * 2;
+      /* stagger the groves from near to far so the forest has depth
+         instead of all clusters landing on the same distance ring */
+      const gT = Math.min(1, ((g + 0.5) / groves) * (0.55 + h1(g * 3.71 + seed * 1.7) * 0.85));
+      const gr = rMin + gT * (rMax - rMin);
+      const w  = 0.55 + h1(g * 9.31 + seed) * 0.95;
+      totalW += w;
+      gcs.push({
+        x: Math.cos(ga) * gr, z: Math.sin(ga) * gr,
+        r: 3.0 + h1(g * 5.17 + seed) * 5.5,
+        w: w,
+      });
+    }
+    for (let g = 0; g < groves && pts.length < count; g++) {
+      const G = gcs[g];
+      const take = (g === groves - 1)
+        ? (count - pts.length)
+        : Math.min(count - pts.length, Math.round(count * (G.w / totalW)));
+      for (let t = 0; t < take && pts.length < count; t++) {
+        const ang = h1((g * 31 + t) * 1.91 + seed) * Math.PI * 2;
+        const u   = 0.0001 + h1((g * 17 + t) * 2.77 + seed);
+        const rad = Math.sqrt(-2 * Math.log(u)) * G.r * 0.42;
+        let x = G.x + Math.cos(ang) * rad;
+        let z = G.z + Math.sin(ang) * rad;
+        const rr0 = Math.sqrt(x * x + z * z);
+        if (rr0 < rMin) {
+          const k2 = rMin / Math.max(0.001, rr0);
+          x *= k2; z *= k2;
+        }
+        for (let tr = 0; tr < 8 && inVillageZone(x, z); tr++) {
+          const aa = Math.atan2(z, x) + (tr + 1) * 1.2566;
+          const r2 = Math.sqrt(x * x + z * z);
+          x = Math.cos(aa) * r2; z = Math.sin(aa) * r2;
+        }
+        pts.push({ x: x, z: z });
+      }
+    }
+    return pts;
+  };
+
   for (const it of NATURE_VEG) {
+    const rMin = (it.rMin !== undefined) ? it.rMin : 3.5;
+    const rMax = (it.rMax !== undefined) ? it.rMax : 14.0;
+    const grove = (it.layout === 'forest')
+      ? makeForestPoints(it.count, it.seed, rMin, rMax) : null;
     instanceModel(loader, KN_NAT + it.model + '.glb', it.count,
       (k) => {
-        const a = h1(k * 1.7 + it.seed) * Math.PI * 2;
-        /* sqrt 让半径分布均匀，3.2–28 之间铺开，避开中央空地 */
-                /* per-item radial band so trees can sit in a far belt */
-        const rMin = (it.rMin !== undefined) ? it.rMin : 3.5;
-        const rMax = (it.rMax !== undefined) ? it.rMax : 14.0;
-        const r = rMin + Math.sqrt(h1(k * 2.3 + it.seed)) * (rMax - rMin);
-        const sc = it.sMin + h1(k * 3.1 + it.seed) * (it.sMax - it.sMin);
-        let ax = Math.cos(a) * r, az = Math.sin(a) * r;
-        for (let tr = 0; tr < 8 && inVillageZone(ax, az); tr++) {
-          const aa = a + (tr + 1) * 1.2566;
-          ax = Math.cos(aa) * r; az = Math.sin(aa) * r;
+        let ax, az;
+        if (grove) {
+          ax = grove[k].x; az = grove[k].z;
+        } else {
+          const a = h1(k * 1.7 + it.seed) * Math.PI * 2;
+          const r = rMin + Math.sqrt(h1(k * 2.3 + it.seed)) * (rMax - rMin);
+          ax = Math.cos(a) * r; az = Math.sin(a) * r;
+          for (let tr = 0; tr < 8 && inVillageZone(ax, az); tr++) {
+            const aa = a + (tr + 1) * 1.2566;
+            ax = Math.cos(aa) * r; az = Math.sin(aa) * r;
+          }
         }
+        const sc = it.sMin + h1(k * 3.1 + it.seed) * (it.sMax - it.sMin);
         const pos = new THREE.Vector3(ax, 0.006, az);
         const q = new THREE.Quaternion().setFromAxisAngle(
           Y, h1(k * 4.7 + it.seed) * Math.PI * 2);
