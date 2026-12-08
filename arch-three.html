@@ -1790,18 +1790,45 @@ const NAT_FLOWER = ['flower_purpleA', 'flower_redA', 'flower_yellowA'];
    建筑已缩到 0.68~0.84 倍，腾出 0.31 空隙，不会穿模。
    用 InstancedMesh，96 棵只占 4 个 draw call。
    ========================================================== */
+/* ----------------------------------------------------------
+   City-day footprint registry + clearance test
+   Every building on the grid records a conservative square footprint (Kenney
+   buildings are ~1x1 units before scaling).  Trees test against it, which is
+   what stops them growing out of walls and roofs.
+   ---------------------------------------------------------- */
+const CITY_BLOCKS = [];
+
+function cityBlocked(x, z, r) {
+  for (let i = 0; i < CITY_BLOCKS.length; i++) {
+    const b = CITY_BLOCKS[i];
+    if (Math.abs(x - b.x) < b.hx + r && Math.abs(z - b.z) < b.hz + r) return true;
+  }
+  return false;
+}
+
 function buildStreetTrees(loader) {
   const LINES = ROAD_LINES;
   const OFF   = 0.63;
+  const R_TREE = 0.34;      /* clearance radius tested against buildings */
   const pts   = [];
+  let skipped = 0;
 
+  /* thinned: every other cell, one alternating kerb, and never inside a
+     building footprint (that used to make trees sprout from walls and roofs) */
+  let ti = 0;
   for (const L of LINES) {
-    for (let k = GRID_LO; k <= GRID_HI; k++) {
+    for (let k = GRID_LO; k <= GRID_HI; k += 2) {
       const t = (k + 0.5) * GS;
-      for (const sd of [-1, 1]) {
-        pts.push([L + sd * OFF, t]);
-        pts.push([t, L + sd * OFF]);
-      }
+      const sd = ((Math.round(L / GS) + k) % 2 === 0) ? 1 : -1;
+      /* slide along the kerb: lamps and poles stand exactly at t, so a tree at
+         t would grow straight through the post (they were only 0.15 apart) */
+      const off2 = ((ti++ % 2) === 0) ? 0.95 : -0.95;
+      const c1 = [L + sd * OFF, t + off2];
+      const c2 = [t + off2, L + sd * OFF];
+      if (cityBlocked(c1[0], c1[1], R_TREE)) skipped++;
+      else pts.push(c1);
+      if (cityBlocked(c2[0], c2[1], R_TREE)) skipped++;
+      else pts.push(c2);
     }
   }
 
@@ -1822,7 +1849,7 @@ function buildStreetTrees(loader) {
   if (B.length) instanceModel(loader, KN_NAT + 'tree_simple.glb', B.length,
                               mkGen(B, 2.7), natureGroup, { castShadow: true, swing: true });
 
-  console.info('[行道树] ' + pts.length + ' 棵（沿全网格道路两侧）');
+  console.info('[street] ' + pts.length + ' trees (blocked ' + skipped + ')');
 }
 
 /* ==========================================================
@@ -1928,9 +1955,9 @@ function buildNature(loader, parkCells) {
 
     /* ① 公园街区：树 + 灌木 + 草花（投影开启） */
     for (const p of parkCells) {
-      for (let t = 0; t < 3; t++) {
+      for (let t = 0; t < 2; t++) {
         const a = h1(p.i * 3.1 + t) * Math.PI * 2;
-        const r = 0.20 + h1(p.i * 4.2 + t) * 0.44;
+        const r = 0.22 + h1(p.i * 4.2 + t) * 0.38;
         put(pick(NAT_TREES, p.i * 7 + t),
             p.x + Math.cos(a) * r, p.z + Math.sin(a) * r,
             h1(p.i * 5.5 + t) * Math.PI * 2,
@@ -3032,6 +3059,10 @@ function buildCity() {
                    + (h1(idx * 5.9 + n * 1.1) - 0.5) * 0.14;
         const sc   = Z.sc[0] + h1(idx * 4.4 + n * 2.7) * (Z.sc[1] - Z.sc[0]);
 
+        /* conservative footprint recorded synchronously so the street trees
+           placed later can test against it */
+        CITY_BLOCKS.push({ x: bx, z: bz, hx: 0.62 * sc, hz: 0.62 * sc });
+
         loader.loadAsync(basePath + name + '.glb').then(g => {
           const m = g.scene;
           m.position.set(bx, 0, bz);
@@ -3131,6 +3162,30 @@ function buildCity() {
   skylineGroup.visible = (mode === 'city');
   buildRoadDetails(loader);
   buildCars(loader);
+  /* Street furniture occupies the kerb as well. Register it synchronously (the
+     road-detail meshes load asynchronously) so the trees can dodge it. */
+  (function registerRoadFurniture() {
+    const R = 0.24;
+    for (const L of ROAD_LINES) {
+      for (let k = GRID_LO; k <= GRID_HI; k++) {
+        const t = (k + 0.5) * GS;
+        CITY_BLOCKS.push({ x: L + 0.78, z: t, hx: R, hz: R });   /* street lamp */
+        CITY_BLOCKS.push({ x: t, z: L - 0.78, hx: R, hz: R });
+      }
+    }
+    const POLES = [-2 * GS, -3 * GS, -4 * GS, 2 * GS, 3 * GS, 4 * GS];
+    for (const L of POLES) {
+      for (let k = GRID_LO; k <= GRID_HI; k++) {
+        CITY_BLOCKS.push({ x: L + 0.85, z: (k + 0.5) * GS, hx: R, hz: R });
+      }
+    }
+    for (const X of [-GS, GS]) {
+      for (const Z of [-GS, GS, -2 * GS, 2 * GS]) {
+        CITY_BLOCKS.push({ x: X + 0.62, z: Z + 0.62, hx: R, hz: R }); /* traffic light */
+      }
+    }
+  })();
+
   buildNature(loader, parkCells);
   buildIndustrialProps(loader, indSpots);
 
