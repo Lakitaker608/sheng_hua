@@ -627,7 +627,7 @@ scene.add(rimLight);
 fill.position.set(5.5, 3.2, -7.8);
 scene.add(fill);
 
-const hemi = new THREE.HemisphereLight(0x4a6c9a, 0x120e0a, 0.55);
+const hemi = new THREE.HemisphereLight(0x9FBCDC, 0x6A6156, 0.55);
 scene.add(hemi);
 
 /* ==========================================================
@@ -3473,18 +3473,18 @@ function applyModeMaterials() {
    ========================================================== */
 const WX_CORNERS = {
   /* bright 低，tonal 低 -> 雷雨 */
-  storm: { fog: 0x6B7076, near: 16, far: 105, sun: 0.55, hemi: 0.52, fill: 0.15, expo: 0.82, sky: 1.05, rain: 1.00, wind: 0.95, sunCol: 0xA6B2BE },
+  storm: { fog: 0x6B7076, near: 16, far: 105, sun: 0.22, hemi: 0.80, fill: 0.22, expo: 0.82, sky: 1.05, rain: 1.00, wind: 0.95, sunCol: 0xA6B2BE },
   /* bright 低，tonal 高 -> 雾 */
-  mist:  { fog: 0xCFD3D0, near: 14, far:  95, sun: 1.05, hemi: 0.80, fill: 0.22, expo: 0.94, sky: 1.90, rain: 0.00, wind: 0.10, sunCol: 0xE9EEF3 },
+  mist:  { fog: 0xCFD3D0, near: 14, far:  95, sun: 0.50, hemi: 1.50, fill: 0.42, expo: 0.94, sky: 1.90, rain: 0.00, wind: 0.10, sunCol: 0xE9EEF3 },
   /* bright 高，tonal 低 -> 大风 */
-  windy: { fog: 0xBDC6CA, near: 48, far: 265, sun: 1.55, hemi: 0.60, fill: 0.26, expo: 0.93, sky: 2.35, rain: 0.00, wind: 1.00, sunCol: 0xFFF0D8 },
+  windy: { fog: 0xBDC6CA, near: 48, far: 265, sun: 0.78, hemi: 1.45, fill: 0.50, expo: 0.93, sky: 2.35, rain: 0.00, wind: 1.00, sunCol: 0xFFF0D8 },
   /* bright 高，tonal 高 -> 晴 */
-  clear: { fog: 0xC6C6BC, near: 62, far: 310, sun: 1.85, hemi: 0.62, fill: 0.28, expo: 0.96, sky: 2.60, rain: 0.00, wind: 0.25, sunCol: 0xFFF4E2 },
+  clear: { fog: 0xC6C6BC, near: 62, far: 310, sun: 0.90, hemi: 1.50, fill: 0.55, expo: 0.96, sky: 2.60, rain: 0.00, wind: 0.25, sunCol: 0xFFF4E2 },
 };
 
 /* 当前环境状态（平滑趋近目标） */
 const WX = {
-  near: 62, far: 310, sun: 1.85, hemi: 0.62, fill: 0.28,
+  near: 62, far: 310, sun: 0.90, hemi: 1.50, fill: 0.55,
   expo: 0.96, sky: 2.60, rain: 0, wind: 0.25, wet: 0,
   fogCol: new THREE.Color(0xC6C6BC),
   sunCol: new THREE.Color(0xFFF4E2),
@@ -5299,9 +5299,11 @@ function updateNight(dt) {
       scene.fog.color.copy(fc);
     }
   }
-  sun.intensity  = mix(2.20, 0.18);
-  hemi.intensity = mix(0.85, 0.12);
-  fill.intensity = mix(0.38, 0.05);
+  /* day end: less sun, more sky ambient.  hemi's night end is scaled down
+     because its colour is now much brighter, so night stays as dark as before. */
+  sun.intensity  = mix(0.95, 0.18);
+  hemi.intensity = mix(1.55, 0.012);
+  fill.intensity = mix(0.60, 0.05);
   exposureBase   = mix(0.98, 0.86);
   /* ---- sky: swap to the night HDR once it is loaded ---- */
   const useNightSky = !!(nightSkyTex && t > 0.5);
@@ -5363,9 +5365,9 @@ function setMode(m, opts) {
 
   if (isCity) {
     scene.fog = new THREE.Fog(0xA9A9A3, 45, 175);   // 和纸暖灰，衔接天际
-    sun.intensity  = 2.20;
-    hemi.intensity = 0.85;
-    fill.intensity = 0.38;
+    sun.intensity  = 0.95;
+    hemi.intensity = 1.55;
+    fill.intensity = 0.60;
     exposureBase = 0.98;
     buildCity();
     buildPens();
@@ -5373,13 +5375,13 @@ function setMode(m, opts) {
   } else {
     scene.fog = new THREE.Fog(0xC6C6BC, 62, 310);   // 和纸暖灰，远山如水墨渐隐
     /* 材质改为非金属后漫反射全部生效，原来按"金属"调的高光强会让地面直接烧白 */
-    sun.intensity  = 1.85;
-    hemi.intensity = 0.62;
-    fill.intensity = 0.28;
+    sun.intensity  = 0.90;
+    hemi.intensity = 1.50;
+    fill.intensity = 0.55;
     exposureBase = 0.96;
     /* 天气状态归位到「晴」，再由基调驱动 */
-    WX.near = 62; WX.far = 310; WX.sun = 1.85; WX.hemi = 0.62;
-    WX.fill = 0.28; WX.expo = 0.96; WX.sky = 2.60; WX.rain = 0; WX.wind = 0.25;
+    WX.near = 62; WX.far = 310; WX.sun = 0.90; WX.hemi = 1.50;
+    WX.fill = 0.55; WX.expo = 0.96; WX.sky = 2.60; WX.rain = 0; WX.wind = 0.25;
     WX.fogCol.setHex(0xC6C6BC); WX.sunCol.setHex(0xFFF4E2); WX.ready = false;
     BIO.arid = 0; BIO.bloom = 0; bioMix = -1;
     buildNatureScene();
