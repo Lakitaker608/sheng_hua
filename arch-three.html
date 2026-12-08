@@ -2691,6 +2691,139 @@ function natureVegetation(loader) {
   }
 }
 
+/* ==========================================================
+   Nature mode: layered mountain-ridge silhouettes
+   Each layer is a vertical band wrapped around the scene whose top edge is a
+   smooth 3-octave sine ridge. Unlit (MeshBasicMaterial) so it reads as a flat
+   cut-out, with fog for aerial perspective: near ridges stay dark, far ones
+   wash out, and in mist they dissolve entirely.
+   ========================================================== */
+function buildNatureRidge() {
+  const layers = [
+    { r: 100, hA: 5.5,  hB: 11.0, seg: 168, col: 0x46514D, seed: 2.1 },
+    { r: 175, hA: 12.0, hB: 20.0, seg: 192, col: 0x7C8784, seed: 5.3 },
+  ];
+  for (const L of layers) {
+    const seg = L.seg;
+    const verts = [];
+    const idx = [];
+    const p1 = L.seed, p2 = L.seed * 1.7 + 2.1, p3 = L.seed * 2.3 + 4.7;
+    for (let i = 0; i <= seg; i++) {
+      const a = (i / seg) * Math.PI * 2;
+      const x = Math.cos(a) * L.r, z = Math.sin(a) * L.r;
+      /* smooth ridge: three sine octaves keep it natural and seamless at 2pi */
+      const n = 0.50
+              + 0.22 * Math.sin(a * 5  + p1)
+              + 0.16 * Math.sin(a * 11 + p2)
+              + 0.10 * Math.sin(a * 23 + p3);
+      const top = L.hA + Math.max(0, Math.min(1, n)) * (L.hB - L.hA);
+      verts.push(x, -12, z,  x, top, z);   /* bottom dropped below the horizon */
+      if (i < seg) {
+        const b = i * 2;
+        idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshBasicMaterial({
+      color: L.col, side: THREE.DoubleSide, fog: true,
+    });
+    const m = new THREE.Mesh(geo, mat);
+    m.frustumCulled = false;
+    m.renderOrder = -2;
+    natureBgGroup.add(m);
+  }
+  console.info('[nature] ridge layers: ' + layers.length);
+}
+
+/* ==========================================================
+   Volumetric light shafts
+   Additive billboards standing behind the near ridge, clustered around the
+   sun's azimuth. They are only switched on by the weather update (strong in
+   mist, faint when clear, off in a storm).
+   ========================================================== */
+const GODRAY_N = 9;
+let godRayGroup = null, godRayK = 0;
+
+function makeRayTexture() {
+  const W = 64, Hh = 256;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = Hh;
+  const g = c.getContext('2d');
+  const gx = g.createLinearGradient(0, 0, W, 0);
+  gx.addColorStop(0.00, 'rgba(255,255,255,0)');
+  gx.addColorStop(0.40, 'rgba(255,255,255,0.50)');
+  gx.addColorStop(0.50, 'rgba(255,255,255,0.95)');
+  gx.addColorStop(0.60, 'rgba(255,255,255,0.50)');
+  gx.addColorStop(1.00, 'rgba(255,255,255,0)');
+  g.fillStyle = gx;
+  g.fillRect(0, 0, W, Hh);
+  /* vertical falloff: bright at the source (top), gone toward the ground */
+  g.globalCompositeOperation = 'destination-in';
+  const gy = g.createLinearGradient(0, 0, 0, Hh);
+  gy.addColorStop(0.00, 'rgba(255,255,255,0.95)');
+  gy.addColorStop(0.55, 'rgba(255,255,255,0.42)');
+  gy.addColorStop(1.00, 'rgba(255,255,255,0)');
+  g.fillStyle = gy;
+  g.fillRect(0, 0, W, Hh);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  t.minFilter = THREE.LinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  return t;
+}
+
+function buildGodRays() {
+  if (godRayGroup) return;
+  const tex = makeRayTexture();
+  const grp = new THREE.Group();
+  const SUN_AZ = Math.atan2(-6.2, 6.6);      /* matches sun.position */
+  for (let i = 0; i < GODRAY_N; i++) {
+    const t = GODRAY_N > 1 ? (i / (GODRAY_N - 1) - 0.5) : 0;
+    const az = SUN_AZ + t * 0.86 + (h1(i * 3.7) - 0.5) * 0.12;
+    const rr = 118 + h1(i * 5.1) * 46;
+    const w = 7 + h1(i * 7.3) * 8;
+    const hgt = 34 + h1(i * 9.1) * 22;
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false, depthTest: true,
+      side: THREE.DoubleSide, fog: false,
+    });
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+    m.position.set(Math.cos(az) * rr, hgt * 0.42, Math.sin(az) * rr);
+    m.scale.set(w, hgt, 1);
+    m.rotation.z = (h1(i * 11.3) - 0.5) * 0.30;
+    m.frustumCulled = false;
+    m.renderOrder = -1;
+    m.userData.baseOp = 0.090 + h1(i * 13.7) * 0.090;
+    grp.add(m);
+  }
+  godRayGroup = grp;
+  natureBgGroup.add(grp);
+  console.info('[nature] god rays: ' + GODRAY_N);
+}
+
+function updateGodRays(dt) {
+  if (!godRayGroup) return;
+  /* strongest in mist, faint when clear, off in a storm */
+  let goal;
+  if (WX.rain > 0.55) goal = 0;                       /* storm: no shafts */
+  else goal = 0.30 + 0.70 * Math.max(0, Math.min(1, (120 - WX.far) / 40));
+  godRayK += (goal - godRayK) * (1 - Math.exp(-dt / 0.9));
+  const cx = camera.position.x, cz = camera.position.z;
+  const kids = godRayGroup.children;
+  for (let i = 0; i < kids.length; i++) {
+    const m = kids[i];
+    /* billboard around Y only, so the shaft never turns edge-on */
+    m.rotation.y = Math.atan2(cx - m.position.x, cz - m.position.z);
+    m.material.opacity = m.userData.baseOp * godRayK;
+    m.visible = m.material.opacity > 0.004;
+  }
+}
+
 function buildNatureBackdrop(loader) {
   /* 森林带三圈：近 / 中 / 远，越远越高越暗（靠雾做大气透视） */
   /* 树木比例整体放大 30%（1.15→1.50 起），密度提升约 55% */
@@ -2703,6 +2836,10 @@ function buildNatureBackdrop(loader) {
   natureMountainRing(18, 105, 140,  8.0, 15.0, 1.1, 0x6C6B62);
   natureMountainRing(22, 150, 195, 14.0, 26.0, 3.9, 0x928E84);
   natureMountainRing(26, 205, 265, 18.0, 34.0, 5.7, 0xB0ABA0);
+
+  /* layered ridge silhouettes + volumetric shafts */
+  buildNatureRidge();
+  buildGodRays();
 
   /* 近景点缀：石头 + 草丛 */
   const deco = ['rock_smallA', 'rock_smallFlatA', 'plant_bush', 'grass', 'grass_large'];
@@ -3782,6 +3919,7 @@ function updateNatureWeather(dt) {
   /* vegetation sway: gentle always, dramatic in storm */
   VEG_U.time.value += dt;
   VEG_U.wind.value = 0.20 + WX.wind * 0.95;
+  updateGodRays(dt);
   updateBiome(dt);
 
   /* 天气切换时打一条日志 */
