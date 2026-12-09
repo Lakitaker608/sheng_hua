@@ -271,7 +271,7 @@ button{appearance:none;border:0;background:transparent;color:inherit;
 
 /* ---------- 底部提示 ---------- */
 .mp-hint{margin-top:var(--space);font-family:var(--font-sans);
-  font-size:10.5px;letter-spacing:.20em;color:var(--ink-subtle);
+  font-size:15px;letter-spacing:.20em;color:var(--ink-subtle);
   display:flex;align-items:center;gap:16px;flex-wrap:wrap;justify-content:center}
 .mp-hint > span{display:inline-flex;align-items:center;gap:7px}
 .mp-kbd{display:inline-flex;align-items:center;justify-content:center;
