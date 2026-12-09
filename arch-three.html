@@ -1470,7 +1470,8 @@ function __nature() {
   console.info('[light]  sun=' + sun.intensity.toFixed(2) +
     ' hemi=' + hemi.intensity.toFixed(2) +
     ' fill=' + fill.intensity.toFixed(2) +
-    '  (sun/hea=' + SUN_DAY.toFixed(2) + '/' + HEMI_DAY.toFixed(2) + ')');
+    '  (live 值；?sun/?hea=' + SUN_DAY.toFixed(2) + '/' + HEMI_DAY.toFixed(2) +
+    ' 只作用于城市白昼，自然风用四角天气表)');
   console.info('[godray] n=' + GODRAY_N + ' mul=' + GODRAY_MUL.toFixed(2));
   console.info('[veg]    recolored=' + VEG_RECOLORED_NAMES.size + '/3 (' +
     join(VEG_RECOLORED_NAMES) + ')  skipped=' + join(VEG_SKIP_NAMES));
@@ -2336,14 +2337,20 @@ function makeGrassTexture() {
   g.fillStyle = GRASS_BASE;
   g.fillRect(0, 0, S, S);
 
-  /* 大块色斑 —— 低频，让地面有明暗起伏 */
+  /* 大块色斑 —— 低频，让地面有明暗起伏
+     关键：每个色块在 9 个偏移位置各画一次（±S），否则贴到图边的色块会被切断，
+     平铺时形成肉眼可见的方格接缝（这就是之前地面像棋盘格的原因）。 */
   for (let i = 0; i < 110; i++) {
     const x = Math.random() * S, y = Math.random() * S;
     const w = 16 + Math.random() * 48, h = 16 + Math.random() * 48;
     g.fillStyle = (Math.random() < 0.5)
       ? 'rgba(92,120,56,0.09)'      // 暗斑
       : 'rgba(156,188,106,0.08)';   // 亮斑
-    g.fillRect(x - w / 2, y - h / 2, w, h);
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        g.fillRect(x - w / 2 + ox * S, y - h / 2 + oy * S, w, h);
+      }
+    }
   }
 
   /* 细碎草点 —— 高频，近看有质感 */
@@ -2876,7 +2883,9 @@ function natureVegetation(loader) {
     for (const G of GRASS_SPREAD) {
       BAND_VEG.push({
         model: G[0],
-        count: Math.max(10, Math.round(G[1] * B.n * GRASS_DENS)),
+        /* 注意：这里【不】乘 GRASS_DENS —— 下面的统一循环会乘一次，
+           两边都乘会让远景草丛的量变成 grassd 的平方 */
+        count: Math.max(10, Math.round(G[1] * B.n)),
         sMin: 0.70 * B.sc, sMax: 1.50 * B.sc,
         seed: B.seed + G[1] * 0.37,
         rMin: B.rMin, rMax: B.rMax,
