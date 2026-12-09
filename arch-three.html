@@ -1003,6 +1003,28 @@
       }
 
       /* ==========================================================
+         绘制物尺寸渐变
+         尺寸目标值来自 avgScale / AVG.pitch / AVG.flat / fitToCanvas，
+         这些量本身是平滑的，但会被量化成 8 档（每档 12.5%），
+         一旦越过档位边界，所有绘制物就在同一帧整档缩放 —— 看起来就是"突然变小"。
+         这里做两件事：尺寸不再量化（见 rebuildPens / rebuildNaturePens），
+         并且对每个绘制物保留自己的平滑值做兜底：
+         buildT 归零、画布夹取变化、模式切换引起的跳变都会在 ~1 秒内过渡掉。
+         ========================================================== */
+      const PEN_SIZE_TAU = 0.45;   /* 尺寸渐变时间常数（秒） */
+
+      function smoothPenScale(p, sxzTarget, syTarget, dt) {
+        if (p.sxzCur === undefined || !isFinite(p.sxzCur) || !isFinite(p.syCur)) {
+          p.sxzCur = sxzTarget;      /* 第一次出现直接对齐，不从 0 长出来 */
+          p.syCur = syTarget;
+          return;
+        }
+        const k = 1 - Math.exp(-Math.max(0, dt) / PEN_SIZE_TAU);
+        p.sxzCur += (sxzTarget - p.sxzCur) * k;
+        p.syCur  += (syTarget  - p.syCur)  * k;
+      }
+
+      /* ==========================================================
          绘制个体数：由「已播放音频的平均响度」决定
          · 没有真实音频（demo 模式）时完全不绘制
          · 有音频后，响度越大 -> 个体越多（smoothstep 映射）
@@ -1842,13 +1864,17 @@
         const N = (audioLive() && TONE.ready) ? targetDrawCount('city') : 0;
 
         const L = DRAW_LAYERS;
-        const kQ = Math.round(k0 * L) / L;
+        /* 尺寸不量化：8 级量化 = 12.5% 的整档跳变，正是"突然变小"的主因。
+           位置仍保留量化，保持个体落在网格上（不影响大小）。 */
+        const kQ = k0;
         const kPos = Math.round((0.80 + 0.30 * k0) * L) / L;
         const SH = ARCH_SHAPE[penArch] || ARCH_SHAPE.C;
         const denom = Math.max(1, PEN_SLOTS.length - 1);
 
-        const qH = Math.round((0.78 + 0.50 * AVG.pitch) * L) / L;
-        const qW = Math.round((0.86 + 0.26 * AVG.flat) * L) / L;
+        /* 这两个量原来也量化到 8 档（10~16% 跳变），在档位边界附近会来回抖，
+           表现为绘制物反复"缩一下"。AVG 本身已是平滑量，直接连续使用即可。 */
+        const qH = 0.78 + 0.50 * AVG.pitch;
+        const qW = 0.86 + 0.26 * AVG.flat;
 
         for (let i = 0; i < PEN.length; i++) {
           const p = PEN[i];
@@ -1866,10 +1892,14 @@
              让它自己缩 hFactor 收进画布，避免放大后互相压到 */
           const penBoost = (mode === 'nature') ? NATURE_PEN_BOOST : 1;
           const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, (w0 * penBoost) / 2, CITY_CELL_HALF);
-          const sxz = Math.max(0.001, (w0 * penBoost * fit.hFactor) / p.rawW);
+          const sxzT = Math.max(0.001, (w0 * penBoost * fit.hFactor) / p.rawW);
           /* night pens: uniform scale (height already comes from the stretched support section) */
-          const sy = p.nightPen ? sxz
+          const syT = p.nightPen ? sxzT
             : Math.max(0.001, (h0 * penBoost * fit.vBoost) / p.rawH);
+          /* 尺寸渐变兜底：buildT 归零、画布夹取变化、模式切换都只在这里过渡 */
+          smoothPenScale(p, sxzT, syT, drawDt);
+          const sxz = p.sxzCur;
+          const sy  = p.syCur;
           const topY = p.rawH * sy;
 
           /* ---- 层数 = 整栋高度 / 每层阈值（楼越高层数越多） ---- */
@@ -3287,11 +3317,13 @@
         const N = (audioLive() && TONE.ready) ? targetDrawCount('nature') : 0;
 
         const L = DRAW_LAYERS;
-        const kQ = Math.round(k0 * L) / L;
+        /* 同城市风：尺寸连续，避免整档跳变 */
+        const kQ = k0;
         const kPos = Math.round((0.80 + 0.30 * k0) * L) / L;
         const denom = Math.max(1, NATURE_PEN_SLOTS.length - 1);
 
-        const qH = Math.round((0.72 + 0.50 * AVG.pitch) * L) / L;
+        /* 同城市风：连续，不量化 */
+        const qH = 0.72 + 0.50 * AVG.pitch;
 
         for (let i = 0; i < NATURE_PENS.length; i++) {
           const p = NATURE_PENS[i];
@@ -3307,8 +3339,12 @@
           const halfW = (p.rawW || 1) * sy0 * 0.5;
 
           const fit = fitToCanvas(sl.x * kPos, sl.z * kPos, halfW, NATURE_CELL_HALF);
-          const sy = Math.max(0.001, sy0 * fit.vBoost);
-          const sxz = Math.max(0.001, sy0 * fit.hFactor);
+          const syT = Math.max(0.001, sy0 * fit.vBoost);
+          const sxzT = Math.max(0.001, sy0 * fit.hFactor);
+          /* 尺寸渐变兜底，同城市风 */
+          smoothPenScale(p, sxzT, syT, drawDt);
+          const sy = p.syCur;
+          const sxz = p.sxzCur;
           const topY = p.rawH * sy;
 
           /* ---- 层数 = 整栋高度 / 每层阈值 ---- */
