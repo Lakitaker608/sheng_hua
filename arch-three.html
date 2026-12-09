@@ -1454,6 +1454,28 @@ globalThis.__toneInfo = __toneInfo;
 /* 自然风内容参数自检（短期收敛用）：
      __nature()   打印当前生效值、被拒绝的参数、植被改色覆盖情况
    除 vegwind 外都是构建期读取，改值后需重载页面才生效。 */
+/* 审计：走一遍自然风三个分组，统计"名字是植被材质、但实例从没被改过色"的数量。
+   这是按材质名统计的 recolored=3/3 看不出来的那类漏接（不同加载路径会产出全新材质实例）。 */
+function auditVegColor() {
+  let total = 0, missing = 0;
+  const groups = [natureGroup, natureBgGroup, naturePenGroup];
+  for (let gi = 0; gi < groups.length; gi++) {
+    const g = groups[gi];
+    if (!g || !g.traverse) continue;
+    g.traverse(function (o) {
+      if (!o.isMesh || !o.material) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (let i = 0; i < mats.length; i++) {
+        const m = mats[i];
+        if (!m || !VEG_MAT_SET[m.name || '']) continue;
+        total++;
+        if (m.__vegOrig === undefined) missing++;   /* vegRecolor 会给它打标记 */
+      }
+    });
+  }
+  return { total: total, missing: missing };
+}
+
 function __nature() {
   const join = function (s) { return (s && s.size) ? Array.from(s).join(', ') : '0'; };
   console.info('[nature] look=' + LOOK +
@@ -1473,8 +1495,10 @@ function __nature() {
     '  (live 值；?sun/?hea=' + SUN_DAY.toFixed(2) + '/' + HEMI_DAY.toFixed(2) +
     ' 只作用于城市白昼，自然风用四角天气表)');
   console.info('[godray] n=' + GODRAY_N + ' mul=' + GODRAY_MUL.toFixed(2));
+  const av = auditVegColor();
   console.info('[veg]    recolored=' + VEG_RECOLORED_NAMES.size + '/3 (' +
-    join(VEG_RECOLORED_NAMES) + ')  skipped=' + join(VEG_SKIP_NAMES));
+    join(VEG_RECOLORED_NAMES) + ')  skipped=' + join(VEG_SKIP_NAMES) +
+    '  unrecolored=' + av.missing + '/' + av.total + ' (0 才算全覆盖)');
   console.info('[params] rejected: ' +
     (PARAM_REJECTED.length ? PARAM_REJECTED.join(', ') : '(none)'));
   console.info('[stats]  vegSwayMeshes=' + vegSwayCount);
@@ -3162,6 +3186,9 @@ function buildNatureBackdrop(loader) {
           o.receiveShadow = true;
           if (o.material) {
             o.material.envMapIntensity = 0;
+            /* 这条路径独立加载 GLB，材质是全新实例，必须单独改色，
+               否则这 26 个近景草丛/灌木会保留 Kenney 的青绿原色 */
+            vegRecolor(o.material);
             if (o.material.metalness !== undefined && o.material.metalness > 0.5) {
               o.material.metalness = 0.0;
               o.material.roughness = 1.0;
