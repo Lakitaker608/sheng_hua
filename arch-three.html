@@ -2681,7 +2681,39 @@ function natureVegetation(loader) {
     return pts;
   };
 
-  for (const it of NATURE_VEG) {
+  /* ----------------------------------------------------------
+     Grass bands covering the whole background
+     Three extra rings of grass from r 12.5 out to r 88, each with a larger
+     scale so the tufts still read at distance. Counts fall off with radius
+     because the area grows as r^2 while the pixels shrink.
+     ---------------------------------------------------------- */
+  const GRASS_BANDS = [
+    { rMin: 12.5, rMax: 26.0, sc: 1.45, n: 1.00, seed: 31.1 },
+    { rMin: 26.0, rMax: 50.0, sc: 2.20, n: 0.75, seed: 37.7 },
+    { rMin: 50.0, rMax: 88.0, sc: 3.30, n: 0.55, seed: 43.3 },
+  ];
+  const GRASS_SPREAD = [
+    ['grass_leafs',      70, 1.9],
+    ['grass_leafsLarge', 50, 2.2],
+    ['plant_flatShort',  56, 2.0],
+  ];
+  const BAND_VEG = [];
+  for (const B of GRASS_BANDS) {
+    for (const G of GRASS_SPREAD) {
+      BAND_VEG.push({
+        model: G[0],
+        count: Math.max(10, Math.round(G[1] * B.n)),
+        sMin: 0.70 * B.sc, sMax: 1.50 * B.sc,
+        seed: B.seed + G[1] * 0.37,
+        rMin: B.rMin, rMax: B.rMax,
+        layout: 'forest',
+        patchR: G[2] * B.sc,
+        perGrove: 9,
+      });
+    }
+  }
+
+  for (const it of NATURE_VEG.concat(BAND_VEG)) {
     const rMin = (it.rMin !== undefined) ? it.rMin : 3.5;
     const rMax = (it.rMax !== undefined) ? it.rMax : 14.0;
     const grove = (it.layout === 'forest')
@@ -2844,6 +2876,58 @@ function updateGodRays(dt) {
   }
 }
 
+/* ==========================================================
+   Large-scale ground mottling
+   The ground tile repeats every 5 units: fine up close, but far away it reads
+   as a regular grid. This overlay repeats only 3 times across the whole
+   240-unit ground, laying down big soft patches of dry / darker grass so the
+   far field looks grazed instead of uniform. Nature mode only.
+   ========================================================== */
+function makeGrassPatchTexture() {
+  const S = 512;
+  const cv = document.createElement('canvas');
+  cv.width = S; cv.height = S;
+  const g = cv.getContext('2d');
+  if (!g) return null;
+  g.clearRect(0, 0, S, S);
+  for (let i = 0; i < 210; i++) {
+    const x = Math.random() * S, y = Math.random() * S;
+    const r = 14 + Math.random() * 74;
+    const dry = Math.random() < 0.52;
+    const a = 0.05 + Math.random() * 0.12;
+    const grd = g.createRadialGradient(x, y, 0, x, y, r);
+    grd.addColorStop(0.0, (dry ? 'rgba(196,186,120,' : 'rgba(74,104,54,') + a + ')');
+    grd.addColorStop(1.0, (dry ? 'rgba(196,186,120,0)' : 'rgba(74,104,54,0)'));
+    g.fillStyle = grd;
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.fill();
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function buildGrassOverlay() {
+  const tex = makeGrassPatchTexture();
+  if (!tex) return;
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex, transparent: true, depthWrite: false,
+    roughness: 1.0, metalness: 0.0,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  });
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), mat);
+  m.rotation.x = -Math.PI / 2;
+  m.position.y = 0.010;
+  m.castShadow = false;
+  m.receiveShadow = false;
+  m.renderOrder = 1;
+  natureBgGroup.add(m);
+  console.info('[nature] grass ground overlay');
+}
+
 function buildNatureBackdrop(loader) {
   /* 森林带三圈：近 / 中 / 远，越远越高越暗（靠雾做大气透视） */
   /* 树木比例整体放大 30%（1.15→1.50 起），密度提升约 55% */
@@ -2860,6 +2944,7 @@ function buildNatureBackdrop(loader) {
   /* layered ridge silhouettes + volumetric shafts */
   buildNatureRidge();
   buildGodRays();
+  buildGrassOverlay();
 
   /* 近景点缀：石头 + 草丛 */
   const deco = ['rock_smallA', 'rock_smallFlatA', 'plant_bush', 'grass', 'grass_large'];
