@@ -2344,8 +2344,8 @@ function makeGrassTexture() {
     const x = Math.random() * S, y = Math.random() * S;
     const w = 16 + Math.random() * 48, h = 16 + Math.random() * 48;
     g.fillStyle = (Math.random() < 0.5)
-      ? 'rgba(92,120,56,0.09)'      // 暗斑
-      : 'rgba(156,188,106,0.08)';   // 亮斑
+      ? 'rgba(92,120,56,0.045)'     // 暗斑（对比减半，避免平铺周期显形成方格）
+      : 'rgba(156,188,106,0.040)';  // 亮斑
     for (let ox = -1; ox <= 1; ox++) {
       for (let oy = -1; oy <= 1; oy++) {
         g.fillRect(x - w / 2 + ox * S, y - h / 2 + oy * S, w, h);
@@ -3082,11 +3082,11 @@ function makeGrassPatchTexture() {
   const g = cv.getContext('2d');
   if (!g) return null;
   g.clearRect(0, 0, S, S);
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 120; i++) {
     const x = Math.random() * S, y = Math.random() * S;
     const r = 14 + Math.random() * 74;
     const dry = Math.random() < 0.52;
-    const a = 0.02 + Math.random() * 0.05;
+    const a = 0.03 + Math.random() * 0.06;
     const grd = g.createRadialGradient(x, y, 0, x, y, r);
     grd.addColorStop(0.0, (dry ? 'rgba(196,186,120,' : 'rgba(74,104,54,') + a + ')');
     grd.addColorStop(1.0, (dry ? 'rgba(196,186,120,0)' : 'rgba(74,104,54,0)'));
@@ -5877,6 +5877,20 @@ function setMode(m, opts) {
     BIO.arid = 0; BIO.bloom = 0; bioMix = -1;
     buildNatureScene();
     setModeLabel('自然风');
+  }
+
+  /* ---- 阴影覆盖范围按模式设 ----
+     城市风的街区就在中心，±7 够用；
+     自然风的草场铺到 r 88，±7 意味着除了正中一小块，远处所有树都没有影子，
+     地面因此看起来又平又假。自然风放大到 ±26，2048 贴图下 texel ≈ 0.025 单位。 */
+  {
+    const SH = isCity ? 7 : 26;
+    sun.shadow.camera.left   = -SH;
+    sun.shadow.camera.right  = SH;
+    sun.shadow.camera.top    = SH;
+    sun.shadow.camera.bottom = -SH;
+    sun.shadow.camera.far    = isCity ? 32 : 70;   /* 范围放大后近远平面也要跟上 */
+    sun.shadow.camera.updateProjectionMatrix();
   }
 
   if (!keepPicker) {
