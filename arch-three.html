@@ -145,6 +145,67 @@ const _num = (k, def, lo, hi) => {
   return (isFinite(v) && v > lo && v <= hi) ? v : def;
 };
 const SKY_BG  = _num('sky', 0.45, 0.02, 2.0);
+
+/* ==========================================================
+   Nature content knobs（短期收敛用）
+   网址参数可临时覆盖，例如：
+     ?look=soft                  三档整体观感预设
+     ?vegsat=0.45&grassd=0.6     单项覆盖
+   优先级：显式参数 > look 预设 > 默认值。
+   除 vegwind 外都是构建期读取，改完需重载页面。
+   ========================================================== */
+const _pick = (k, allowed, def) => {
+  const v = _Q.get(k);
+  return (v && allowed.indexOf(v) >= 0) ? v : def;
+};
+const LOOK = _pick('look', ['soft', 'balanced', 'vivid'], 'balanced');
+const LOOK_DEF = {
+  soft:     { veghue: 0.230, vegsat: 0.26, vegl: 0.74, grassd: 0.70, godray: 0.80 },
+  balanced: { veghue: 0.238, vegsat: 0.34, vegl: 0.82, grassd: 1.00, godray: 1.25 },
+  vivid:    { veghue: 0.245, vegsat: 0.48, vegl: 0.95, grassd: 1.30, godray: 1.80 },
+}[LOOK];
+
+/* 单一来源：默认值 / 下限 / 上限；越界输入会被记录，由 __nature() 打印 */
+const PARAM_REJECTED = [];
+const PS = {};
+(function parseNatureParams() {
+  const spec = {
+    veghue:   [LOOK_DEF.veghue,   0.15,  0.32],
+    vegsat:   [LOOK_DEF.vegsat,   0.05,  0.75],
+    vegl:     [LOOK_DEF.vegl,     0.50,  1.20],
+    grassd:   [LOOK_DEF.grassd,   0.10,  2.50],
+    grassfar: [88,                20,    110],
+    vegwind:  [0.95,             -0.01,  2.50],
+    sun:      [0.95,              0.30,  2.50],
+    hea:      [1.55,              0.60,  3.00],
+    godray:   [LOOK_DEF.godray,  -0.01,  3.00],
+    penbig:   [1.24,              1.00,  1.60],
+    treer:    [0.34,              0.20,  0.80],
+  };
+  for (const k in spec) {
+    const def = spec[k][0], lo = spec[k][1], hi = spec[k][2];
+    PS[k] = def;
+    if (!_Q.has(k)) continue;
+    const v = parseFloat(_Q.get(k));
+    if (isFinite(v) && v > lo && v <= hi) PS[k] = v;
+    else PARAM_REJECTED.push(k + '=' + _Q.get(k));
+  }
+  if (_Q.has('look') && ['soft', 'balanced', 'vivid'].indexOf(_Q.get('look')) < 0) {
+    PARAM_REJECTED.push('look=' + _Q.get('look'));
+  }
+})();
+
+const VEG_HUE_P   = PS.veghue;      /* 色相，0.238 ≈ 86° 与地面草色一致 */
+const VEG_SAT_P   = PS.vegsat;      /* 饱和度，地面就是 0.34 */
+const VEG_L_MUL_P = PS.vegl;        /* 明度乘数 */
+const GRASS_DENS  = PS.grassd;      /* 草丛数量乘数（下限 10 株/种） */
+const GRASS_FAR   = PS.grassfar;    /* 最外草丛带半径上限 */
+const VEG_WIND_K  = PS.vegwind;     /* 植被摆动风力系数（唯一即时生效项） */
+const SUN_DAY     = PS.sun;         /* 城市白昼方向光强度 */
+const HEMI_DAY    = PS.hea;         /* 城市白昼天空环境光强度 */
+const GODRAY_MUL  = PS.godray;      /* 体积光强度乘数 */
+const PEN_BOOST   = PS.penbig;      /* 自然风绘制区模型放大倍数 */
+const TREE_CLEAR  = PS.treer;       /* 树木避让建筑/设施的半径 */
 /* 贴图候选集（按优先级）：
    ② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
 /* 建筑尺寸（与 SDF 版保持一致） */
@@ -1390,6 +1451,35 @@ globalThis.__tone = __tone;
 globalThis.__toneOff = __toneOff;
 globalThis.__toneInfo = __toneInfo;
 
+/* 自然风内容参数自检（短期收敛用）：
+     __nature()   打印当前生效值、被拒绝的参数、植被改色覆盖情况
+   除 vegwind 外都是构建期读取，改值后需重载页面才生效。 */
+function __nature() {
+  const join = function (s) { return (s && s.size) ? Array.from(s).join(', ') : '0'; };
+  console.info('[nature] look=' + LOOK +
+    '  veghue=' + VEG_HUE.toFixed(3) +
+    ' vegsat=' + VEG_SAT.toFixed(2) +
+    ' vegl=' + VEG_L_MUL.toFixed(2) +
+    ' penbig=' + PEN_BOOST.toFixed(2) +
+    ' treer=' + TREE_CLEAR.toFixed(2));
+  console.info('[grass]  near=' + GRASS_STAT.near + ' bands=' + GRASS_STAT.bands +
+    ' total=' + (GRASS_STAT.near + GRASS_STAT.bands) +
+    '  grassd=' + GRASS_DENS.toFixed(2) +
+    ' grassfar=' + GRASS_FAR.toFixed(0) +
+    '  wind=' + VEG_WIND_K.toFixed(2));
+  console.info('[light]  sun=' + sun.intensity.toFixed(2) +
+    ' hemi=' + hemi.intensity.toFixed(2) +
+    ' fill=' + fill.intensity.toFixed(2) +
+    '  (sun/hea=' + SUN_DAY.toFixed(2) + '/' + HEMI_DAY.toFixed(2) + ')');
+  console.info('[godray] n=' + GODRAY_N + ' mul=' + GODRAY_MUL.toFixed(2));
+  console.info('[veg]    recolored=' + VEG_RECOLORED_NAMES.size + '/3 (' +
+    join(VEG_RECOLORED_NAMES) + ')  skipped=' + join(VEG_SKIP_NAMES));
+  console.info('[params] rejected: ' +
+    (PARAM_REJECTED.length ? PARAM_REJECTED.join(', ') : '(none)'));
+  console.info('[stats]  vegSwayMeshes=' + vegSwayCount);
+}
+globalThis.__nature = __nature;
+
 function h1(i) { const x = Math.sin(i * 127.1) * 43758.5453; return x - Math.floor(x); }
 
 /* 视线走廊：默认相机方位（theta=0.42）上留一条通向中央画布的空旷主干道，
@@ -1690,7 +1780,7 @@ function buildPens() {
 }
 
 /* nature mode: draw-area models (trees + houses) 24% larger */
-const NATURE_PEN_BOOST = 1.24;
+const NATURE_PEN_BOOST = PEN_BOOST;   /* ?penbig 默认 1.24 */
 
 function rebuildPens() {
   const bH = easeBar(buildT, 0.10, 0.52);
@@ -1802,13 +1892,19 @@ const NAT_FLOWER = ['flower_purpleA', 'flower_redA', 'flower_yellowA',
    teal foliage stops popping out of the ground tone.
    Wood, dirt, stone, water and flower petals are left completely alone.
    ========================================================== */
-const VEG_HUE     = 0.238;   /* ~86 deg, exactly the #7EA24F ground hue */
-const VEG_HUE_K   = 0.06;    /* only 6% of the original teal offset survives */
-const VEG_SAT     = 0.34;    /* ground sits at 0.34, so foliage matches it */
+const VEG_HUE     = VEG_HUE_P;    /* ?veghue  默认 0.238 ≈ 86°，与地面 #7EA24F 一致 */
+const VEG_HUE_K   = 0.06;         /* only 6% of the original teal offset survives */
+const VEG_SAT     = VEG_SAT_P;    /* ?vegsat  默认 0.34，与地面同量级 */
 const VEG_SAT_K   = 0.12;
-const VEG_L_MUL   = 0.82;    /* darken a touch, but keep the three apart */
+const VEG_L_MUL   = VEG_L_MUL_P;  /* ?vegl    默认 0.82，略压暗但保留三档明度差 */
 const VEG_MAT_SET = { grass: 1, leafsGreen: 1, leafsDark: 1 };
 const VEG_MAT_DONE = new Set();
+/* 供 __nature() 打印：真正改到的材质名、以及"像植被但不在白名单"的材质名 */
+const VEG_RECOLORED_NAMES = new Set();
+const VEG_SKIP_NAMES = new Set();
+const VEG_LOOKS_VEG = /grass|leaf|plant|bush|cactus|fern/i;
+/* 草丛实例统计（近景 / 远景带），由 natureVegetation 填写 */
+const GRASS_STAT = { near: 0, bands: 0 };
 
 function _lin2srgb(c) {
   return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
@@ -1820,7 +1916,10 @@ function _srgb2lin(c) {
 function vegRecolor(mat) {
   if (!mat || Array.isArray(mat) || !mat.color) return;
   const nm = mat.name || '';
-  if (!VEG_MAT_SET[nm]) return;
+  if (!VEG_MAT_SET[nm]) {
+    if (VEG_LOOKS_VEG.test(nm)) VEG_SKIP_NAMES.add(nm);   /* 名字像植被却没改，暴露出来 */
+    return;
+  }
   if (VEG_MAT_DONE.has(mat.uuid)) return;
   VEG_MAT_DONE.add(mat.uuid);
   /* keep the original so a repeated call cannot stack the shift */
@@ -1859,6 +1958,7 @@ function vegRecolor(mat) {
   const bb = ns === 0 ? nl : h2r(nh - 1 / 3);
 
   mat.color.setRGB(_srgb2lin(rr), _srgb2lin(gg), _srgb2lin(bb));
+  VEG_RECOLORED_NAMES.add(nm);
   mat.needsUpdate = true;
 }
 
@@ -1883,7 +1983,7 @@ function cityBlocked(x, z, r) {
 function buildStreetTrees(loader) {
   const LINES = ROAD_LINES;
   const OFF   = 0.63;
-  const R_TREE = 0.34;      /* clearance radius tested against buildings */
+  const R_TREE = TREE_CLEAR;   /* 避让建筑的半径，?treer 默认 0.34 */
   const pts   = [];
   let skipped = 0;
 
@@ -2757,14 +2857,15 @@ function natureVegetation(loader) {
 
   /* ----------------------------------------------------------
      Grass bands covering the whole background
-     Three extra rings of grass from r 12.5 out to r 88, each with a larger
-     scale so the tufts still read at distance. Counts fall off with radius
-     because the area grows as r^2 while the pixels shrink.
+     Three extra rings of grass, each with a larger scale so the tufts still
+     read at distance. Counts fall off with radius because the area grows as
+     r^2 while the pixels shrink.
+     ?grassfar 控制最外带半径；?grassd 统一缩放所有草丛数量。
      ---------------------------------------------------------- */
   const GRASS_BANDS = [
-    { rMin: 12.5, rMax: 26.0, sc: 1.45, n: 1.00, seed: 31.1 },
+    { rMin: 14.5, rMax: 26.0, sc: 1.45, n: 1.00, seed: 31.1 },   /* 起点避开近景草丛 */
     { rMin: 26.0, rMax: 50.0, sc: 2.20, n: 0.75, seed: 37.7 },
-    { rMin: 50.0, rMax: 88.0, sc: 3.30, n: 0.55, seed: 43.3 },
+    { rMin: 50.0, rMax: GRASS_FAR, sc: 3.30, n: 0.55, seed: 43.3 },
   ];
   const GRASS_SPREAD = [
     ['grass_leafs',      92, 1.9],
@@ -2775,7 +2876,7 @@ function natureVegetation(loader) {
     for (const G of GRASS_SPREAD) {
       BAND_VEG.push({
         model: G[0],
-        count: Math.max(10, Math.round(G[1] * B.n)),
+        count: Math.max(10, Math.round(G[1] * B.n * GRASS_DENS)),
         sMin: 0.70 * B.sc, sMax: 1.50 * B.sc,
         seed: B.seed + G[1] * 0.37,
         rMin: B.rMin, rMax: B.rMax,
@@ -2786,12 +2887,21 @@ function natureVegetation(loader) {
     }
   }
 
-  for (const it of NATURE_VEG.concat(BAND_VEG)) {
+  const ALL_VEG = NATURE_VEG.concat(BAND_VEG);
+  GRASS_STAT.near = 0;
+  GRASS_STAT.bands = 0;
+  for (let vi = 0; vi < ALL_VEG.length; vi++) {
+    const it = ALL_VEG[vi];
+    const fromBand = vi >= NATURE_VEG.length;
+    /* 只有草丛受 ?grassd 影响；树 / 蘑菇 / 花保持原数量 */
+    const isGrassItem = /^(grass|plant_flat)/.test(it.model);
+    const cnt = isGrassItem ? Math.max(10, Math.round(it.count * GRASS_DENS)) : it.count;
+    if (isGrassItem) GRASS_STAT[fromBand ? 'bands' : 'near'] += cnt;
     const rMin = (it.rMin !== undefined) ? it.rMin : 3.5;
     const rMax = (it.rMax !== undefined) ? it.rMax : 14.0;
     const grove = (it.layout === 'forest')
-      ? makeForestPoints(it.count, it.seed, rMin, rMax, it.patchR, it.perGrove) : null;
-    instanceModel(loader, KN_NAT + it.model + '.glb', it.count,
+      ? makeForestPoints(cnt, it.seed, rMin, rMax, it.patchR, it.perGrove) : null;
+    instanceModel(loader, KN_NAT + it.model + '.glb', cnt,
       (k) => {
         let ax, az;
         if (grove) {
@@ -2923,7 +3033,7 @@ function buildGodRays() {
     m.rotation.z = (h1(i * 11.3) - 0.5) * 0.30;
     m.frustumCulled = false;
     m.renderOrder = -1;
-    m.userData.baseOp = 0.090 + h1(i * 13.7) * 0.090;
+    m.userData.baseOp = Math.min(0.35, (0.090 + h1(i * 13.7) * 0.090) * GODRAY_MUL);
     grp.add(m);
   }
   godRayGroup = grp;
@@ -2963,11 +3073,11 @@ function makeGrassPatchTexture() {
   const g = cv.getContext('2d');
   if (!g) return null;
   g.clearRect(0, 0, S, S);
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 90; i++) {
     const x = Math.random() * S, y = Math.random() * S;
     const r = 14 + Math.random() * 74;
     const dry = Math.random() < 0.52;
-    const a = 0.03 + Math.random() * 0.07;
+    const a = 0.02 + Math.random() * 0.05;
     const grd = g.createRadialGradient(x, y, 0, x, y, r);
     grd.addColorStop(0.0, (dry ? 'rgba(196,186,120,' : 'rgba(74,104,54,') + a + ')');
     grd.addColorStop(1.0, (dry ? 'rgba(196,186,120,0)' : 'rgba(74,104,54,0)'));
@@ -4096,7 +4206,7 @@ function updateNatureWeather(dt) {
 
   /* vegetation sway: gentle always, dramatic in storm */
   VEG_U.time.value += dt;
-  VEG_U.wind.value = 0.20 + WX.wind * 0.95;
+  VEG_U.wind.value = 0.20 + WX.wind * VEG_WIND_K;
   updateGodRays(dt);
   updateBiome(dt);
 
@@ -5673,8 +5783,8 @@ function updateNight(dt) {
   }
   /* day end: less sun, more sky ambient.  hemi's night end is scaled down
      because its colour is now much brighter, so night stays as dark as before. */
-  sun.intensity  = mix(0.95, 0.18);
-  hemi.intensity = mix(1.55, 0.012);
+  sun.intensity  = mix(SUN_DAY, 0.18);
+  hemi.intensity = mix(HEMI_DAY, 0.012);
   fill.intensity = mix(0.60, 0.05);
   exposureBase   = mix(0.98, 0.86);
   /* ---- sky: swap to the night HDR once it is loaded ---- */
@@ -5737,8 +5847,8 @@ function setMode(m, opts) {
 
   if (isCity) {
     scene.fog = new THREE.Fog(0xA9A9A3, 45, 175);   // 和纸暖灰，衔接天际
-    sun.intensity  = 0.95;
-    hemi.intensity = 1.55;
+    sun.intensity  = SUN_DAY;
+    hemi.intensity = HEMI_DAY;
     fill.intensity = 0.60;
     exposureBase = 0.98;
     buildCity();
