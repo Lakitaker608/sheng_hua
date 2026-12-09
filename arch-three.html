@@ -1781,8 +1781,9 @@ const NAT_TREES = [
   'tree_pineTallA', 'tree_pineRoundA', 'tree_small',
 ];
 const NAT_BUSH   = ['plant_bush', 'plant_bushLarge', 'plant_bushDetailed'];
-const NAT_GRASS  = ['grass', 'grass_large'];
-const NAT_FLOWER = ['flower_purpleA', 'flower_redA', 'flower_yellowA'];
+const NAT_GRASS  = ['grass', 'grass_large', 'grass_leafs', 'grass_leafsLarge', 'plant_flatShort'];
+const NAT_FLOWER = ['flower_purpleA', 'flower_redA', 'flower_yellowA',
+                     'flower_redB', 'flower_purpleB', 'flower_yellowB'];
 
 /* ==========================================================
    行道树：沿道路两侧等间距排列
@@ -2590,6 +2591,24 @@ const NATURE_VEG = [
   { model: 'flower_redA',    count: 70,  sMin: 0.8,  sMax: 1.7, seed: 4.3,  rMin: 3.5, rMax: 10.5 },
   { model: 'flower_purpleA', count: 60,  sMin: 0.8,  sMax: 1.7, seed: 5.9,  rMin: 3.5, rMax: 10.5 },
   { model: 'plant_bush',     count: 45,  sMin: 0.9,  sMax: 1.7, seed: 7.1,  rMin: 4.5, rMax: 13.0 },
+  /* --- lawn enrichment: the Kenney grass models that were going unused --- */
+  { model: 'grass_leafs',      count: 180, sMin: 0.70, sMax: 1.50, seed: 13.1,
+    rMin: 3.2, rMax: 11.5, layout: 'forest', patchR: 1.9, perGrove: 9 },
+  { model: 'grass_leafsLarge', count: 120, sMin: 0.70, sMax: 1.40, seed: 15.7,
+    rMin: 3.4, rMax: 12.5, layout: 'forest', patchR: 2.2, perGrove: 9 },
+  { model: 'plant_flatShort',  count: 140, sMin: 0.80, sMax: 1.60, seed: 17.3,
+    rMin: 3.2, rMax: 11.0, layout: 'forest', patchR: 2.0, perGrove: 10 },
+  { model: 'plant_flatTall',   count: 100, sMin: 0.80, sMax: 1.50, seed: 19.1,
+    rMin: 4.0, rMax: 12.0, layout: 'forest', patchR: 2.4, perGrove: 10 },
+  /* small accents: mushroom clusters and the B-series flowers */
+  { model: 'mushroom_redGroup', count: 22, sMin: 0.60, sMax: 1.00, seed: 21.3,
+    rMin: 4.5, rMax: 11.5, layout: 'forest', patchR: 1.2, perGrove: 4 },
+  { model: 'mushroom_tanGroup', count: 18, sMin: 0.60, sMax: 0.95, seed: 23.9,
+    rMin: 4.8, rMax: 12.0, layout: 'forest', patchR: 1.2, perGrove: 4 },
+  { model: 'flower_redB',      count: 46, sMin: 0.75, sMax: 1.50, seed: 25.1,
+    rMin: 3.4, rMax: 10.5, layout: 'forest', patchR: 1.6, perGrove: 7 },
+  { model: 'flower_yellowB',   count: 40, sMin: 0.75, sMax: 1.45, seed: 27.7,
+    rMin: 3.6, rMax: 10.5, layout: 'forest', patchR: 1.6, perGrove: 7 },
   /* extra trees: pushed out to a far belt so they frame the view instead of
      crowding the canvas */
   { model: 'tree_default',   count: 42,  sMin: 1.10, sMax: 1.95, seed: 8.3,  rMin: 9.0,  rMax: 30.0, layout: 'forest' },
@@ -2615,9 +2634,9 @@ function natureVegetation(loader) {
      a ring); each grove has its own radius and density weight, and the trees
      inside it are gaussian-scattered around the centre.
      ---------------------------------------------------------- */
-  const makeForestPoints = (count, seed, rMin, rMax) => {
+  const makeForestPoints = (count, seed, rMin, rMax, patchR, perGrove) => {
     const pts = [];
-    const groves = Math.max(3, Math.round(count / 11));
+    const groves = Math.max(3, Math.round(count / (perGrove || 11)));
     const gcs = [];
     let totalW = 0;
     for (let g = 0; g < groves; g++) {
@@ -2630,7 +2649,8 @@ function natureVegetation(loader) {
       totalW += w;
       gcs.push({
         x: Math.cos(ga) * gr, z: Math.sin(ga) * gr,
-        r: 3.0 + h1(g * 5.17 + seed) * 5.5,
+        r: patchR ? (patchR * (0.55 + h1(g * 5.17 + seed) * 0.95))
+                  : (3.0 + h1(g * 5.17 + seed) * 5.5),
         w: w,
       });
     }
@@ -2665,7 +2685,7 @@ function natureVegetation(loader) {
     const rMin = (it.rMin !== undefined) ? it.rMin : 3.5;
     const rMax = (it.rMax !== undefined) ? it.rMax : 14.0;
     const grove = (it.layout === 'forest')
-      ? makeForestPoints(it.count, it.seed, rMin, rMax) : null;
+      ? makeForestPoints(it.count, it.seed, rMin, rMax, it.patchR, it.perGrove) : null;
     instanceModel(loader, KN_NAT + it.model + '.glb', it.count,
       (k) => {
         let ax, az;
