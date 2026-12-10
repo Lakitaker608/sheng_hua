@@ -1136,7 +1136,7 @@
       function emotionHS(t) {
         const u = emotionU();
         const h = 0.060 + 0.600 * ((u + 1) / 2);
-        const s = 0.18 + 0.62 * Math.abs(u);
+        const s = 0.14 + 0.42 * Math.abs(u);
         const l = 0.22 + 0.10 * AVG.loud;     /* 明度压低：自发光要上色而不是加白 */
         return [h, s, l];
       }
@@ -1144,7 +1144,7 @@
       /* 情绪 → 暖冷色偏（乘性，只改色不改亮度）。用于 palette 模式给绘制物上色。 */
       function emotionCast() {
         const u = emotionU();
-        return [1 - 0.22 * u, 1.0, 1 + 0.22 * u];
+        return [1 - 0.14 * u, 1.0, 1 + 0.14 * u];
       }
 
       /* 返回共享的 Color 实例（不要长期持有，每帧会被覆盖） */
@@ -1993,15 +1993,24 @@
           if (p.mats && !p.nightPen) {          /* night pens glow via their sign panels */
             const ec = emotionColor();
             const cast = emotionCast();
-            /* 自发光只做"呼吸"：上一版 0.10~0.40 太强，会把人造物贴图冲成灰白 */
-            const glowK = MOOD_GLOW * (0.06 + 0.22 * AVG.loud) * (1 - NIGHT.t);
+            /* 自发光只做极轻的"呼吸"：均匀色会抹平贴图明暗，所以强度压得很低 */
+            const glowK = MOOD_GLOW * (0.02 + 0.09 * AVG.loud) * (1 - NIGHT.t);
             for (const mm of p.mats) {
               if (PEN_COLOR_MODE === 'unified') {
                 if (mm.color && mm.color.setRGB) mm.color.setRGB(ec.r, ec.g, ec.b);
               } else if (mm.color && mm.color.setRGB) {
-                /* 保留 7 色 + 辐射链路，再乘一层暖冷色偏 —— 乘性上色不增加亮度，
-                   所以既是强信号，又不会把贴图洗掉 */
-                mm.color.setRGB(pcol[0] * cast[0], pcol[1] * cast[1], pcol[2] * cast[2]);
+                /* 保留 7 色 + 辐射链路，但往自身亮度拉 22%：
+                   绘制物贴着色盘本色会显得像塑料霓虹，略收一点更融进城市 */
+                const luma = 0.2126 * pcol[0] + 0.7152 * pcol[1] + 0.0722 * pcol[2];
+                const DR = pcol[0] + (luma - pcol[0]) * 0.22;
+                const DG = pcol[1] + (luma - pcol[1]) * 0.22;
+                const DB = pcol[2] + (luma - pcol[2]) * 0.22;
+                mm.color.setRGB(DR * cast[0], DG * cast[1], DB * cast[2]);
+              }
+              /* 让自发光跟着贴图走（而不是一块均匀色），保住窗线等细节 */
+              if (mm.map && mm.emissiveMap !== mm.map) {
+                mm.emissiveMap = mm.map;
+                mm.needsUpdate = true;
               }
               if (mm.emissive) mm.emissive.copy(ec);
               if (mm.emissiveIntensity !== undefined) mm.emissiveIntensity = glowK;
@@ -3447,9 +3456,13 @@
              强度比城市风低（×0.7），避免抢掉天气与生物群系的表现。 */
           if (p.mats) {
             const ec = emotionColor();
-            const glowK = MOOD_GLOW * 0.7 * (0.04 + 0.15 * AVG.loud);
+            const glowK = MOOD_GLOW * 0.7 * (0.015 + 0.05 * AVG.loud);
             for (const mm of p.mats) {
               if (PEN_COLOR_MODE === 'unified' && mm.color) mm.color.copy(ec);
+              if (mm.map && mm.emissiveMap !== mm.map) {
+                mm.emissiveMap = mm.map;
+                mm.needsUpdate = true;
+              }
               if (mm.emissive) mm.emissive.copy(ec);
               if (mm.emissiveIntensity !== undefined) mm.emissiveIntensity = glowK;
             }
