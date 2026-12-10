@@ -1077,9 +1077,16 @@
            等新基调测定完成后再平滑换过去，避免重绘后 8 秒`没颜色` */
         for (const p of PEN) if (p) { p.tinted = false; p.rippled = false; p.palK = 0; }
         RIPPLES.length = 0;
-        for (const g of cityGroup.children) {
-          g.traverse(o => { if (o.isMesh && o.userData && o.userData.baseMat) o.material = o.userData.baseMat; });
-        }
+        /* 只还原「白天楼群」，绝不能用 cityGroup.children：
+           cityGroup 是父节点，同时装着 cityDayGroup 与 cityNightGroup；
+           而 nightify() 给每个夜景 mesh 记下的 userData.baseMat 正是【白天材质】。
+           一旦遍历整个 cityGroup，重绘就会把夜景楼全部换回无自发光的白天材质 ——
+           夜里 sun 0.18 / hemi 0.01、scene.environment 为 null，
+           整座城直接变黑。此时 NIGHT_MAT 仍在被逐帧更新，
+           所以 __night() 看起来一切正常，但那些材质已经不在场景上了。 */
+        traverseDayCity(o => {
+          if (o.isMesh && o.userData && o.userData.baseMat) o.material = o.userData.baseMat;
+        });
         for (const p of NATURE_PENS) if (p) p.tinted = false;
       }
 
@@ -1279,6 +1286,24 @@
         }
       }
 
+      /* ==========================================================
+         只遍历「白天」楼群
+         cityGroup 是父节点，里面装着 cityDayGroup 与 cityNightGroup。
+         nightify() 给每个夜景 mesh 记下的 userData.baseMat 正是【白天材质】，
+         所以任何 cityGroup.traverse(...) 都会造成两种破坏：
+           ① 把夜景 mesh 的材质换回白天材质（夜景霓虹全丢，夜里只剩黑影）
+           ② 把夜景材质的 color 盖成白天 tone（夜景配色被冲掉）
+         所有"只该作用于白天楼"的遍历都必须走这个函数。
+         ========================================================== */
+      function traverseDayCity(fn) {
+        const kids = cityGroup.children;
+        for (let i = 0; i < kids.length; i++) {
+          const g = kids[i];
+          if (!g || g === cityNightGroup) continue;
+          g.traverse(fn);
+        }
+      }
+
       function applyCityTone() {
         if (CITY_TINT <= 0) return;
         if (!TONE.ready) return;
@@ -1301,7 +1326,7 @@
             if (mm.color && mm.color.setRGB) { mm.color.setRGB(r, g, b); n++; }
           }
         } else {
-          cityGroup.traverse(o => {
+          traverseDayCity(o => {
             if (o.isMesh && o.material && o.material.color && o.material.color.setRGB) {
               o.material.color.setRGB(r, g, b);
               n++;
@@ -1320,7 +1345,7 @@
             if (mm.color && mm.color.setRGB) { mm.color.setRGB(1, 1, 1); n++; }
           }
         } else {
-          cityGroup.traverse(o => {
+          traverseDayCity(o => {
             if (o.isMesh && o.material && o.material.color && o.material.color.setRGB) {
               o.material.color.setRGB(1, 1, 1);
               n++;
@@ -3798,7 +3823,7 @@
         const a0 = r0 * r0, a1 = r1 * r1;
         let n = 0;
         for (const g of kids) {
-          if (!g || !g.position) continue;
+          if (!g || g === cityNightGroup || !g.position) continue;
           const dx = g.position.x - px, dz = g.position.z - pz;
           const d2 = dx * dx + dz * dz;
           if (d2 < a0 || d2 > a1) continue;
