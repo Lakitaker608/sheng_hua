@@ -1731,6 +1731,39 @@
       }
       globalThis.__nature = __nature;
 
+      /* 夜景自检（排查"切夜景后建筑材质异常"用）：
+         __night()  打印夜城构建状态、材质自发光开启数量、光照与曝光 */
+      function __night() {
+        const kids = (typeof cityNightGroup !== 'undefined' && cityNightGroup)
+          ? cityNightGroup.children.length : -1;
+        let emissiveOn = 0, zero = 0, win = 0, withMap = 0, noEmissive = 0;
+        if (typeof NIGHT_MAT !== 'undefined' && NIGHT_MAT) {
+          for (const m of NIGHT_MAT.values()) {
+            if (m.__win) win++;
+            if (!m.emissive) noEmissive++;
+            if ((m.emissiveIntensity || 0) > 0.001) emissiveOn++;
+            else zero++;
+            if (m.map) withMap++;
+          }
+        }
+        console.info('[night] mode=' + mode + ' on=' + nightOn +
+          ' t=' + NIGHT.t.toFixed(2) + ' started=' + nightCityStarted +
+          ' nightKids=' + kids +
+          ' nightVisible=' + (cityNightGroup && cityNightGroup.visible) +
+          ' dayVisible=' + (cityDayGroup && cityDayGroup.visible));
+        console.info('[night] mats=' + (NIGHT_MAT ? NIGHT_MAT.size : -1) +
+          ' win=' + win + ' emissiveOn=' + emissiveOn + ' emissiveZero=' + zero +
+          ' noEmissive=' + noEmissive + ' withMap=' + withMap);
+        console.info('[night] bg=' + (scene.background ? 'tex' : 'none') +
+          ' bgI=' + (typeof scene.backgroundIntensity === 'number'
+            ? scene.backgroundIntensity.toFixed(2) : 'n/a') +
+          ' sun=' + sun.intensity.toFixed(2) +
+          ' hemi=' + hemi.intensity.toFixed(2) +
+          ' exposure=' + (renderer && renderer.toneMappingExposure
+            ? renderer.toneMappingExposure.toFixed(2) : 'n/a'));
+      }
+      globalThis.__night = __night;
+
       function h1(i) { const x = Math.sin(i * 127.1) * 43758.5453; return x - Math.floor(x); }
 
       /* 视线走廊：默认相机方位（theta=0.42）上留一条通向中央画布的空旷主干道，
@@ -6041,14 +6074,25 @@
 
               console.info('[夜景] 赛博楼群 ' + nightSpots.length + ' 栋（平台+摩天楼）· ' +
                 propN + ' 件楼顶配件 · ' + lightN + ' 盏街灯');
-              buildNightDetails(P);
+              /* 装饰件各自兜底：任何一个抛错都不该拖垮整座夜城 */
+              try { buildNightDetails(P); } catch (e) { console.error('[night] details failed', e); }
               loadRobots(new GLTFLoader()).then(() => {
                 const rn = buildNightRobots();
                 console.info('[night] patrol mechs: ' + rn);
-              });
-              buildSigns();
-              buildSearchlights();
+              }).catch(e => console.warn('[night] robots failed', e && e.message));
+              try { buildSigns(); } catch (e) { console.error('[night] signs failed', e); }
+              try { buildSearchlights(); } catch (e) { console.error('[night] beams failed', e); }
+              console.info('[night] ready: bodies=' + cityNightGroup.children.length +
+                ' mats=' + NIGHT_MAT.size);
+            })
+            .catch(e => {
+              /* 载入或构建失败：复位守卫，下一次进夜景可以重试 */
+              console.error('[night] build failed, will retry on next toggle', e);
+              nightCityStarted = false;
             });
+        }).catch(e => {
+          console.error('[night] colormaps failed', e);
+          nightCityStarted = false;
         });
       }
 
