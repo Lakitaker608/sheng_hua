@@ -1181,10 +1181,16 @@
          夜景不叠加（夜间另有霓虹逻辑），用 (1 - NIGHT.t) 淡出。
          ========================================================== */
       const ENV_BASE = {};
+      const ENV_BASE_NUM = {};
 
       function ensureEnvBase(key, color) {
         if (!ENV_BASE[key] && color && color.clone) ENV_BASE[key] = color.clone();
         return ENV_BASE[key];
+      }
+
+      function ensureEnvBaseNum(key, v) {
+        if (ENV_BASE_NUM[key] === undefined) ENV_BASE_NUM[key] = v;
+        return ENV_BASE_NUM[key];
       }
 
       let ENV_ROAD_MATS = null;
@@ -1255,16 +1261,21 @@
           }
         }
 
-        /* 雾色与天空亮度：updateNight 每帧都会重写，所以这里乘在当帧结果上 */
-        if (scene.fog && scene.fog.color && scene.fog.color.setRGB) {
-          scene.fog.color.setRGB(
-            scene.fog.color.r * mr,
-            scene.fog.color.g * mg,
-            scene.fog.color.b * mb);
-        }
-        if (typeof scene.backgroundIntensity === 'number') {
-          const bi = 0.94 + 0.12 * LIVE_TONE.bright;   /* 明亮段天空更亮 */
-          scene.backgroundIntensity *= (1 + (bi - 1) * k);
+        /* 雾色与天空亮度必须用【绝对值】重算，绝不能乘在当帧结果上：
+           updateNight 在 NIGHT.t <= 0.015 时 early return，不会重置这两项，
+           逐帧自乘会指数累积 —— R/B 涨得比 G 快，于是先偏紫，
+           随后三个通道都夹到 1，表现为"正对方向的雾从紫渐变成高亮"。
+           这里取 updateNight 的【补集】作为接管条件，交接处不留空隙。 */
+        if (dayK >= 0.985) {
+          if (scene.fog && scene.fog.color && scene.fog.color.setRGB) {
+            const fb = ensureEnvBase('fog', scene.fog.color);
+            if (fb) scene.fog.color.setRGB(fb.r * mr, fb.g * mg, fb.b * mb);
+          }
+          if (typeof scene.backgroundIntensity === 'number') {
+            const skyBase = ensureEnvBaseNum('skyI', SKY_BG * 2.10);
+            const bi = 0.94 + 0.12 * LIVE_TONE.bright;   /* 明亮段天空更亮 */
+            scene.backgroundIntensity = skyBase * (1 + (bi - 1) * CITY_TINT);
+          }
         }
       }
 
