@@ -1170,6 +1170,104 @@
       let cityTintVer = -1;
       let cityTintN = -1;   // 上次上色时的建筑数（异步加载完的要补上色）
 
+      /* ==========================================================
+         环境情绪色（城市风白天）
+         之前只有 SHARED_MAT 里的楼栋被 toneTint 染色，地面、道路、灯光、
+         雾、天空一动不动 —— 于是彩色的楼看起来像贴上去的。
+         这里把同一条 tone 曲线铺到整个环境：
+           · 灯光颜色（sun / hemi / fill）：影响场景里的一切，是最强的整体信号
+           · 地面与道路：乘性色偏，不改变亮度
+           · 雾色与天空亮度：只做轻微推拉
+         夜景不叠加（夜间另有霓虹逻辑），用 (1 - NIGHT.t) 淡出。
+         ========================================================== */
+      const ENV_BASE = {};
+
+      function ensureEnvBase(key, color) {
+        if (!ENV_BASE[key] && color && color.clone) ENV_BASE[key] = color.clone();
+        return ENV_BASE[key];
+      }
+
+      let ENV_ROAD_MATS = null;
+
+      function envRoadMats() {
+        /* 道路是异步建立的：只有拿到非空表才缓存，空表就下次再试 */
+        if (ENV_ROAD_MATS && ENV_ROAD_MATS.length) return ENV_ROAD_MATS;
+        ENV_ROAD_MATS = [];
+        if (typeof roadGroup === 'undefined' || !roadGroup) return ENV_ROAD_MATS;
+        const seen = new Set();
+        roadGroup.traverse(o => {
+          if (!o.isMesh || !o.material || !o.material.color) return;
+          const m = o.material;
+          if (seen.has(m.uuid)) return;
+          seen.add(m.uuid);
+          if (!m.__roadRGB) m.__roadRGB = [m.color.r, m.color.g, m.color.b];
+          ENV_ROAD_MATS.push(m);
+        });
+        return ENV_ROAD_MATS;
+      }
+
+      function applyEnvTone() {
+        if (mode !== 'city') return;          /* 自然风由天气系统驱动 */
+        if (CITY_TINT <= 0) return;
+        const dayK = 1 - NIGHT.t;
+        if (dayK <= 0.02) return;             /* 夜景不叠加 */
+        const c = toneTint(LIVE_TONE);
+        const k = CITY_TINT * dayK;
+        const mr = 1 + (c[0] - 1) * k;
+        const mg = 1 + (c[1] - 1) * k;
+        const mb = 1 + (c[2] - 1) * k;
+
+        /* 灯光：从基色重算，避免逐帧自乘 */
+        if (sun && sun.color) {
+          const b = ensureEnvBase('sun', sun.color);
+          if (b) sun.color.setRGB(b.r * mr, b.g * mg, b.b * mb);
+        }
+        if (hemi) {
+          if (hemi.color) {
+            const b = ensureEnvBase('hemi', hemi.color);
+            if (b) hemi.color.setRGB(b.r * mr, b.g * mg, b.b * mb);
+          }
+          if (hemi.groundColor) {
+            const bg2 = ensureEnvBase('hemiG', hemi.groundColor);
+            if (bg2) hemi.groundColor.setRGB(bg2.r * mr, bg2.g * mg, bg2.b * mb);
+          }
+        }
+        if (fill && fill.color) {
+          const b = ensureEnvBase('fill', fill.color);
+          if (b) fill.color.setRGB(b.r * mr, b.g * mg, b.b * mb);
+        }
+
+        /* 地面：单一材质，必须从基色重算 */
+        if (PIX.paving && PIX.paving.color) {
+          const b = ensureEnvBase('paving', PIX.paving.color);
+          if (b) PIX.paving.color.setRGB(b.r * mr, b.g * mg, b.b * mb);
+        }
+
+        /* 道路：复用道路夜景用的 __roadRGB 基色，叠加夜间压暗系数 */
+        const rm = envRoadMats();
+        if (rm.length) {
+          const kRoad = roadNightState ? 0.16 : 1;
+          for (let i = 0; i < rm.length; i++) {
+            const m = rm[i];
+            const b = m.__roadRGB;
+            if (!b) continue;
+            m.color.setRGB(b[0] * kRoad * mr, b[1] * kRoad * mg, b[2] * kRoad * mb);
+          }
+        }
+
+        /* 雾色与天空亮度：updateNight 每帧都会重写，所以这里乘在当帧结果上 */
+        if (scene.fog && scene.fog.color && scene.fog.color.setRGB) {
+          scene.fog.color.setRGB(
+            scene.fog.color.r * mr,
+            scene.fog.color.g * mg,
+            scene.fog.color.b * mb);
+        }
+        if (typeof scene.backgroundIntensity === 'number') {
+          const bi = 0.94 + 0.12 * LIVE_TONE.bright;   /* 明亮段天空更亮 */
+          scene.backgroundIntensity *= (1 + (bi - 1) * k);
+        }
+      }
+
       function applyCityTone() {
         if (CITY_TINT <= 0) return;
         if (!TONE.ready) return;
@@ -3898,6 +3996,7 @@
         updateLiveTone(drawDt);   // 有音频时每帧实时上色（覆盖上面）
         updateRipples(drawDt);
         updateNight(drawDt);
+        applyEnvTone();
         updateNatureWeather(drawDt);   // 自然风：基调驱动天气/环境
         /* 曝光 = 模基准 * 音频微调（0.94~1.06），避免过曝又保持起伏 */
         const expMul = 0.94 + 0.12 * Math.max(0, Math.min(1, (P.expo - 0.78) / 0.35));
