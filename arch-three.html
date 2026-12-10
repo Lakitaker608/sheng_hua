@@ -76,6 +76,7 @@
     <div><span class="k">来源</span><b id="v-src">demo</b></div>
     <div><span class="k">模式</span><b id="v-tex">—</b></div>
     <div id="v-feat">—</div>
+    <div id="v-mood"><span class="k">情绪</span><b id="v-mood-t">—</b><span id="v-mood-bar"></span></div>
     <div><span class="k">音频</span><b id="v-file">—</b></div>
   </div>
 
@@ -215,6 +216,33 @@
       const GODRAY_MUL = PS.godray;      /* 体积光强度乘数 */
       const PEN_BOOST = PS.penbig;      /* 自然风绘制区模型放大倍数 */
       const TREE_CLEAR = PS.treer;       /* 树木避让建筑/设施的半径 */
+
+      /* ---- 情绪可视化开关 ----
+           pencolor: palette（默认，保留 7 色 + 辐射波）| unified（整片统一情绪色）
+           glow    : 情绪自发光强度乘数（0 = 关）
+           mood    : HUD 情绪读数（on/off）
+         与 ?look= 同一套 _Q 机制，改完需重载页面。 */
+      /* 这两个包装会在回退时把非法输入记进 PARAM_REJECTED，
+         由 __nature() 的 rejected 行点名 —— 不做静默回退。 */
+      const _pickRec = (k, allowed, def) => {
+        const v = _Q.get(k);
+        if (v === null) return def;
+        if (allowed.indexOf(v) >= 0) return v;
+        PARAM_REJECTED.push(k + '=' + v);
+        return def;
+      };
+      const _numRec = (k, def, lo, hi) => {
+        const raw = _Q.get(k);
+        if (raw !== null) {
+          const f = parseFloat(raw);
+          if (!(isFinite(f) && f > lo && f <= hi)) PARAM_REJECTED.push(k + '=' + raw);
+        }
+        return _num(k, def, lo, hi);
+      };
+
+      const PEN_COLOR_MODE = _pickRec('pencolor', ['palette', 'unified'], 'palette');
+      const MOOD_GLOW = Math.max(0, _numRec('glow', 1.0, -0.01, 2.5));
+      const MOOD_ON = _pickRec('mood', ['on', 'off'], 'on') === 'on';
       /* 贴图候选集（按优先级）：
          ② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
       /* 建筑尺寸（与 SDF 版保持一致） */
@@ -1084,6 +1112,32 @@
         ];
       }
 
+      /* ==========================================================
+         情绪 → 单一颜色
+         u = bright - weight ：-1 = 暗·重低音，+1 = 亮·轻高频。
+         方向与 toneTint 一致（weight 高偏暖、bright 高偏冷），
+         但收敛成「一个」色相 —— 这是整片绘制物共用的统一信号，
+         与「7 色色盘 + 辐射波」那条通道互不干扰。
+         同时给 HUD 词条上色，让读数和画面同色。
+         ========================================================== */
+      const _emoColor = new THREE.Color();
+
+      function emotionHS(t) {
+        const b = t.bright, w = t.weight, loud = AVG.loud;
+        const u = Math.max(-1, Math.min(1, b - w));
+        const h = 0.085 + (0.585 - 0.085) * ((u + 1) / 2);   // 琥珀 31° ↔ 蓝 211°
+        const s = 0.55 + 0.30 * loud;
+        const l = 0.42 + 0.20 * loud;
+        return [h, s, l];
+      }
+
+      /* 返回共享的 Color 实例（不要长期持有，每帧会被覆盖） */
+      function emotionColor() {
+        const hs = emotionHS(LIVE_TONE);
+        _emoColor.setHSL(hs[0], hs[1], hs[2]);
+        return _emoColor;
+      }
+
       /* ---------- 基调期的烟雾粒子 ---------- */
       /* ==========================================================
          背景建筑配色：material.color 乘法
@@ -1921,8 +1975,17 @@
           const pk = p.palK - 1;
           const pcol = PAL_RGB[pk] || [1, 1, 1];
           if (p.mats && !p.nightPen) {          /* night pens glow via their sign panels */
+            const ec = emotionColor();
+            /* 情绪自发光：响度越大越亮；昼夜切换时淡出，避免与夜景霓虹冲突 */
+            const glowK = MOOD_GLOW * (0.10 + 0.30 * AVG.loud) * (1 - NIGHT.t);
             for (const mm of p.mats) {
-              if (mm.color && mm.color.setRGB) mm.color.setRGB(pcol[0], pcol[1], pcol[2]);
+              if (PEN_COLOR_MODE === 'unified') {
+                if (mm.color && mm.color.setRGB) mm.color.setRGB(ec.r, ec.g, ec.b);
+              } else if (mm.color && mm.color.setRGB) {
+                mm.color.setRGB(pcol[0], pcol[1], pcol[2]);   /* 保留 7 色 + 辐射链路 */
+              }
+              if (mm.emissive) mm.emissive.copy(ec);
+              if (mm.emissiveIntensity !== undefined) mm.emissiveIntensity = glowK;
             }
           }
 
@@ -3361,7 +3424,17 @@
           p.wrap.position.set(fit.x, 0, fit.z);
           p.wrap.scale.set(sxz, sy, sxz);
 
-          /* 自然风不再改动模型颜色 —— 表现交给天气系统 */
+          /* 自然风保持自然素材本色，但同样叠一层情绪自发光，
+             强度比城市风低（×0.7），避免抢掉天气与生物群系的表现。 */
+          if (p.mats) {
+            const ec = emotionColor();
+            const glowK = MOOD_GLOW * 0.7 * (0.08 + 0.24 * AVG.loud);
+            for (const mm of p.mats) {
+              if (PEN_COLOR_MODE === 'unified' && mm.color) mm.color.copy(ec);
+              if (mm.emissive) mm.emissive.copy(ec);
+              if (mm.emissiveIntensity !== undefined) mm.emissiveIntensity = glowK;
+            }
+          }
 
           p.clipPlane.constant = layers * thick + 0.002;
 
@@ -3937,6 +4010,49 @@
       const elSharp = document.getElementById('v-sharp');
       const elSrc = document.getElementById('v-src');
       const elFeat = document.getElementById('v-feat');
+      const elMoodT = document.getElementById('v-mood-t');
+      const elMoodBar = document.getElementById('v-mood-bar');
+
+      /* ---- HUD 情绪读数 ----
+         两轴各 4 格：亮↔暗 / 重↔轻，末尾给强度词。
+         词条需要连续保持 0.5s 才替换，避免在阈值附近来回抖动刷屏。 */
+      let moodWord = '', moodCand = '', moodCandT = 0, moodBarStr = '';
+
+      function moodLabel(bright, weight, loud) {
+        const a = bright >= 0.5 ? '明亮' : '幽暗';
+        const b = weight >= 0.5 ? '重' : '轻';
+        const p = loud >= 0.66 ? '激烈' : (loud >= 0.33 ? '渐强' : '平静');
+        return a + ' · ' + b + '「' + p + '」';
+      }
+
+      function moodBar(v) {
+        const n = Math.max(0, Math.min(4, Math.round(v * 4)));
+        let s = '';
+        for (let i = 0; i < 4; i++) s += (i < n ? '▰' : '▱');
+        return s;
+      }
+
+      function updateMoodHud(dt) {
+        if (!MOOD_ON) return;
+        const word = moodLabel(LIVE_TONE.bright, LIVE_TONE.weight, AVG.loud);
+        if (word === moodCand) moodCandT += dt;
+        else { moodCand = word; moodCandT = 0; }
+        if (moodCandT >= 0.5 && moodCand !== moodWord) {
+          moodWord = moodCand;
+          if (elMoodT) elMoodT.textContent = moodWord;
+        }
+        if (elMoodBar) {
+          const bar = moodBar(LIVE_TONE.bright) + ' ' + moodBar(LIVE_TONE.weight);
+          if (bar !== moodBarStr) {
+            moodBarStr = bar;
+            elMoodBar.textContent = bar;
+            /* 让读数与场景辉光同色 */
+            const hs = emotionHS(LIVE_TONE);
+            elMoodBar.style.color = 'hsl(' + (hs[0] * 360).toFixed(0) + ' ' +
+              (hs[1] * 100).toFixed(0) + '% ' + (hs[2] * 100).toFixed(0) + '%)';
+          }
+        }
+      }
 
       let last = performance.now();
       let t0 = performance.now();
@@ -3995,6 +4111,7 @@
         buildSmoke();
         updateSmoke(drawDt, t);
         rebuildBuilding();
+        updateMoodHud(drawDt);
 
         updateCamTween(drawDt);
 
