@@ -120,6 +120,9 @@
       const LEAF_BLEND = Math.max(0, _numRec('leaf', 1.0, -0.01, 2.0));
       /* 季节：auto = 由音乐情绪驱动（重低音→秋红叶，明亮→冬雪），也可强制 */
       const SEASON_MODE = _pickRec('season', ['auto', 'autumn', 'winter', 'off'], 'auto');
+      /* 雪地亮度：乘在雪地贴图上。范围刻意收窄（0.56~1.25）——
+         太高会把地面推成纯白一片、失去起伏，太低就不像雪了。 */
+      const SNOW_BRIGHT = _numRec('snowb', 1.0, 0.55, 1.25);
       /* 贴图候选集（按优先级）：
          ② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
       /* 建筑尺寸（与 SDF 版保持一致） */
@@ -3438,16 +3441,20 @@
         cv.width = S; cv.height = S;
         const g = cv.getContext('2d');
         if (!g) return null;
-        /* 底：近白雪，略偏冷 */
-        g.fillStyle = '#EEF4FB';
+        /* 底：近白雪，略偏冷。
+           原先 #EEF4FB 已接近纯白，白天受光后容易整片夹到 1、丢掉雪堆起伏；
+           这里压到 #DEE8F5（约 -6% 亮度）留出高光余量，
+           仍是明显的雪白，但能看出雪面起伏而不是一块白纸。 */
+        g.fillStyle = '#DEE8F5';
         g.fillRect(0, 0, S, S);
         /* 柔和的雪堆阴影（淡蓝），九宫格重复保证无缝 */
         for (let i = 0; i < 130; i++) {
           const x = Math.random() * S, y = Math.random() * S;
           const r = 18 + Math.random() * 90;
-          const a = 0.05 + Math.random() * 0.10;
+          /* 透明度略提：雪地要有起伏，不能是平白一片 */
+          const a = 0.07 + Math.random() * 0.13;
           const cold = Math.random() < 0.62;
-          const col = cold ? '198,212,230' : '255,255,255';
+          const col = cold ? '186,202,224' : '255,255,255';
           const grd = g.createRadialGradient(x, y, 0, x, y, r);
           grd.addColorStop(0.0, 'rgba(' + col + ',' + a + ')');
           grd.addColorStop(1.0, 'rgba(' + col + ',0)');
@@ -3504,6 +3511,8 @@
           roughness: 1.0, metalness: 0.0,
           polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
         });
+        /* 亮度微调：乘在贴图上（默认 1.0 等于不改） */
+        if (mat.color && mat.color.setScalar) mat.color.setScalar(SNOW_BRIGHT);
         const m = new THREE.Mesh(geo, mat);
         m.rotation.x = -Math.PI / 2;
         m.position.y = 0.016;
