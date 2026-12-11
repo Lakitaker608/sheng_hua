@@ -245,6 +245,8 @@
       const MOOD_ON = _pickRec('mood', ['on', 'off'], 'on') === 'on';
       /* 自然风树冠随情绪变色的强度：0 = 关，1 = 默认，2 = 更强 */
       const LEAF_BLEND = Math.max(0, _numRec('leaf', 1.0, -0.01, 2.0));
+      /* 季节：auto = 由音乐情绪驱动（重低音→秋红叶，明亮→冬雪），也可强制 */
+      const SEASON_MODE = _pickRec('season', ['auto', 'autumn', 'winter', 'off'], 'auto');
       /* 贴图候选集（按优先级）：
          ② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
       /* 建筑尺寸（与 SDF 版保持一致） */
@@ -1735,7 +1737,9 @@
             const mats = Array.isArray(o.material) ? o.material : [o.material];
             for (let i = 0; i < mats.length; i++) {
               const m = mats[i];
-              if (!m || !VEG_MAT_SET[m.name || '']) continue;
+              if (!m) continue;
+              const vm = m.name || '';
+              if (!VEG_MAT_SET[vm] && !MAPLE_MAT[vm]) continue;
               total++;
               if (m.__vegOrig === undefined) missing++;   /* vegRecolor 会给它打标记 */
               /* 金属度残留 = 无环境可反射 -> 发黑，这是公园树变暗的根因 */
@@ -1767,7 +1771,8 @@
           ' 只作用于城市白昼，自然风用四角天气表)');
         console.info('[godray] n=' + GODRAY_N + ' mul=' + GODRAY_MUL.toFixed(2));
         const av = auditVegColor();
-        console.info('[veg]    recolored=' + VEG_RECOLORED_NAMES.size + '/3 (' +
+        const vegTotal = Object.keys(VEG_MAT_SET).length + Object.keys(MAPLE_MAT).length;
+        console.info('[veg]    recolored=' + VEG_RECOLORED_NAMES.size + '/' + vegTotal + ' (' +
           join(VEG_RECOLORED_NAMES) + ')  skipped=' + join(VEG_SKIP_NAMES) +
           '  unrecolored=' + av.missing + '/' + av.total + ' (0 才算全覆盖)' +
           '  metallic=' + av.metallic + ' rough<0.9=' + av.rough + ' (都应为 0)');
@@ -2230,6 +2235,8 @@
         'tree_default', 'tree_simple', 'tree_thin', 'tree_oak', 'tree_tall',
         'tree_fat', 'tree_detailed', 'tree_blocks', 'tree_cone',
         'tree_pineTallA', 'tree_pineRoundA', 'tree_small',
+        /* 秋叶变体：材质是 leafsFall，vegRecolor 会把它压成枫红，当作红叶树 */
+        'tree_oak_fall', 'tree_cone_fall', 'tree_default_fall', 'tree_tall_fall',
       ];
       const NAT_BUSH = ['plant_bush', 'plant_bushLarge', 'plant_bushDetailed'];
       const NAT_GRASS = ['grass', 'grass_large', 'grass_leafs', 'grass_leafsLarge', 'plant_flatShort'];
@@ -2259,6 +2266,13 @@
       const VEG_SAT_K = 0.12;
       const VEG_L_MUL = VEG_L_MUL_P;  /* ?vegl    默认 0.82，略压暗但保留三档明度差 */
       const VEG_MAT_SET = { grass: 1, leafsGreen: 1, leafsDark: 1 };
+      /* 枫叶：Kenney 的 leafsFall 原色是橙，压成更深的红就是「红叶」树 */
+      const MAPLE_MAT = { leafsFall: 1 };
+      const MAPLE_HUE = 0.010;   /* ≈4° 枫红 */
+      const MAPLE_SAT = 0.74;
+      const MAPLE_LIG = 0.42;
+      /* 改色后的最终基色（冬季发白从这里重算，不会累积） */
+      const VEG_TINT_MATS = [];
       const VEG_MAT_DONE = new Set();
       /* 供 __nature() 打印：真正改到的材质名、以及"像植被但不在白名单"的材质名 */
       const VEG_RECOLORED_NAMES = new Set();
@@ -2277,7 +2291,8 @@
       function vegRecolor(mat) {
         if (!mat || Array.isArray(mat) || !mat.color) return;
         const nm = mat.name || '';
-        if (!VEG_MAT_SET[nm]) {
+        const isMaple = !!MAPLE_MAT[nm];
+        if (!VEG_MAT_SET[nm] && !isMaple) {
           if (VEG_LOOKS_VEG.test(nm)) VEG_SKIP_NAMES.add(nm);   /* 名字像植被却没改，暴露出来 */
           return;
         }
@@ -2299,9 +2314,11 @@
           else if (mx === g) h0 = ((b - r) / d + 2) / 6;
           else h0 = ((r - g) / d + 4) / 6;
         }
-        const nh = VEG_HUE + (h0 - VEG_HUE) * VEG_HUE_K;
-        const ns = VEG_SAT + s0 * VEG_SAT_K;
-        const nl = Math.min(0.72, Math.max(0.18, l0 * VEG_L_MUL));
+        /* 枫叶直接给红，不套橄榄绿那套映射 */
+        const nh = isMaple ? MAPLE_HUE : (VEG_HUE + (h0 - VEG_HUE) * VEG_HUE_K);
+        const ns = isMaple ? MAPLE_SAT : (VEG_SAT + s0 * VEG_SAT_K);
+        const nl = isMaple ? MAPLE_LIG
+          : Math.min(0.72, Math.max(0.18, l0 * VEG_L_MUL));
 
         /* HSL -> RGB in sRGB */
         const q = nl < 0.5 ? nl * (1 + ns) : nl + ns - nl * ns;
@@ -2320,6 +2337,9 @@
 
         mat.color.setRGB(_srgb2lin(rr), _srgb2lin(gg), _srgb2lin(bb));
         VEG_RECOLORED_NAMES.add(nm);
+        /* 记下改色后的最终基色：冬季发白从这里重算，避免逐帧累积 */
+        mat.__vegTint = mat.color.clone();
+        VEG_TINT_MATS.push(mat);
         mat.needsUpdate = true;
       }
 
@@ -2799,6 +2819,8 @@
       const NATURE_PEN_TREES = [
         'tree_default', 'tree_oak', 'tree_tall', 'tree_fat', 'tree_thin',
         'tree_detailed', 'tree_blocks', 'tree_cone', 'tree_simple',
+        /* 枫红变体：绘制区里出现红叶树 */
+        'tree_oak_fall', 'tree_tall_fall',
       ];
       /* 中央绘制用的郊区房舍（选比例最规整的几种） */
       const NATURE_PEN_HOUSES = [
@@ -3658,7 +3680,13 @@
               const isCrown = isTree && /^leaf/i.test(nm);
               if (isCrown) {
                 if (!mm.__penBase && mm.color && mm.color.clone) mm.__penBase = mm.color.clone();
-                if (mm.__penBase) mm.color.copy(mm.__penBase).lerp(leafCol, leafMix);
+                if (mm.__penBase) {
+                  mm.color.copy(mm.__penBase).lerp(leafCol, leafMix);
+                  /* 冬季：树冠再向雪白压一层（对应"树冠发白"） */
+                  if (SEASON.winter > 0.005) {
+                    mm.color.lerp(SNOW_WHITE, Math.min(0.85, SEASON.winter * 0.80));
+                  }
+                }
               } else if (PEN_COLOR_MODE === 'unified' && mm.color) {
                 mm.color.copy(ec);
               }
@@ -4581,6 +4609,87 @@
         rain.geometry.attributes.position.needsUpdate = true;
       }
 
+      /* ==========================================================
+         冬季飘雪
+         与雨系统同构，但雪花慢、大、圆，且带横向飘移。
+         由 SEASON.winter 驱动（音乐明亮段自动渐入，或 ?season=winter 强制）。
+         ========================================================== */
+      let snow = null, snowAmt = 0;
+      const SNOW_N = 700, SNOW_R = 20, SNOW_H = 15;
+      const SNOW_PH = new Float32Array(SNOW_N);
+      const SEASON = { autumn: 0, winter: 0, time: 0, applied: 0 };
+      const SNOW_WHITE = new THREE.Color(0xEAF2FA);
+
+      function makeSnowTexture() {
+        try {
+          const S = 32;
+          const cv = document.createElement('canvas');
+          cv.width = S; cv.height = S;
+          const g = cv.getContext('2d');
+          if (!g) return null;
+          const grd = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+          grd.addColorStop(0.00, 'rgba(255,255,255,1.00)');
+          grd.addColorStop(0.45, 'rgba(255,255,255,0.72)');
+          grd.addColorStop(1.00, 'rgba(255,255,255,0.00)');
+          g.fillStyle = grd;
+          g.fillRect(0, 0, S, S);
+          const t = new THREE.CanvasTexture(cv);
+          t.colorSpace = THREE.SRGBColorSpace;
+          return t;
+        } catch (e) { return null; }
+      }
+
+      function buildSnow() {
+        if (snow) return;
+        const geo = new THREE.BufferGeometry();
+        const arr = new Float32Array(SNOW_N * 3);
+        for (let i = 0; i < SNOW_N; i++) {
+          arr[i * 3] = (h1(i * 1.7) - 0.5) * SNOW_R * 2;
+          arr[i * 3 + 1] = h1(i * 2.9) * SNOW_H;
+          arr[i * 3 + 2] = (h1(i * 4.3) - 0.5) * SNOW_R * 2;
+          SNOW_PH[i] = h1(i * 6.1) * Math.PI * 2;
+        }
+        geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+        const mat = new THREE.PointsMaterial({
+          size: 0.60, map: makeSnowTexture(), transparent: true, depthWrite: false,
+          opacity: 0, color: 0xF4FAFF, sizeAttenuation: true,
+        });
+        snow = new THREE.Points(geo, mat);
+        snow.visible = false;
+        snow.frustumCulled = false;
+        root.add(snow);
+        console.info('[天气] 飘雪系统就绪 ' + SNOW_N + ' 片');
+      }
+
+      function updateSnow(dt, amount, wind) {
+        if (!snow) return;
+        snowAmt += (amount - snowAmt) * (1 - Math.exp(-dt * 1.4));
+        snow.visible = snowAmt > 0.02 && mode === 'nature';
+        snow.material.opacity = snowAmt * 0.92;
+        if (!snow.visible) return;
+        const pos = snow.geometry.attributes.position.array;
+        const tsec = SEASON.time;
+        const fall = 0.55 + 0.55 * Math.max(0, Math.min(1, wind));
+        const drift = 0.18 + 0.55 * Math.max(0, Math.min(1, wind));
+        for (let i = 0; i < SNOW_N; i++) {
+          const j = i * 3;
+          pos[j + 1] -= fall * dt;
+          /* 每片雪花按自己的相位左右摆，整体有风时再统一偏移 */
+          pos[j] += (Math.sin(tsec * 0.9 + SNOW_PH[i]) * 0.55 + drift) * dt;
+          pos[j + 2] += Math.cos(tsec * 0.7 + SNOW_PH[i] * 1.3) * 0.30 * dt;
+          if (pos[j + 1] < 0) {
+            pos[j + 1] = SNOW_H;
+            pos[j] = (h1(i * 5.7 + Math.floor(tsec * 3)) - 0.5) * SNOW_R * 2;
+            pos[j + 2] = (h1(i * 7.9 + Math.floor(tsec * 3)) - 0.5) * SNOW_R * 2;
+          }
+          if (pos[j] > SNOW_R) pos[j] -= SNOW_R * 2;
+          if (pos[j] < -SNOW_R) pos[j] += SNOW_R * 2;
+          if (pos[j + 2] > SNOW_R) pos[j + 2] -= SNOW_R * 2;
+          if (pos[j + 2] < -SNOW_R) pos[j + 2] += SNOW_R * 2;
+        }
+        snow.geometry.attributes.position.needsUpdate = true;
+      }
+
       /* 每帧更新自然风环境 */
       /* 无基调时的默认天气（晴） */
       /* ---------- 积水 ---------- */
@@ -4653,9 +4762,23 @@
         };
       }
 
+      /* 离开自然风时把冬季发白还原（否则城市里会留着白雪树） */
+      function restoreVegTint() {
+        if (SEASON.applied <= 0.001) return;
+        for (let vi = 0; vi < VEG_TINT_MATS.length; vi++) {
+          const mm = VEG_TINT_MATS[vi];
+          if (mm && mm.color && mm.__vegTint) mm.color.copy(mm.__vegTint);
+        }
+        SEASON.applied = 0;
+        SEASON.winter = 0;
+        SEASON.autumn = 0;
+        if (snow) snow.visible = false;
+      }
+
       function updateNatureWeather(dt) {
         if (mode !== 'nature') {
           updateRain(dt, 0, 0);
+          restoreVegTint();
           return;
         }
         buildRain();
@@ -4690,13 +4813,53 @@
         scene.backgroundIntensity = SKY_BG * WX.sky;
 
         /* ---- 积水：雨越大地面越湿 ---- */
+        /* ==========================================================
+           季节轴
+           同一条情绪轴分出两个季节：
+             u < 0（重低音 / 暗） -> 秋：红叶
+             u > 0（明亮 / 轻）   -> 冬：飘雪 + 树冠发白
+           也可用 ?season=autumn|winter|off 强制，默认 auto。
+           ========================================================== */
+        SEASON.time += dt;
+        let tA = 0, tW = 0;
+        if (SEASON_MODE === 'autumn') { tA = 1; }
+        else if (SEASON_MODE === 'winter') { tW = 1; }
+        else if (SEASON_MODE !== 'off') {
+          const uS = emotionU();
+          tA = Math.max(0, Math.min(1, -uS * 1.3));
+          tW = Math.max(0, Math.min(1, uS * 1.3));
+        }
+        const kS = 1 - Math.exp(-dt / 1.8);
+        SEASON.autumn += (tA - SEASON.autumn) * kS;
+        SEASON.winter += (tW - SEASON.winter) * kS;
+
+        buildSnow();
+        updateSnow(dt, SEASON.winter, WX.wind);
+
+        /* 冬季：植被与树冠向雪白收敛（从改色后的基色重算，不逐帧累积） */
+        if (SEASON.winter > 0.005 || SEASON.applied > 0.005) {
+          const wS = SEASON.winter * 0.85;
+          for (let vi = 0; vi < VEG_TINT_MATS.length; vi++) {
+            const mm = VEG_TINT_MATS[vi];
+            if (!mm || !mm.color || !mm.__vegTint) continue;
+            mm.color.copy(mm.__vegTint).lerp(SNOW_WHITE, wS);
+          }
+          SEASON.applied = SEASON.winter;
+        }
+
+        /* ---- 降水多了会越来越湿 ---- */
         WX.wet += (WX.rain - WX.wet) * (1 - Math.exp(-dt / 2.2));
         const gm = ensureGrassMat();
         if (gm) {
           if (gm.roughness !== undefined) gm.roughness = 1 - 0.62 * WX.wet;
           if (gm.metalness !== undefined) gm.metalness = 0.0;
           if (gm.color && gm.color.setRGB) {
-            gm.color.setRGB(1 - 0.20 * WX.wet, 1 - 0.18 * WX.wet, 1 - 0.10 * WX.wet);
+            /* 湿了变暗，下雪则整体提亮趋白；两者叠加 */
+            const sw = SEASON.winter * 0.75;
+            gm.color.setRGB(
+              (1 - 0.20 * WX.wet) * (1 + 0.55 * sw),
+              (1 - 0.18 * WX.wet) * (1 + 0.57 * sw),
+              (1 - 0.10 * WX.wet) * (1 + 0.60 * sw));
           }
         }
         if (puddles) {
