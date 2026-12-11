@@ -157,9 +157,9 @@
       const SKY_BG = _num('sky', 0.45, 0.02, 2.0);
 
       /* ==========================================================
-         Nature content knobs（短期收敛用）
+         Nature content knobs
          网址参数可临时覆盖，例如：
-           ?look=soft                  三档整体观感预设
+           ?look=soft                  共有三档整体观感预设
            ?vegsat=0.45&grassd=0.6     单项覆盖
          优先级：显式参数 > look 预设 > 默认值。
          除 vegwind 外都是构建期读取，改完需重载页面。
@@ -243,6 +243,8 @@
       const PEN_COLOR_MODE = _pickRec('pencolor', ['palette', 'unified'], 'palette');
       const MOOD_GLOW = Math.max(0, _numRec('glow', 1.0, -0.01, 2.5));
       const MOOD_ON = _pickRec('mood', ['on', 'off'], 'on') === 'on';
+      /* 自然风树冠随情绪变色的强度：0 = 关，1 = 默认，2 = 更强 */
+      const LEAF_BLEND = Math.max(0, _numRec('leaf', 1.0, -0.01, 2.0));
       /* 贴图候选集（按优先级）：
          ② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
       /* 建筑尺寸（与 SDF 版保持一致） */
@@ -1159,6 +1161,25 @@
         const hs = emotionHS(LIVE_TONE);
         _emoColor.setHSL(hs[0], hs[1], hs[2]);
         return _emoColor;
+      }
+
+      /* ==========================================================
+         树冠情绪色（自然风绘制区的树 pen 用）
+         不直接套 emotionHS：楼体的琥珀↔蓝紫放到叶子上会像塑料。
+         这里把色相限制在「植物能有的范围」：
+           重低音 / 暗 -> 秋色（琥珀 43°）
+           明亮 / 轻   -> 嫩绿青（144°）
+         由调用方与叶材质本色做 lerp，不会盖掉原本的明暗层次。
+         ========================================================== */
+      const _leafColor = new THREE.Color();
+
+      function leafEmotionColor() {
+        const u = emotionU();
+        const h = 0.26 + 0.14 * u;                        /* 0.12 琥珀 43°  ↔  0.40 青绿 144° */
+        const s = 0.52 + 0.14 * Math.abs(u);              /* 0.52 ~ 0.66，别往薄荷荧光走 */
+        const l = 0.40 + 0.12 * Math.min(1, 0.35 + AVG.loud);
+        _leafColor.setHSL(h, s, l);
+        return _leafColor;
       }
 
       /* ---------- 基调期的烟雾粒子 ---------- */
@@ -3619,19 +3640,37 @@
           p.wrap.position.set(fit.x, 0, fit.z);
           p.wrap.scale.set(sxz, sy, sxz);
 
-          /* 自然风保持自然素材本色，但同样叠一层情绪自发光，
-             强度比城市风低（×0.7），避免抢掉天气与生物群系的表现。 */
+          /* 自然风：树冠随音乐情绪变色（树干/房屋保持自然本色），
+             再叠一层极轻的自发光做"呼吸"。 */
           if (p.mats) {
             const ec = emotionColor();
             const glowK = MOOD_GLOW * 0.7 * (0.015 + 0.05 * AVG.loud);
+            const isTree = !!(sl && sl.kind === 'tree');
+            const uL = isTree ? Math.abs(emotionU()) : 0;
+            const leafCol = isTree ? leafEmotionColor() : null;
+            /* 情绪越极端，树冠越明显地偏向秋色 / 青绿；中性时几乎接近本色 */
+            const leafMix = isTree
+              ? Math.max(0, Math.min(0.75, LEAF_BLEND * (0.30 + 0.50 * uL)))
+              : 0;
             for (const mm of p.mats) {
-              if (PEN_COLOR_MODE === 'unified' && mm.color) mm.color.copy(ec);
+              const nm = mm.name || '';
+              /* 树冠 = leafsGreen / leafsDark / leafsFall；树干是 woodBark，不动 */
+              const isCrown = isTree && /^leaf/i.test(nm);
+              if (isCrown) {
+                if (!mm.__penBase && mm.color && mm.color.clone) mm.__penBase = mm.color.clone();
+                if (mm.__penBase) mm.color.copy(mm.__penBase).lerp(leafCol, leafMix);
+              } else if (PEN_COLOR_MODE === 'unified' && mm.color) {
+                mm.color.copy(ec);
+              }
               if (mm.map && mm.emissiveMap !== mm.map) {
                 mm.emissiveMap = mm.map;
                 mm.needsUpdate = true;
               }
               if (mm.emissive) mm.emissive.copy(ec);
-              if (mm.emissiveIntensity !== undefined) mm.emissiveIntensity = glowK;
+              if (mm.emissiveIntensity !== undefined) {
+                /* 树冠不做均匀自发光，否则又会糊成一块塑料 */
+                mm.emissiveIntensity = isCrown ? 0 : glowK;
+              }
             }
           }
 
