@@ -3550,6 +3550,99 @@
         console.info('[nature] grass ground overlay');
       }
 
+      /* ==========================================================
+         雪地覆盖层
+         冬季只把草材质 color 提亮是不够的 —— 那只是"变亮的绿"。
+         这里再铺一张程序化雪地贴图（近白 + 淡蓝阴影 + 细雪点），
+         用不透明度跟随 SEASON.winter 渐入，地面才是真的变白。
+         与斑驳层同构：240×240 平面，y 稍高、renderOrder 更大。
+         ========================================================== */
+      let snowGround = null;
+
+      function makeSnowGroundTexture() {
+        const S = 512;
+        const cv = document.createElement('canvas');
+        cv.width = S; cv.height = S;
+        const g = cv.getContext('2d');
+        if (!g) return null;
+        /* 底：近白雪，略偏冷 */
+        g.fillStyle = '#EEF4FB';
+        g.fillRect(0, 0, S, S);
+        /* 柔和的雪堆阴影（淡蓝），九宫格重复保证无缝 */
+        for (let i = 0; i < 130; i++) {
+          const x = Math.random() * S, y = Math.random() * S;
+          const r = 18 + Math.random() * 90;
+          const a = 0.05 + Math.random() * 0.10;
+          const cold = Math.random() < 0.62;
+          const col = cold ? '198,212,230' : '255,255,255';
+          const grd = g.createRadialGradient(x, y, 0, x, y, r);
+          grd.addColorStop(0.0, 'rgba(' + col + ',' + a + ')');
+          grd.addColorStop(1.0, 'rgba(' + col + ',0)');
+          g.fillStyle = grd;
+          for (let ox = -1; ox <= 1; ox++) {
+            for (let oy = -1; oy <= 1; oy++) {
+              g.beginPath();
+              g.arc(x + ox * S, y + oy * S, r, 0, Math.PI * 2);
+              g.fill();
+            }
+          }
+        }
+        /* 细雪粒 / 反光点 */
+        for (let i = 0; i < 1400; i++) {
+          const x = Math.random() * S, y = Math.random() * S;
+          g.fillStyle = (Math.random() < 0.55)
+            ? 'rgba(255,255,255,0.75)'
+            : 'rgba(186,204,224,0.35)';
+          g.fillRect(x, y, 1 + Math.random() * 2, 1 + Math.random() * 2);
+        }
+        const tex = new THREE.CanvasTexture(cv);
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(3, 3);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        return tex;
+      }
+
+      function buildSnowGroundOverlay() {
+        if (snowGround) return;
+        const tex = makeSnowGroundTexture();
+        if (!tex) return;
+        /* 中间挖掉一块略大于画布框的方洞：雪铺满大地，但绘制区保持干净。
+           ShapeGeometry 的 UV 直接取顶点坐标（单位：世界单位），
+           所以 repeat 要按「240 单位里铺 3 次」换算成 3/240。 */
+        const HALF = 120;
+        const hole = CANVAS_FRAME * 0.5 + 0.12;
+        const shape = new THREE.Shape();
+        shape.moveTo(-HALF, -HALF);
+        shape.lineTo(HALF, -HALF);
+        shape.lineTo(HALF, HALF);
+        shape.lineTo(-HALF, HALF);
+        shape.lineTo(-HALF, -HALF);
+        const hpath = new THREE.Path();
+        hpath.moveTo(-hole, -hole);
+        hpath.lineTo(-hole, hole);
+        hpath.lineTo(hole, hole);
+        hpath.lineTo(hole, -hole);
+        hpath.lineTo(-hole, -hole);
+        shape.holes.push(hpath);
+        const geo = new THREE.ShapeGeometry(shape);
+        tex.repeat.set(3 / 240, 3 / 240);
+        const mat = new THREE.MeshStandardMaterial({
+          map: tex, transparent: true, opacity: 0, depthWrite: false,
+          roughness: 1.0, metalness: 0.0,
+          polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+        });
+        const m = new THREE.Mesh(geo, mat);
+        m.rotation.x = -Math.PI / 2;
+        m.position.y = 0.016;
+        m.castShadow = false;
+        m.receiveShadow = false;
+        m.renderOrder = 2;
+        m.visible = false;
+        snowGround = m;
+        natureBgGroup.add(m);
+        console.info('[nature] snow ground overlay');
+      }
+
       function buildNatureBackdrop(loader) {
         /* 森林带三圈：近 / 中 / 远，越远越高越暗（靠雾做大气透视） */
         /* 树木比例整体放大 30%（1.15→1.50 起），密度提升约 55% */
@@ -3567,6 +3660,7 @@
         buildNatureRidge();
         buildGodRays();
         buildGrassOverlay();
+        buildSnowGroundOverlay();
 
         /* 近景点缀：石头 + 草丛 */
         const deco = ['rock_smallA', 'rock_smallFlatA', 'plant_bush', 'grass', 'grass_large'];
@@ -4835,6 +4929,13 @@
 
         buildSnow();
         updateSnow(dt, SEASON.winter, WX.wind);
+
+        /* 地面真正变白：雪地贴图渐入（覆盖在以绿色程序化贴图为主的地面上） */
+        if (snowGround) {
+          const op = Math.min(1, SEASON.winter * 1.15);
+          snowGround.visible = op > 0.01;
+          snowGround.material.opacity = op * 0.96;
+        }
 
         /* 冬季：植被与树冠向雪白收敛（从改色后的基色重算，不逐帧累积） */
         if (SEASON.winter > 0.005 || SEASON.applied > 0.005) {
