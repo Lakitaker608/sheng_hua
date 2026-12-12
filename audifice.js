@@ -13,15 +13,11 @@
         console.error(msg);
       }
 
-      /* ==========================================================
-         1. 配置
-         ========================================================== */
+      /* 1. 配置 */
       // 贴图每米重复次数
       // albedo 提亮
 
-      /* 天空亮度旋钮（网址后可临时覆盖：?sky=0.3&env=0.8）
-         SKY_BG  : 背景天空亮度（不影响光照）
-         sky.hdr 天顶亮度达 (1.2,1.45,1.8)，经 ACES 后容易过曝，故默认压到 0.45 */
+      /* 天空亮度旋钮（网址后可临时覆盖：?sky=0.3&env=0.8）；SKY_BG  : 背景天空亮度（不影响光照） */
       const _Q = new URLSearchParams(location.search);
       const _num = (k, def, lo, hi) => {
         const v = parseFloat(_Q.get(k));
@@ -29,14 +25,12 @@
       };
       const SKY_BG = _num('sky', 0.45, 0.02, 2.0);
 
-      /* ==========================================================
-         Nature content knobs
+      /* Nature content knobs
          网址参数可临时覆盖，例如：
-           ?look=soft                  共有三档整体观感预设
-           ?vegsat=0.45&grassd=0.6     单项覆盖
+         ?look=soft                  共有三档整体观感预设
+         ?vegsat=0.45&grassd=0.6     单项覆盖
          优先级：显式参数 > look 预设 > 默认值。
-         除 vegwind 外都是构建期读取，改完需重载页面。
-         ========================================================== */
+         除 vegwind 外都是构建期读取，改完需重载页面。 */
       const _pick = (k, allowed, def) => {
         const v = _Q.get(k);
         return (v && allowed.indexOf(v) >= 0) ? v : def;
@@ -91,12 +85,11 @@
       const TREE_CLEAR = PS.treer;       /* 树木避让建筑/设施的半径 */
 
       /* ---- 情绪可视化开关 ----
-           pencolor: palette（默认，保留 7 色 + 辐射波）| unified（整片统一情绪色）
-           glow    : 情绪自发光强度乘数（0 = 关）
-           mood    : HUD 情绪读数（on/off）
+         pencolor: palette（默认，保留 7 色 + 辐射波）| unified（整片统一情绪色）
+         glow    : 情绪自发光强度乘数（0 = 关）
+         mood    : HUD 情绪读数（on/off）
          与 ?look= 同一套 _Q 机制，改完需重载页面。 */
-      /* 这两个包装会在回退时把非法输入记进 PARAM_REJECTED，
-         由 __nature() 的 rejected 行点名 —— 不做静默回退。 */
+      /* 这两个包装会在回退时把非法输入记进 PARAM_REJECTED，由 __nature() 的 rejected 行点名 —— 不做静默回退。 */
       const _pickRec = (k, allowed, def) => {
         const v = _Q.get(k);
         if (v === null) return def;
@@ -120,20 +113,16 @@
       const LEAF_BLEND = Math.max(0, _numRec('leaf', 1.0, -0.01, 2.0));
       /* 季节：auto = 由音乐情绪驱动（重低音→秋红叶，明亮→冬雪），也可强制 */
       const SEASON_MODE = _pickRec('season', ['auto', 'autumn', 'winter', 'off'], 'auto');
-      /* 雪地亮度：乘在雪地贴图上。范围刻意收窄（0.56~1.25）——
-         太高会把地面推成纯白一片、失去起伏，太低就不像雪了。 */
+      /* 雪地亮度：乘在雪地贴图上。 */
       const SNOW_BRIGHT = _numRec('snowb', 1.0, 0.55, 1.25);
-      /* 贴图候选集（按优先级）：
-         ② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
+      /* 贴图候选集（按优先级）：② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
       /* 建筑尺寸（与 SDF 版保持一致） */
       const BW = 0.76;   // 半宽
       const BD = 0.60;   // 半深
       const MV = 0.19;   // 竖挺间距
       const MH = 0.30;   // 层间距
 
-      /* ==========================================================
-         2. 相机
-         ========================================================== */
+      /* 2. 相机 */
       /* 两种模式的相机预设 —— 都是「侧方位俯视」 */
       const CAM_PRESET = {
         city: { theta: 0.42, phi: 0.22, dist: 26.0, fov: 56, target: [0.0, 2.60, 0.0] },
@@ -205,9 +194,7 @@
         return pos;
       }
 
-      /* ==========================================================
-         3. 参数 + 音频特征
-         ========================================================== */
+      /* 3. 参数 + 音频特征 */
       const P = {
         height: 2.0, kx: 20, ky: 14, disp: 0.05,
         setbackY: 0.72, setback: 0.13,
@@ -223,12 +210,7 @@
       const FEAT = { cent: 0, loud: 0, pitch: 0, flat: 0, flux: 0, low: 0 };
       const FEAT_T = { cent: 0, loud: 0, pitch: 0, flat: 0, flux: 0, low: 0 };
 
-      /* ==========================================================
-         已播放音频的累积平均
-         与 FEAT（瞬时）不同，AVG 是长时间窗口的指数滑动平均，
-         半衰期 1.2 秒 —— 听久了会稳定在整段音频的平均水平。
-         用途：驱动绘制的整体比例（平均响度越大，画面整体越大）。
-         ========================================================== */
+      /* 已播放音频的累积平均；与 FEAT（瞬时）不同，AVG 是长时间窗口的指数滑动平均，半衰期 1.2 秒 —— 听久了会稳定在整段音频的平均水平。 */
       const AVG = { cent: 0, loud: 0, pitch: 0, flat: 0, flux: 0, low: 0, frames: 0 };
       const AVG_HALF_LIFE = 1.2;      // 秒
 
@@ -248,7 +230,7 @@
         AVG.frames = 0;
       }
 
-      /* 平均响度 → 整体绘制比例：0.90（安静）~ 1.80（高潮）*/
+      /* 平均响度 → 整体绘制比例：0.90（安静）~ 1.80（高潮） */
       function avgScale() {
         return 0.90 + 0.90 * AVG.loud;
       }
@@ -375,7 +357,7 @@
       }
 
       function mapFeatures() {
-        //音频映射不要再动
+        // 音频映射不要再动
         P_TARGET.glass = 0.35 + 0.45 * FEAT.cent;
         P_TARGET.disp = 0.004 + 0.030 * FEAT.flat;
         P_TARGET.setback = 0.04 + 0.16 * FEAT.flux;
@@ -393,9 +375,7 @@
         mapFeatures();
       }
 
-      /* ==========================================================
-         4. 音频文件导入
-         ========================================================== */
+      /* 4. 音频文件导入 */
       let fileBuf = null, fileSrc = null, fileT0 = 0, fileOff = 0;
       let fileRun = false, fileLoop = false, fileUiAcc = 0;
 
@@ -523,9 +503,7 @@
         await playFile();
       }
 
-      /* ==========================================================
-         5. 施工进度
-         ========================================================== */
+      /* 5. 施工进度 */
       let buildT = 0, buildHoldT = 0;
       const BUILD_DUR = 22, BUILD_HOLD = 6;
 
@@ -547,9 +525,7 @@
         return buildT;
       }
 
-      /* ==========================================================
-         6. Three.js 初始化
-         ========================================================== */
+      /* 6. Three.js 初始化 */
       let renderer;
       try {
         renderer = new THREE.WebGLRenderer({ canvas: cvs, antialias: true, alpha: false });
@@ -569,8 +545,7 @@
       const scene = new THREE.Scene();
       const camera = new THREE.PerspectiveCamera(
         cam.fov * 180 / Math.PI, window.innerWidth / window.innerHeight, 0.05, 320);
-      /* far=320：自然风第三层远山在 205~265，原来的 200 会把它裁掉；
-         320 略大于雾的 far(310)，保证雾外没有可见几何 */
+      /* far=320：自然风第三层远山在 205~265，原来的 200 会把它裁掉；320 略大于雾的 far(310)，保证雾外没有可见几何 */
 
       scene.background = new THREE.Color(0x0a1018);
       scene.fog = new THREE.Fog(0x0a1018, 12, 46);
@@ -591,12 +566,11 @@
       sun.shadow.radius = 1;
       sun.shadow.blurSamples = 8;
       scene.add(sun);
-      scene.add(sun.target); //光源加进场景
+      scene.add(sun.target); // 光源加进场景
 
       const fill = new THREE.DirectionalLight(0x6fa0d8, 0.85);
 
-      /* 夜景科技轮廓光：从太阳反方向打一盏冷色光，只勾建筑边缘（rim light）
-         强度只在夜景生效，颜色跟随音乐色相 -> 科幻霓虹感 */
+      /* 夜景科技轮廓光：从太阳反方向打一盏冷色光，只勾建筑边缘（rim light）；强度只在夜景生效，颜色跟随音乐色相 -> 科幻霓虹感 */
       const rimLight = new THREE.DirectionalLight(0x00e5ff, 0.0);
       rimLight.position.set(6.4, 4.6, -6.8);
       rimLight.castShadow = false;
@@ -607,19 +581,14 @@
       const hemi = new THREE.HemisphereLight(0x9FBCDC, 0x6A6156, 0.55);
       scene.add(hemi);
 
-      /* ==========================================================
-         7. 贴图与材质
-         ========================================================== */
+      /* 7. 贴图与材质 */
       function setModeLabel(txt) {
         const el = document.getElementById('v-tex');
         if (el) el.textContent = txt;
       }
 
       /* 默认材质（贴图加载失败时的兜底） */
-      /* ==========================================================
-         像素风材质组 —— 平涂、无贴图、flatShading
-         配色取自 Kenney City Kit Commercial 的调色板
-         ========================================================== */
+      /* 像素风材质组 —— 平涂、无贴图、flatShading；配色取自 Kenney City Kit Commercial 的调色板 */
       const PIX = {
         concrete: new THREE.MeshStandardMaterial({
           color: 0xE9A97E, roughness: 1.0, metalness: 0.0, flatShading: true
@@ -703,9 +672,7 @@
         }
       } catch (e) { /* canvas unavailable */ }
 
-      /* ==========================================================
-         8. HDR 环境（Radiance .hdr 手动解析，不依赖 addon）
-         ========================================================== */
+      /* 8. HDR 环境（Radiance .hdr 手动解析，不依赖 addon） */
       async function loadHDR(url, maxWidth) {
         const r = await fetch(url);
         if (!r.ok) throw new Error(url + ' HTTP ' + r.status);
@@ -833,17 +800,12 @@
         return null;
       }
 
-      /* ==========================================================
-         9. 建筑几何
-         ========================================================== */
+      /* 9. 建筑几何 */
       const root = new THREE.Group();
       scene.add(root);
 
 
-      /* ==========================================================
-         建筑工厂 —— 一次可绘制多栋
-         每栋楼独立一套网格；实例化层板/竖挺各自一份
-         ========================================================== */
+      /* 建筑工厂 —— 一次可绘制多栋；每栋楼独立一套网格；实例化层板/竖挺各自一份 */
 
       /* 地面 */
       const groundGeo = new THREE.PlaneGeometry(240, 240);
@@ -853,9 +815,7 @@
       ground.receiveShadow = true;
       root.add(ground);
 
-      /* ==========================================================
-         像素风：中央画布 + 城市背景
-         ========================================================== */
+      /* 像素风：中央画布 + 城市背景 */
       const canvasGroup = new THREE.Group();
       canvasGroup.visible = false;
       root.add(canvasGroup);
@@ -876,15 +836,7 @@
       canvasTop.receiveShadow = true;
       canvasGroup.add(canvasTop);
 
-      /* ==========================================================
-         绘制物「不出画布」约束
-         可绘制面是 canvasTop 的 CANVAS_SIZE×CANVAS_SIZE（±2.40），留 0.06 边 → ±2.34。
-         平均响度会把整体比例 k0 推大，绘制物就会溢出画布、压到周边的
-         城市楼群 / 郊野村庄上。这里把溢出的部分收回来：
-           · 横向（x / z）一旦顶到画布边缘，就等比压缩「位置 + 横向尺寸」
-           · 压缩掉的余量全部转成高度（y）继续增长
-         这样响度越大 → 楼/树只会越长越高，不会横着挤到画布外。
-         ========================================================== */
+      /* 绘制物「不出画布」约束；可绘制面是 canvasTop 的 CANVAS_SIZE×CANVAS_SIZE（±2.40），留 0.06 边 → ±2.34。 */
       const CANVAS_LIMIT = CANVAS_SIZE / 2 - 0.06;          // 2.34
 
       function fitToCanvas(px, pz, halfW, cellHalf) {
@@ -909,15 +861,7 @@
         };
       }
 
-      /* ==========================================================
-         绘制物尺寸渐变
-         尺寸目标值来自 avgScale / AVG.pitch / AVG.flat / fitToCanvas，
-         这些量本身是平滑的，但会被量化成 8 档（每档 12.5%），
-         一旦越过档位边界，所有绘制物就在同一帧整档缩放 —— 看起来就是"突然变小"。
-         这里做两件事：尺寸不再量化（见 rebuildPens / rebuildNaturePens），
-         并且对每个绘制物保留自己的平滑值做兜底：
-         buildT 归零、画布夹取变化、模式切换引起的跳变都会在 ~1 秒内过渡掉。
-         ========================================================== */
+      /* 绘制物尺寸渐变；尺寸目标值来自 avgScale / AVG.pitch / AVG.flat / fitToCanvas，这些量本身是平滑的，但会被量化成 8 档（每档 12.5%） */
       const PEN_SIZE_TAU = 0.45;   /* 尺寸渐变时间常数（秒） */
 
       function smoothPenScale(p, sxzTarget, syTarget, dt) {
@@ -931,16 +875,8 @@
         p.syCur  += (syTarget  - p.syCur)  * k;
       }
 
-      /* ==========================================================
-         绘制个体数：由「已播放音频的平均响度」决定
-         · 没有真实音频（demo 模式）时完全不绘制
-         · 有音频后，响度越大 -> 个体越多（smoothstep 映射）
-         base / max 受画布容量与 draw call 预算限制
-         ========================================================== */
-      /* ==========================================================
-         基调期：前 8 秒只听不画，累积音色特征，第 8 秒冻结成 TONE
-         —— 之后建筑「样式」由 TONE 决定并锁定，不再随音乐抖动
-         ========================================================== */
+      /* 绘制个体数：由「已播放音频的平均响度」决定；· 没有真实音频（demo 模式）时完全不绘制；· 有音频后，响度越大 -> 个体越多（smoothstep 映射） */
+      /* 基调期：前 8 秒只听不画，累积音色特征，第 8 秒冻结成 TONE；—— 之后建筑「样式」由 TONE 决定并锁定，不再随音乐抖动 */
       const TONE_SEC = 8;
       const TONE = { bright: 0.5, tonal: 0.5, weight: 0.5, energy: 0.5, ready: false, t: 0, ver: 0 };
 
@@ -952,17 +888,10 @@
         TONE.ver++;
         liveTinted = false;
         LIVE_TONE.bright = LIVE_TONE.tonal = LIVE_TONE.weight = 0.5;
-        /* 注意：这里刻意不调 resetCityTone() —— 保留上一次的配色，
-           等新基调测定完成后再平滑换过去，避免重绘后 8 秒`没颜色` */
+        /* 注意：这里刻意不调 resetCityTone() —— 保留上一次的配色，等新基调测定完成后再平滑换过去，避免重绘后 8 秒`没颜色` */
         for (const p of PEN) if (p) { p.tinted = false; p.rippled = false; p.palK = 0; }
         RIPPLES.length = 0;
-        /* 只还原「白天楼群」，绝不能用 cityGroup.children：
-           cityGroup 是父节点，同时装着 cityDayGroup 与 cityNightGroup；
-           而 nightify() 给每个夜景 mesh 记下的 userData.baseMat 正是【白天材质】。
-           一旦遍历整个 cityGroup，重绘就会把夜景楼全部换回无自发光的白天材质 ——
-           夜里 sun 0.18 / hemi 0.01、scene.environment 为 null，
-           整座城直接变黑。此时 NIGHT_MAT 仍在被逐帧更新，
-           所以 __night() 看起来一切正常，但那些材质已经不在场景上了。 */
+        /* 只还原「白天楼群」，绝不能用 cityGroup.children：cityGroup 是父节点，同时装着 cityDayGroup 与 cityNightGroup */
         traverseDayCity(o => {
           if (o.isMesh && o.userData && o.userData.baseMat) o.material = o.userData.baseMat;
         });
@@ -998,14 +927,7 @@
         ];
       }
 
-      /* ==========================================================
-         情绪 → 单一颜色
-         u = bright - weight ：-1 = 暗·重低音，+1 = 亮·轻高频。
-         方向与 toneTint 一致（weight 高偏暖、bright 高偏冷），
-         但收敛成「一个」色相 —— 这是整片绘制物共用的统一信号，
-         与「7 色色盘 + 辐射波」那条通道互不干扰。
-         同时给 HUD 词条上色，让读数和画面同色。
-         ========================================================== */
+      /* 情绪 → 单一颜色；u = bright - weight ：-1 = 暗·重低音，+1 = 亮·轻高频。 */
       const _emoColor = new THREE.Color();
 
       /* 典型曲目的 bright - weight 中位约 0.12；减掉它，中性状态落在 u = 0 */
@@ -1016,9 +938,7 @@
           (LIVE_TONE.bright - LIVE_TONE.weight - EMO_BIAS) * 2.2));
       }
 
-      /* 色相管「方向」：u=-1 琥珀 22°，u=+1 蓝紫 238°
-         饱和度管「强度」：|u| 越大越有色，u≈0 时趋近中性 ——
-         这样不会出现"中段一片青绿惨白"，也不会出现单调的固定蓝。 */
+      /* 色相管「方向」：u=-1 琥珀 22°，u=+1 蓝紫 238°；饱和度管「强度」：|u| 越大越有色，u≈0 时趋近中性 ——；这样不会出现"中段一片青绿惨白"，也不会出现单调的固定蓝。 */
       function emotionHS(t) {
         const u = emotionU();
         const h = 0.060 + 0.600 * ((u + 1) / 2);
@@ -1040,14 +960,7 @@
         return _emoColor;
       }
 
-      /* ==========================================================
-         树冠情绪色（自然风绘制区的树 pen 用）
-         不直接套 emotionHS：楼体的琥珀↔蓝紫放到叶子上会像塑料。
-         这里把色相限制在「植物能有的范围」：
-           重低音 / 暗 -> 秋色（琥珀 43°）
-           明亮 / 轻   -> 嫩绿青（144°）
-         由调用方与叶材质本色做 lerp，不会盖掉原本的明暗层次。
-         ========================================================== */
+      /* 树冠情绪色（自然风绘制区的树 pen 用）；不直接套 emotionHS：楼体的琥珀↔蓝紫放到叶子上会像塑料。 */
       const _leafColor = new THREE.Color();
 
       function leafEmotionColor() {
@@ -1060,31 +973,13 @@
       }
 
       /* ---------- 基调期的烟雾粒子 ---------- */
-      /* ==========================================================
-         背景建筑配色：material.color 乘法
-         color 默认是 (1,1,1) —— 乘起来等于原色，什么都不改。
-         只有基调落定后，才按音色把 color 偏移一点点：
-           R/G/B 都往同一方向推（暖 or 冷），屋顶和窗户会一起偏。
-         CITY_TINT = 0     -> 完全关闭，永远原色
-         CITY_TINT = 1.0   -> 与绘制区同一标准（默认）
-         CITY_TINT = 1.0   -> 完整基调色调
-         ========================================================== */
-      /* 1.0 = 与画布绘制区完全同一标准（绘制区直接用 toneTint() 原值）
-         0.0 = 关闭；一般不建议改小，否则画布内外会不一致 */
+      /* 背景建筑配色：material.color 乘法；color 默认是 (1,1,1) —— 乘起来等于原色，什么都不改。 */
+      /* 1.0 = 与画布绘制区完全同一标准（绘制区直接用 toneTint() 原值）；0.0 = 关闭；一般不建议改小，否则画布内外会不一致 */
       const CITY_TINT = 1.0;
       let cityTintVer = -1;
       let cityTintN = -1;   // 上次上色时的建筑数（异步加载完的要补上色）
 
-      /* ==========================================================
-         环境情绪色（城市风白天）
-         之前只有 SHARED_MAT 里的楼栋被 toneTint 染色，地面、道路、灯光、
-         雾、天空一动不动 —— 于是彩色的楼看起来像贴上去的。
-         这里把同一条 tone 曲线铺到整个环境：
-           · 灯光颜色（sun / hemi / fill）：影响场景里的一切，是最强的整体信号
-           · 地面与道路：乘性色偏，不改变亮度
-           · 雾色与天空亮度：只做轻微推拉
-         夜景不叠加（夜间另有霓虹逻辑），用 (1 - NIGHT.t) 淡出。
-         ========================================================== */
+      /* ；这里把同一条 tone 曲线铺到整个环境：· 灯光颜色（sun / hemi / fill）：影响场景里的一切，是最强的整体信号；· 地面与道路：乘性色偏，不改变亮度 */
       const ENV_BASE = {};
       const ENV_BASE_NUM = {};
 
@@ -1166,11 +1061,7 @@
           }
         }
 
-        /* 雾色与天空亮度必须用【绝对值】重算，绝不能乘在当帧结果上：
-           updateNight 在 NIGHT.t <= 0.015 时 early return，不会重置这两项，
-           逐帧自乘会指数累积 —— R/B 涨得比 G 快，于是先偏紫，
-           随后三个通道都夹到 1，表现为"正对方向的雾从紫渐变成高亮"。
-           这里取 updateNight 的【补集】作为接管条件，交接处不留空隙。 */
+        /* 雾色与天空亮度必须用【绝对值】重算，绝不能乘在当帧结果上：updateNight 在 NIGHT.t <= 0.015 时 early return，不会重置这两项 */
         if (dayK >= 0.985) {
           if (scene.fog && scene.fog.color && scene.fog.color.setRGB) {
             const fb = ensureEnvBase('fog', scene.fog.color);
@@ -1184,15 +1075,7 @@
         }
       }
 
-      /* ==========================================================
-         只遍历「白天」楼群
-         cityGroup 是父节点，里面装着 cityDayGroup 与 cityNightGroup。
-         nightify() 给每个夜景 mesh 记下的 userData.baseMat 正是【白天材质】，
-         所以任何 cityGroup.traverse(...) 都会造成两种破坏：
-           ① 把夜景 mesh 的材质换回白天材质（夜景霓虹全丢，夜里只剩黑影）
-           ② 把夜景材质的 color 盖成白天 tone（夜景配色被冲掉）
-         所有"只该作用于白天楼"的遍历都必须走这个函数。
-         ========================================================== */
+      /* 只遍历「白天」楼群；cityGroup 是父节点，里面装着 cityDayGroup 与 cityNightGroup。 */
       function traverseDayCity(fn) {
         const kids = cityGroup.children;
         for (let i = 0; i < kids.length; i++) {
@@ -1206,8 +1089,7 @@
         if (CITY_TINT <= 0) return;
         if (!TONE.ready) return;
         if (liveTinted) return;        /* 实时配色已接管，避免互相覆盖 */
-        /* 基调没变、建筑数也没变 -> 不用重复上色
-           （建筑是异步加载的，数量变化说明有新楼进来，需要补色） */
+        /* 基调没变、建筑数也没变 -> 不用重复上色；（建筑是异步加载的，数量变化说明有新楼进来，需要补色） */
         if (TONE.ver === cityTintVer && cityGroup.children.length === cityTintN) return;
         cityTintVer = TONE.ver;
         cityTintN = cityGroup.children.length;
@@ -1255,14 +1137,7 @@
         if (n) console.info('[配色] 背景建筑恢复原色 ' + n + ' 个材质');
       }
 
-      /* ==========================================================
-         实时配色：背景建筑 + 画布绘制物
-         之前只在基调测定完成时上色一次，之后就锁死 -> 播放过程中不再变化。
-         现在改为每帧用「平滑后的实时音色」驱动 material.color：
-           · 材质已共享（背景 3 份），每帧写入成本可忽略
-           · 平滑时间常数 0.75s，颜色缓慢流动，不会闪
-         基调(TONE) 仍负责：建筑原型选择、初始配色
-         ========================================================== */
+      /* ；现在改为每帧用「平滑后的实时音色」驱动 material.color：· 材质已共享（背景 3 份），每帧写入成本可忽略；· 平滑时间常数 0.75s，颜色缓慢流动，不会闪 */
       const LIVE_TONE = { bright: 0.5, tonal: 0.5, weight: 0.5 };
       let liveTinted = false;
 
@@ -1297,8 +1172,7 @@
       }
 
       let smoke = null, smokeAmt = 0;
-      /* 烟雾强制开关：null = 自动（有音频且基调未定才放）
-         1 = 强制开、0 = 强制关。供控制台 __smoke() 调试用 */
+      /* 烟雾强制开关：null = 自动（有音频且基调未定才放）；1 = 强制开、0 = 强制关。 */
       let smokeForce = null;
 
       function makeSmokeTexture() {
@@ -1400,8 +1274,7 @@
           mat.clippingPlanes = [plane];
           mat.clipShadows = true;
           mat.envMapIntensity = 0;
-          /* 没有环境贴图时金属度过高会发黑，但不能压成 0 —— 全压平会丢失材质质感。
-             保留 0.18 一点点金属感，粗糙度限制在 [0.42, 0.78] 让高光回来 */
+          /* 没有环境贴图时金属度过高会发黑，但不能压成 0 —— 全压平会丢失材质质感。 */
           if (mat.metalness !== undefined && mat.metalness > 0.28) mat.metalness = 0.28;
           if (mat.roughness !== undefined) {
             mat.roughness = Math.min(0.52, Math.max(0.26, mat.roughness));
@@ -1435,11 +1308,9 @@
 
       let cityReady = false;
 
-      /* ==========================================================
-         像素风城市 —— 网格化布局（不再随机散布）
+      /* 像素风城市 —— 网格化布局（不再随机散布）
          路网：x / z ∈ {±2.8, ±5.6, ±8.4}，格距 GS = 2.8
-         街区：格心在 (i+0.5)·GS，画布占据中心 2×2 格
-         ========================================================== */
+         街区：格心在 (i+0.5)·GS，画布占据中心 2×2 格 */
       const KN_COM = 'assets/kenney/commercial/';
       const KN_IND = 'assets/kenney/industrial/';
       const KN_ROAD = 'assets/kenney/roads/';
@@ -1467,11 +1338,7 @@
         'water-tower', 'detail-tank-large'];
 
       /* 稳定伪随机 */
-      /* ==========================================================
-         城市分区：按方位角把外围分成 住宅 / 商业 / 工业 扇区
-         中心一圈固定是商业核心。住宅用 Suburban（低层），
-         工业用 Industrial（厂房/水塔/储罐），商业用 Commercial。
-         ========================================================== */
+      /* 城市分区：按方位角把外围分成 住宅 / 商业 / 工业 扇区；中心一圈固定是商业核心。 */
       const ZONE = {
         core: { base: 'com', sc: [0.92, 1.08], perCell: 1, park: 0.74 },
         commercial: { base: 'com', sc: [0.76, 0.94], perCell: 2, park: 0.76 },
@@ -1517,13 +1384,7 @@
         return _cmPromise;
       }
 
-      /* ==========================================================
-         歌曲基调 -> 建筑原型（bright x tonal 四象限）
-           A 纪念碑：暗 + 谐 -> 矮宽厚重、单一盒体
-           B 工业棚：暗 + 噪 -> 更矮更宽、大跨度
-           C 极简塔：亮 + 谐 -> 细高、干净
-           D 拼贴塔：亮 + 噪 -> 略高略瘦、低细节块
-         ========================================================== */
+      /* 歌曲基调 -> 建筑原型（bright x tonal 四象限）；A 纪念碑：暗 + 谐 -> 矮宽厚重、单一盒体；B 工业棚：暗 + 噪 -> 更矮更宽、大跨度 */
       const ARCH_POOL = {
         A: [[KN_COM, 'building-a'], [KN_COM, 'building-c'], [KN_COM, 'building-e'],
         [KN_COM, 'building-f'], [KN_COM, 'building-h'], [KN_COM, 'building-k']],
@@ -1554,11 +1415,7 @@
         return (t >= 0.5) ? 'C' : 'D';
       }
 
-      /* 调试钩子（控制台可直接调用）：
-           __tone(0.1, 0.1, 0.9)   暗+噪+重 -> 暖色，立刻生效
-           __tone(0.9, 0.9, 0.1)   亮+谐+轻 -> 冷色
-           __toneOff()             恢复原色
-           __toneInfo()            看当前基调与配色开关 */
+      /* 调试钩子（控制台可直接调用）：__tone(0.1, 0.1, 0.9)   暗+噪+重 -> 暖色，立刻生效；__tone(0.9, 0.9, 0.1)   亮+谐+轻 -> 冷色 */
       function __tone(b, t, w) {
         TONE.ready = true; TONE.bright = b; TONE.tonal = t; TONE.weight = w; TONE.ver++;
         applyCityTone();
@@ -1576,10 +1433,7 @@
           ' 烟雾量=' + smokeAmt.toFixed(2) + ' 可见=' + (smoke && smoke.visible) +
           ' 已上色于 ver=' + cityTintVer);
       }
-      /* 烟雾强制开关（调试用，不影响配色）：
-           __smoke(1)     强制开烟
-           __smoke(0)     强制关烟
-           __smoke()      恢复自动 */
+      /* 烟雾强制开关（调试用，不影响配色）：__smoke(1)     强制开烟；__smoke(0)     强制关烟；__smoke()      恢复自动 */
       function __smoke(on) {
         if (on === undefined || on === null) {
           smokeForce = null;
@@ -1596,11 +1450,8 @@
       globalThis.__toneOff = __toneOff;
       globalThis.__toneInfo = __toneInfo;
 
-      /* 自然风内容参数自检（短期收敛用）：
-           __nature()   打印当前生效值、被拒绝的参数、植被改色覆盖情况
-         除 vegwind 外都是构建期读取，改值后需重载页面才生效。 */
-      /* 审计：走一遍自然风三个分组，统计"名字是植被材质、但实例从没被改过色"的数量。
-         这是按材质名统计的 recolored=3/3 看不出来的那类漏接（不同加载路径会产出全新材质实例）。 */
+      /* 自然风内容参数自检（短期收敛用）：__nature()   打印当前生效值、被拒绝的参数、植被改色覆盖情况；除 vegwind 外都是构建期读取，改值后需重载页面才生效。 */
+      /* 审计：走一遍自然风三个分组，统计"名字是植被材质、但实例从没被改过色"的数量。 */
       function auditVegColor() {
         let total = 0, missing = 0, metallic = 0, rough = 0;
         const groups = [natureGroup, natureBgGroup, naturePenGroup];
@@ -1657,8 +1508,7 @@
       }
       globalThis.__nature = __nature;
 
-      /* 夜景自检（排查"切夜景后建筑材质异常"用）：
-         __night()  打印夜城构建状态、材质自发光开启数量、光照与曝光 */
+      /* 夜景自检（排查"切夜景后建筑材质异常"用）：__night()  打印夜城构建状态、材质自发光开启数量、光照与曝光 */
       function __night() {
         const kids = (typeof cityNightGroup !== 'undefined' && cityNightGroup)
           ? cityNightGroup.children.length : -1;
@@ -1692,8 +1542,7 @@
 
       function h1(i) { const x = Math.sin(i * 127.1) * 43758.5453; return x - Math.floor(x); }
 
-      /* 视线走廊：默认相机方位（theta=0.42）上留一条通向中央画布的空旷主干道，
-         否则前景的高楼会把画布完全遮住。半径 15 以内、方位 ±22° 的建筑跳过。 */
+      /* 视线走廊：默认相机方位（theta=0.42）上留一条通向中央画布的空旷主干道，否则前景的高楼会把画布完全遮住。 */
       function inViewCorridor(cx, cz) {
         if (Math.hypot(cx, cz) > 18.0) return false;
         const a = Math.atan2(cx, cz);              // 相对 +z 的方位角
@@ -1759,18 +1608,13 @@
         console.info('[剪影] 375 个远景体量');
       }
 
-      /* ==========================================================
-         方案 A：Kenney 整栋绘制
-         画布上的 4 栋 = 直接取 Kenney 模型，音频驱动体量 + 施工出场
-         模型原点归到底面中心，scale.y 从 0 开始 = 从地里长出来
-         ========================================================== */
+      /* 方案 A：Kenney 整栋绘制；画布上的 4 栋 = 直接取 Kenney 模型，音频驱动体量 + 施工出场；模型原点归到底面中心，scale.y 从 0 开始 = 从地里长出来 */
       const penGroup = new THREE.Group();
       penGroup.visible = false;
       penGroup.position.y = 0.058;          // 抬到画布表面
       root.add(penGroup);
 
-      /* 9 个槽位：按「中心 -> 四角 -> 四边」排列，
-         前 N 个永远是最均衡的一组（N 由响度决定） */
+      /* 9 个槽位：按「中心 -> 四角 -> 四边」排列，前 N 个永远是最均衡的一组（N 由响度决定） */
       const PEN_SLOTS = [
         { x: 0.00, z: 0.00, h: 2.40, w: 1.00, seed: 1.3 },   // 1 中心
         { x: -1.55, z: -1.55, h: 2.00, w: 1.05, seed: 2.7 },   // 2 角
@@ -1827,9 +1671,7 @@
         return robotLoading;
       }
 
-      /* stretch only the lower "support" section vertically (k-times);
-         the upper body just moves up rigidly. A plain scale.y would stretch
-         the whole building including windows, which looks wrong. */
+      /* stretch only the lower "support" section vertically (k-times); */
       function stretchSupportSection(root, k, splitRatio) {
         if (!(k > 1)) return;
         root.updateMatrixWorld(true);
@@ -1908,8 +1750,7 @@
               const mats = [];
               const clipPlane = attachLayerClip(m, mats);
 
-              /* night pens: 必须在 attachLayerClip 之后取材质 —— 它会 clone 一遍，
-                 之前提前取的材质引用会变成没人用的孤儿，灯牌就不会亮 */
+              /* night pens: 必须在 attachLayerClip 之后取材质 —— 它会 clone 一遍，之前提前取的材质引用会变成没人用的孤儿，灯牌就不会亮 */
               const signMats = [];
               if (useNightPool) {
                 m.traverse(o => {
@@ -1927,9 +1768,7 @@
                   } else {
                     /* 结构件：基色提亮一点，夜景里不至于糊成黑影 */
                     if (mt.color && mt.color.multiplyScalar) mt.color.multiplyScalar(1.35);
-                    /* structure panels: a faint self-glow in their own base colour.
-                       kept deliberately low (0.22) so the geometry reads at night
-                       without washing out into flat white */
+                    /* structure panels: a faint self-glow in their own base colour. */
                     if (mt.emissive && mt.emissive.setRGB && mt.color) {
                       mt.emissive.setRGB(mt.color.r * 0.55, mt.color.g * 0.55, mt.color.b * 0.55);
                       mt.emissiveIntensity = 0.10;
@@ -1938,8 +1777,7 @@
                   }
                 });
               }
-              /* night pens: some rooftops get one small drone (sized in model units so it
-                 stays small after the pen's own fit-to-canvas scaling) */
+              /* night pens: some rooftops get one small drone (sized in model units so it */
               if (useNightPool && ROBOT_PROTOS && ROBOT_PROTOS.length) {
                 if (h1(i * 8.3 + 2.9) < 0.45) {
                   try {
@@ -2002,15 +1840,13 @@
         const N = (audioLive() && TONE.ready) ? targetDrawCount('city') : 0;
 
         const L = DRAW_LAYERS;
-        /* 尺寸不量化：8 级量化 = 12.5% 的整档跳变，正是"突然变小"的主因。
-           位置仍保留量化，保持个体落在网格上（不影响大小）。 */
+        /* 尺寸不量化：8 级量化 = 12.5% 的整档跳变，正是"突然变小"的主因。 */
         const kQ = k0;
         const kPos = Math.round((0.80 + 0.30 * k0) * L) / L;
         const SH = ARCH_SHAPE[penArch] || ARCH_SHAPE.C;
         const denom = Math.max(1, PEN_SLOTS.length - 1);
 
-        /* 这两个量原来也量化到 8 档（10~16% 跳变），在档位边界附近会来回抖，
-           表现为绘制物反复"缩一下"。AVG 本身已是平滑量，直接连续使用即可。 */
+        /* AVG 本身已是平滑量，直接连续使用即可。 */
         const qH = 0.78 + 0.50 * AVG.pitch;
         const qW = 0.86 + 0.26 * AVG.flat;
 
@@ -2026,8 +1862,7 @@
           const h0 = slot.h * kQ * qH * SH.h * (0.35 + 0.65 * bH);
           const w0 = slot.w * kQ * qW * SH.w;
 
-          /* nature mode 整体等比放大：把放大后的半宽交给 fitToCanvas，
-             让它自己缩 hFactor 收进画布，避免放大后互相压到 */
+          /* nature mode 整体等比放大：把放大后的半宽交给 fitToCanvas，让它自己缩 hFactor 收进画布，避免放大后互相压到 */
           const penBoost = (mode === 'nature') ? NATURE_PEN_BOOST : 1;
           const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, (w0 * penBoost) / 2, CITY_CELL_HALF);
           const sxzT = Math.max(0.001, (w0 * penBoost * fit.hFactor) / p.rawW);
@@ -2067,8 +1902,7 @@
               if (PEN_COLOR_MODE === 'unified') {
                 if (mm.color && mm.color.setRGB) mm.color.setRGB(ec.r, ec.g, ec.b);
               } else if (mm.color && mm.color.setRGB) {
-                /* 保留 7 色 + 辐射链路，但往自身亮度拉 22%：
-                   绘制物贴着色盘本色会显得像塑料霓虹，略收一点更融进城市 */
+                /* 保留 7 色 + 辐射链路，但往自身亮度拉 22%：绘制物贴着色盘本色会显得像塑料霓虹，略收一点更融进城市 */
                 const luma = 0.2126 * pcol[0] + 0.7152 * pcol[1] + 0.0722 * pcol[2];
                 const DR = pcol[0] + (luma - pcol[0]) * 0.22;
                 const DG = pcol[1] + (luma - pcol[1]) * 0.22;
@@ -2101,11 +1935,7 @@
         }
       }
 
-      /* ==========================================================
-         城市绿化：Nature Kit
-         Nature Kit 的树约 1.7 单位高，和 City Kit 建筑（1.3–2.9）比例一致，
-         不需要缩放（车辆才需要缩到 0.16）。
-         ========================================================== */
+      /* 城市绿化：Nature Kit；Nature Kit 的树约 1.7 单位高，和 City Kit 建筑（1.3–2.9）比例一致，不需要缩放（车辆才需要缩到 0.16）。 */
       const NAT_TREES = [
         'tree_default', 'tree_simple', 'tree_thin', 'tree_oak', 'tree_tall',
         'tree_fat', 'tree_detailed', 'tree_blocks', 'tree_cone',
@@ -2118,23 +1948,8 @@
       const NAT_FLOWER = ['flower_purpleA', 'flower_redA', 'flower_yellowA',
         'flower_redB', 'flower_purpleB', 'flower_yellowB'];
 
-      /* ==========================================================
-         行道树：沿道路两侧等间距排列
-         路宽 1.0，树心距路中线 0.66 —— 恰好落在路面边缘外，
-         建筑已缩到 0.68~0.84 倍，腾出 0.31 空隙，不会穿模。
-         用 InstancedMesh，96 棵只占 4 个 draw call。
-         ========================================================== */
-      /* ==========================================================
-         Vegetation colour unification
-         The Kenney Nature Kit models carry NO texture at all -- their colour lives in
-         material.color (the glTF baseColorFactor). Those greens are a bright teal
-         (grass 0.17/0.85/0.72, leafsGreen 0.16/0.79/0.67) while the ground uses the
-         olive #7EA24F, and two greens fighting each other is what makes the lawn read
-         as messy. So the three vegetation materials get their hue and saturation
-         normalised into one olive-green family, with lightness compressed so bright
-         teal foliage stops popping out of the ground tone.
-         Wood, dirt, stone, water and flower petals are left completely alone.
-         ========================================================== */
+      /* 行道树：沿道路两侧等间距排列；路宽 1.0，树心距路中线 0.66 —— 恰好落在路面边缘外，建筑已缩到 0.68~0.84 倍，腾出 0.31 空隙，不会穿模。 */
+      /* Vegetation colour unification；The Kenney Nature Kit models carry NO texture at all -- their */
       const VEG_HUE = VEG_HUE_P;    /* ?veghue  默认 0.238 ≈ 86°，与地面 #7EA24F 一致 */
       const VEG_HUE_K = 0.06;         /* only 6% of the original teal offset survives */
       const VEG_SAT = VEG_SAT_P;    /* ?vegsat  默认 0.34，与地面同量级 */
@@ -2218,16 +2033,7 @@
         mat.needsUpdate = true;
       }
 
-      /* ==========================================================
-         Nature Kit 材质归一化
-         Kenney 的 glTF 全部写死 metallicFactor = 1.0，而这套场景
-         scene.environment = null、envMapIntensity = 0。
-         金属度 1 又没有环境可反射时，漫反射项被完全乘掉，只剩直射光镜面高光，
-         表面就会发黑 —— 上面 gltfParts() 的注释也写过同一个坑。
-         原先 gltfParts / 背景装饰物 / 绘制区 pen 三处各自做过修正，
-         只有 buildNature 的克隆路径漏了，导致公园树明显比行道树暗。
-         统一收敛到这里，以后新增加载路径直接调用即可。
-         ========================================================== */
+      /* Nature Kit 材质归一化；Kenney 的 glTF 全部写死 metallicFactor = 1.0，而这套场景 */
       function normalizeNatureMat(mat) {
         if (!mat) return;
         if (Array.isArray(mat)) {
@@ -2246,12 +2052,7 @@
 
 
 
-      /* ----------------------------------------------------------
-         City-day footprint registry + clearance test
-         Every building on the grid records a conservative square footprint (Kenney
-         buildings are ~1x1 units before scaling).  Trees test against it, which is
-         what stops them growing out of walls and roofs.
-         ---------------------------------------------------------- */
+      /* City-day footprint registry + clearance test；Every building on the grid records a conservative */
       const CITY_BLOCKS = [];
 
       function cityBlocked(x, z, r) {
@@ -2269,15 +2070,13 @@
         const pts = [];
         let skipped = 0;
 
-        /* thinned: every other cell, one alternating kerb, and never inside a
-           building footprint (that used to make trees sprout from walls and roofs) */
+        /* thinned: every other cell, one alternating kerb, and never inside a */
         let ti = 0;
         for (const L of LINES) {
           for (let k = GRID_LO; k <= GRID_HI; k += 2) {
             const t = (k + 0.5) * GS;
             const sd = ((Math.round(L / GS) + k) % 2 === 0) ? 1 : -1;
-            /* slide along the kerb: lamps and poles stand exactly at t, so a tree at
-               t would grow straight through the post (they were only 0.15 apart) */
+            /* slide along the kerb: lamps and poles stand exactly at t, so a tree at */
             const off2 = ((ti++ % 2) === 0) ? 0.95 : -0.95;
             const c1 = [L + sd * OFF, t + off2];
             const c2 = [t + off2, L + sd * OFF];
@@ -2308,14 +2107,7 @@
         console.info('[street] ' + pts.length + ' trees (blocked ' + skipped + ')');
       }
 
-      /* ==========================================================
-         Vegetation wind sway
-         A vertex-shader bend injected through onBeforeCompile. Works for cloned
-         meshes and for InstancedMesh (the phase comes from the instance matrix
-         translation, so every plant sways out of step). The amplitude is a fraction
-         of the model's own height, so grass and trees move consistently.
-         Zero extra draw calls.
-         ========================================================== */
+      /* Vegetation wind sway；A vertex-shader bend injected through onBeforeCompile. Works for cloned */
       const VEG_U = { time: { value: 0 }, wind: { value: 0.25 } };
 
       function vegGeoHeight(geo) {
@@ -2394,8 +2186,7 @@
             m.position.set(x, 0.013, z);
             m.rotation.y = rotY || 0;
             if (sc) m.scale.setScalar(sc);
-            /* 材质处理收敛到一处：清零金属度（否则无环境可反射会发黑）→
-               统一改色 → 挂上摆动。原先这里有两段重复的处理，已合并。 */
+            /* 材质处理收敛到一处：清零金属度（否则无环境可反射会发黑）→；统一改色 → 挂上摆动。 */
             m.traverse(c => {
               if (!c.isMesh) return;
               c.castShadow = !!shadow;
@@ -2446,10 +2237,7 @@
         });
       }
 
-      /* ==========================================================
-         道路细节：路灯 / 红绿灯 / 路牌 / 电线杆
-         全部 clone 原型，共享几何体与材质
-         ========================================================== */
+      /* 道路细节：路灯 / 红绿灯 / 路牌 / 电线杆；全部 clone 原型，共享几何体与材质 */
       function buildRoadDetails(loader) {
         const FILES = {
           light: 'light-square.glb',
@@ -2524,12 +2312,10 @@
         });
       }
 
-      /* ==========================================================
-         车辆：沿道路两侧摆放
+      /* 车辆：沿道路两侧摆放
          注意：Kenney Car Kit 的车身长约 2.55 单位，而 City Kit 的路宽只有
          1 单位 —— 直接放会大得离谱。缩到 0.16 倍才和城市比例一致。
-         车的长轴是 Z，所以纵向道路 rotY=0，横向道路 rotY=±π/2。
-         ========================================================== */
+         车的长轴是 Z，所以纵向道路 rotY=0，横向道路 rotY=±π/2。 */
       const CAR_SCALE = 0.16;
       const CAR_POOL = [
         'sedan', 'sedan-sports', 'suv', 'suv-luxury', 'hatchback-sports',
@@ -2591,21 +2377,12 @@
         });
       }
 
-      /* ==========================================================
-         自然风：Nature Kit 草地 + 绘制
-         草地 = ground_grass.glb（1×1 平铺瓦片）实例化铺满
-         绘制 = 6 棵树从地面长出来，音频驱动高度与朝向
-         ========================================================== */
+      /* 自然风：Nature Kit 草地 + 绘制；草地 = ground_grass.glb（1×1 平铺瓦片）实例化铺满；绘制 = 6 棵树从地面长出来，音频驱动高度与朝向 */
       const grassGroup = new THREE.Group();
       grassGroup.visible = false;
       root.add(grassGroup);
 
-      /* ==========================================================
-         自然风地表草地
-         Nature Kit 里没有草地贴图（ground_grass 是纯平纯色四边形），
-         纯色大地看起来像塑料 —— 这里用 Canvas 程序化生成一张斑驳草地贴图。
-         两层频率：大块色斑（明暗起伏）+ 细碎草点（近处长草感）
-         ========================================================== */
+      /* 自然风地表草地；Nature Kit 里没有草地贴图（ground_grass 是纯平纯色四边形），纯色大地看起来像塑料 —— 这里用 Canvas 程序化生成一张斑驳草地贴图。 */
       const GRASS_BASE = '#7EA24F';   // Canvas 填充用（CSS 字符串）
       const GRASS_BASE_HEX = 0x7EA24F;    // 同一颜色的数值形式（材质兜底用）
       let grassMat = null;
@@ -2622,9 +2399,7 @@
           g.fillStyle = GRASS_BASE;
           g.fillRect(0, 0, S, S);
 
-          /* 大块色斑 —— 低频，让地面有明暗起伏
-             关键：每个色块在 9 个偏移位置各画一次（±S），否则贴到图边的色块会被切断，
-             平铺时形成肉眼可见的方格接缝（这就是之前地面像棋盘格的原因）。 */
+          /* 大块色斑 —— 低频，让地面有明暗起伏；关键：每个色块在 9 个偏移位置各画一次（±S），否则贴到图边的色块会被切断，平铺时形成肉眼可见的方格接缝（这就是之前地面像棋盘格的原因）。 */
           for (let i = 0; i < 110; i++) {
             const x = Math.random() * S, y = Math.random() * S;
             const w = 16 + Math.random() * 48, h = 16 + Math.random() * 48;
@@ -2723,14 +2498,7 @@
       const NATURE_PENS = [];
       let natureReady = false;
 
-      /* ==========================================================
-         GLTF 多部件实例化
-         Nature Kit 的树有 2~3 个 primitive（树干 woodBark / 树冠 leafsGreen），
-         GLTFLoader 会拆成多个 Mesh。若只取第一个 Mesh 的几何体，
-         会只剩树干或只剩树冠；且 node 上的 T=[0,-0.05,0] 偏移也会丢失。
-         正确做法：每个部件单独一个 InstancedMesh，共享同一批实例矩阵，
-         并把节点世界变换烘焙进几何体。
-         ========================================================== */
+      /* GLTF 多部件实例化；Nature Kit 的树有 2~3 个 primitive（树干 woodBark / 树冠 leafsGreen），GLTFLoader 会拆成多个 Mesh。 */
       function gltfParts(scene) {
         scene.updateMatrixWorld(true);
         const parts = [];
@@ -2739,10 +2507,7 @@
           if (!o.isMesh) return;
           const geo = o.geometry.clone();
           geo.applyMatrix4(o.matrixWorld);     // 烘焙节点变换（含 -0.05 偏移）
-          /* Kenney Nature Kit 的 glTF 全部写着 metallicFactor=1 却没有金属度贴图。
-             纯金属没有漫反射项，而本场景 scene.environment = null，
-             结果只剩一点点高光 —— 草地/树木会明显发暗，和 PIX.* 材质的地面对不上。
-             低多边形风格本来就该是非金属，这里统一归零。 */
+          /* Kenney Nature Kit 的 glTF 全部写着 metallicFactor=1 却没有金属度贴图。 */
           if (o.material && o.material.metalness !== undefined && o.material.metalness > 0.5) {
             o.material.metalness = 0.0;
             o.material.roughness = 1.0;
@@ -2815,8 +2580,7 @@
             m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
             const mats = [];
             const clipPlane = attachLayerClip(m, mats);
-            /* 绘制区的树 pen 也随风摆动（房屋不摆），
-               必须放在 attachLayerClip 之后，因为它会克隆材质 */
+            /* 绘制区的树 pen 也随风摆动（房屋不摆），必须放在 attachLayerClip 之后，因为它会克隆材质 */
             if (!isHouse) m.traverse(o => { if (o.isMesh) { vegRecolor(o.material); vegSwayMesh(o); } });
             const wrap = new THREE.Group();
             wrap.position.set(slot.x, 0, slot.z);
@@ -2838,10 +2602,7 @@
         console.info('[自然] 草地材质 + ' + NATURE_PEN_SLOTS.length + ' 个绘制槽位');
       }
 
-      /* ==========================================================
-         自然风远景：森林带（3 圈实例化）+ 山峰剪影（2 圈）+ 近景点缀
-         全部用 InstancedMesh / clone，控制 draw call
-         ========================================================== */
+      /* 自然风远景：森林带（3 圈实例化）+ 山峰剪影（2 圈）+ 近景点缀；全部用 InstancedMesh / clone，控制 draw call */
       const NATURE_BG_TREES = {
         near: 'tree_oak',
         mid: 'tree_pineTallA',
@@ -2891,10 +2652,7 @@
         natureBgGroup.add(im);
       }
 
-      /* ==========================================================
-         郊区房舍背景：两圈环形排布，正面朝向圆心（即朝向相机）
-         21 种房屋按模型分组实例化，每栋只占 1 个 draw call 组
-         ========================================================== */
+      /* 郊区房舍背景：两圈环形排布，正面朝向圆心（即朝向相机）；21 种房屋按模型分组实例化，每栋只占 1 个 draw call 组 */
       const SUBURB_HOUSES = [
         'building-type-a', 'building-type-b', 'building-type-c', 'building-type-d',
         'building-type-e', 'building-type-f', 'building-type-g', 'building-type-h',
@@ -2914,10 +2672,7 @@
       /* 围栏三种轮换 */
       const SUBURB_FENCES = ['fence-1x4', 'fence-1x3', 'fence-low'];
 
-      /* ==========================================================
-         郊区村庄：4 个互不相连的聚落，每个沿一条小径两侧布置房屋
-         局部坐标 u = 沿径向（小径方向），v = 横向（房屋左右）
-         ========================================================== */
+      /* 郊区村庄：4 个互不相连的聚落，每个沿一条小径两侧布置房屋；局部坐标 u = 沿径向（小径方向），v = 横向（房屋左右） */
       const VILLAGES = [
         { a: 0.05, R: 22.0 },    // 村A  正前
         { a: 0.60, R: 27.0 },    // 村B  前右
@@ -3050,10 +2805,7 @@
           ' 段 + 小树 ' + (treeN + scat.length) + ' 棵');
       }
 
-      /* ==========================================================
-         自然风草地植被：草丛 / 野花 / 灌木 大面积散布
-         全部 InstancedMesh，每个模型 1~2 个 draw call
-         ========================================================== */
+      /* 自然风草地植被：草丛 / 野花 / 灌木 大面积散布；全部 InstancedMesh，每个模型 1~2 个 draw call */
       const NATURE_VEG = [
         /* ground cover stays close to the canvas */
         { model: 'grass', count: 150, sMin: 0.9, sMax: 1.9, seed: 1.1, rMin: 3.5, rMax: 11.0 },
@@ -3095,8 +2847,7 @@
           model: 'flower_yellowB', count: 40, sMin: 0.75, sMax: 1.45, seed: 27.7,
           rMin: 3.6, rMax: 10.5, layout: 'forest', patchR: 1.6, perGrove: 7
         },
-        /* extra trees: pushed out to a far belt so they frame the view instead of
-           crowding the canvas */
+        /* extra trees: pushed out to a far belt so they frame the view instead of；crowding the canvas */
         { model: 'tree_default', count: 42, sMin: 1.10, sMax: 1.95, seed: 8.3, rMin: 9.0, rMax: 30.0, layout: 'forest' },
         { model: 'tree_pineTallA', count: 30, sMin: 1.15, sMax: 2.05, seed: 9.7, rMin: 12.0, rMax: 34.0, layout: 'forest' },
         { model: 'tree_oak', count: 36, sMin: 1.10, sMax: 1.90, seed: 11.3, rMin: 10.0, rMax: 32.0, layout: 'forest' },
@@ -3113,13 +2864,7 @@
           }
           return false;
         };
-        /* ----------------------------------------------------------
-           Natural forest layout
-           A handful of irregular groves with clearings between them, plus a few
-           lone trees. Grove centres sit at random angles and random radii (never on
-           a ring); each grove has its own radius and density weight, and the trees
-           inside it are gaussian-scattered around the centre.
-           ---------------------------------------------------------- */
+        /* Natural forest layout；A handful of irregular groves with clearings between them, plus a few */
         const makeForestPoints = (count, seed, rMin, rMax, patchR, perGrove) => {
           const pts = [];
           const groves = Math.max(3, Math.round(count / (perGrove || 11)));
@@ -3127,8 +2872,7 @@
           let totalW = 0;
           for (let g = 0; g < groves; g++) {
             const ga = h1(g * 7.13 + seed) * Math.PI * 2;
-            /* stagger the groves from near to far so the forest has depth
-               instead of all clusters landing on the same distance ring */
+            /* stagger the groves from near to far so the forest has depth */
             const gT = Math.min(1, ((g + 0.5) / groves) * (0.55 + h1(g * 3.71 + seed * 1.7) * 0.85));
             const gr = rMin + gT * (rMax - rMin);
             const w = 0.55 + h1(g * 9.31 + seed) * 0.95;
@@ -3167,13 +2911,7 @@
           return pts;
         };
 
-        /* ----------------------------------------------------------
-           Grass bands covering the whole background
-           Three extra rings of grass, each with a larger scale so the tufts still
-           read at distance. Counts fall off with radius because the area grows as
-           r^2 while the pixels shrink.
-           ?grassfar 控制最外带半径；?grassd 统一缩放所有草丛数量。
-           ---------------------------------------------------------- */
+        /* Grass bands covering the whole background；Three extra rings of grass, each with a larger scale */
         const GRASS_BANDS = [
           { rMin: 14.5, rMax: 26.0, sc: 1.45, n: 1.00, seed: 31.1 },   /* 起点避开近景草丛 */
           { rMin: 26.0, rMax: 50.0, sc: 2.20, n: 0.75, seed: 37.7 },
@@ -3188,8 +2926,7 @@
           for (const G of GRASS_SPREAD) {
             BAND_VEG.push({
               model: G[0],
-              /* 注意：这里【不】乘 GRASS_DENS —— 下面的统一循环会乘一次，
-                 两边都乘会让远景草丛的量变成 grassd 的平方 */
+              /* 注意：这里【不】乘 GRASS_DENS —— 下面的统一循环会乘一次，两边都乘会让远景草丛的量变成 grassd 的平方 */
               count: Math.max(10, Math.round(G[1] * B.n)),
               sMin: 0.70 * B.sc, sMax: 1.50 * B.sc,
               seed: B.seed + G[1] * 0.37,
@@ -3240,13 +2977,7 @@
         }
       }
 
-      /* ==========================================================
-         Nature mode: layered mountain-ridge silhouettes
-         Each layer is a vertical band wrapped around the scene whose top edge is a
-         smooth 3-octave sine ridge. Unlit (MeshBasicMaterial) so it reads as a flat
-         cut-out, with fog for aerial perspective: near ridges stay dark, far ones
-         wash out, and in mist they dissolve entirely.
-         ========================================================== */
+      /* Nature mode: layered mountain-ridge silhouettes；Each layer is a vertical band wrapped around */
       function buildNatureRidge() {
         const layers = [
           { r: 100, hA: 5.5, hB: 11.0, seg: 168, col: 0x46514D, seed: 2.1 },
@@ -3287,12 +3018,7 @@
         console.info('[nature] ridge layers: ' + layers.length);
       }
 
-      /* ==========================================================
-         Volumetric light shafts
-         Additive billboards standing behind the near ridge, clustered around the
-         sun's azimuth. They are only switched on by the weather update (strong in
-         mist, faint when clear, off in a storm).
-         ========================================================== */
+      /* Volumetric light shafts；Additive billboards standing behind the near ridge, clustered around */
       const GODRAY_N = 9;
       let godRayGroup = null, godRayK = 0;
 
@@ -3373,13 +3099,7 @@
         }
       }
 
-      /* ==========================================================
-         Large-scale ground mottling
-         The ground tile repeats every 5 units: fine up close, but far away it reads
-         as a regular grid. This overlay repeats only 3 times across the whole
-         240-unit ground, laying down big soft patches of dry / darker grass so the
-         far field looks grazed instead of uniform. Nature mode only.
-         ========================================================== */
+      /* Large-scale ground mottling；The ground tile repeats every 5 units: fine up close, but far away */
       function makeGrassPatchTexture() {
         const S = 512;
         const cv = document.createElement('canvas');
@@ -3425,13 +3145,7 @@
         console.info('[nature] grass ground overlay');
       }
 
-      /* ==========================================================
-         雪地覆盖层
-         冬季只把草材质 color 提亮是不够的 —— 那只是"变亮的绿"。
-         这里再铺一张程序化雪地贴图（近白 + 淡蓝阴影 + 细雪点），
-         用不透明度跟随 SEASON.winter 渐入，地面才是真的变白。
-         与斑驳层同构：240×240 平面，y 稍高、renderOrder 更大。
-         ========================================================== */
+      /* 雪地覆盖层；冬季只把草材质 color 提亮是不够的 —— 那只是"变亮的绿"。 */
       let snowGround = null;
 
       function makeSnowGroundTexture() {
@@ -3440,10 +3154,7 @@
         cv.width = S; cv.height = S;
         const g = cv.getContext('2d');
         if (!g) return null;
-        /* 底：近白雪，略偏冷。
-           原先 #EEF4FB 已接近纯白，白天受光后容易整片夹到 1、丢掉雪堆起伏；
-           这里压到 #DEE8F5（约 -6% 亮度）留出高光余量，
-           仍是明显的雪白，但能看出雪面起伏而不是一块白纸。 */
+        /* 底：近白雪，略偏冷。 */
         g.fillStyle = '#DEE8F5';
         g.fillRect(0, 0, S, S);
         /* 柔和的雪堆阴影（淡蓝），九宫格重复保证无缝 */
@@ -3485,9 +3196,7 @@
         if (snowGround) return;
         const tex = makeSnowGroundTexture();
         if (!tex) return;
-        /* 中间挖掉一块略大于画布框的方洞：雪铺满大地，但绘制区保持干净。
-           ShapeGeometry 的 UV 直接取顶点坐标（单位：世界单位），
-           所以 repeat 要按「240 单位里铺 3 次」换算成 3/240。 */
+        /* 中间挖掉一块略大于画布框的方洞：雪铺满大地，但绘制区保持干净。 */
         const HALF = 120;
         const hole = CANVAS_FRAME * 0.5 + 0.12;
         const shape = new THREE.Shape();
@@ -3567,8 +3276,7 @@
                 o.receiveShadow = true;
                 if (o.material) {
                   o.material.envMapIntensity = 0;
-                  /* 这条路径独立加载 GLB，材质是全新实例，必须单独改色，
-                     否则这 26 个近景草丛/灌木会保留 Kenney 的青绿原色 */
+                  /* 这条路径独立加载 GLB，材质是全新实例，必须单独改色，否则这 26 个近景草丛/灌木会保留 Kenney 的青绿原色 */
                   vegRecolor(o.material);
                   if (o.material.metalness !== undefined && o.material.metalness > 0.5) {
                     o.material.metalness = 0.0;
@@ -3637,8 +3345,7 @@
           p.wrap.position.set(fit.x, 0, fit.z);
           p.wrap.scale.set(sxz, sy, sxz);
 
-          /* 自然风：树冠随音乐情绪变色（树干/房屋保持自然本色），
-             再叠一层极轻的自发光做"呼吸"。 */
+          /* 自然风：树冠随音乐情绪变色（树干/房屋保持自然本色），再叠一层极轻的自发光做"呼吸"。 */
           if (p.mats) {
             const ec = emotionColor();
             const glowK = MOOD_GLOW * 0.7 * (0.015 + 0.05 * AVG.loud);
@@ -3683,10 +3390,7 @@
         }
       }
 
-      /* ==========================================================
-         工业区设施：烟囱 / 储罐 / 集装箱 / 风车
-         放在工业厂房旁边（不是每个厂房都放，约一半）
-         ========================================================== */
+      /* 工业区设施：烟囱 / 储罐 / 集装箱 / 风车；放在工业厂房旁边（不是每个厂房都放，约一半） */
       const IND_PROPS = [
         ['chimney-large', 0.62], ['chimney-medium', 0.55], ['chimney-basic', 0.60], ['chimney-small', 0.66],
         ['detail-tank-large', 0.55], ['detail-tank', 0.60], ['water-tower', 0.62],
@@ -3723,14 +3427,12 @@
         console.info('[工业设施] ' + cnt + ' 个（烟囱/储罐/集装箱/风车）');
       }
 
-      /* ==========================================================
-         共享材质：同一个 Kenney 包里「渲染参数相同」的材质只保留一份
+      /* 共享材质：同一个 Kenney 包里「渲染参数相同」的材质只保留一份
          原来每栋楼都是 GLTFLoader 独立加载 -> 每栋都有自己的材质，
          而且 colormap.png 也会被重复解码一份（512x512x4 ≈ 1MB/份），
          154 栋 ≈ 190 份材质 + 190 份贴图 ≈ 近 200MB 显存浪费。
          合并后：每包 1~2 份材质 + 1 份贴图。
-         注意：背景建筑的模型 / 位置 / 分区完全不变，只换材质引用。
-         ========================================================== */
+         注意：背景建筑的模型 / 位置 / 分区完全不变，只换材质引用。 */
       const SHARED_MAT = new Map();
 
       function matSignature(pack, m) {
@@ -3770,11 +3472,7 @@
         });
       }
 
-      /* ==========================================================
-         鲜明色盘：7 个高饱和色（暖 -> 冷排列）
-         每绘制一栋新建筑，取色盘一色，并把它辐射给周边背景建筑。
-         色盘整体随实时音色在暖端/冷端插值，并按噪声程度提高饱和度。
-         ========================================================== */
+      /* 鲜明色盘：7 个高饱和色（暖 -> 冷排列）；每绘制一栋新建筑，取色盘一色，并把它辐射给周边背景建筑。 */
       const PAL_N = 7;
       /* palette saturation scale: 1.0 = original, smaller = softer. */
       const PAL_SAT = 0.70;
@@ -3809,8 +3507,7 @@
         return m;
       }
 
-      /* Per-mesh palette material: each mesh keeps its own colour so the ripple can
-         fade instead of hard-swapping to a shared slot material. */
+      /* Per-mesh palette material: each mesh keeps its own colour so the ripple can */
       function paletteMaterialForMesh(o, pack, k) {
         let m = o.userData.palMat;
         if (!m) {
@@ -3945,8 +3642,7 @@
                 + (h1(idx * 5.9 + n * 1.1) - 0.5) * 0.14;
               const sc = Z.sc[0] + h1(idx * 4.4 + n * 2.7) * (Z.sc[1] - Z.sc[0]);
 
-              /* conservative footprint recorded synchronously so the street trees
-                 placed later can test against it */
+              /* conservative footprint recorded synchronously so the street trees */
               CITY_BLOCKS.push({ x: bx, z: bz, hx: 0.62 * sc, hz: 0.62 * sc });
 
               loader.loadAsync(basePath + name + '.glb').then(g => {
@@ -4048,8 +3744,7 @@
         skylineGroup.visible = (mode === 'city');
         buildRoadDetails(loader);
         buildCars(loader);
-        /* Street furniture occupies the kerb as well. Register it synchronously (the
-           road-detail meshes load asynchronously) so the trees can dodge it. */
+        /* Street furniture occupies the kerb as well. Register it synchronously (the */
         (function registerRoadFurniture() {
           const R = 0.24;
           for (const L of ROAD_LINES) {
@@ -4114,9 +3809,7 @@
         renderer.toneMappingExposure = exposureBase * expMul;
       }
 
-      /* ==========================================================
-         10. 交互
-         ========================================================== */
+      /* 10. 交互 */
       const pointers = new Map();
       const pinch = { d: 0, dist: 0 };
       let panMode = false;
@@ -4207,9 +3900,7 @@
         if (used) e.preventDefault();
       });
 
-      /* ==========================================================
-         11. 尺寸
-         ========================================================== */
+      /* 11. 尺寸 */
       let pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
       let adaptive = true;
       let warmup = 40;
@@ -4217,8 +3908,7 @@
       let emaDt = 0.016;
       let lastResizeAt = 0;
 
-      /* 这些必须在 layout() 之前声明：layout() 会读 composer，
-         而 applyQuality() 在模块顶层就会调 layout()。 */
+      /* 这些必须在 layout() 之前声明：layout() 会读 composer，而 applyQuality() 在模块顶层就会调 layout()。 */
       let ssaoOn = true, composer = null, ssaoPass = null, outputPass = null;
 
       function layout() {
@@ -4241,9 +3931,7 @@
         _resizeTimer = setTimeout(() => { layout(); warmup = 30; }, 90);
       });
 
-      /* ==========================================================
-         12. 主循环
-         ========================================================== */
+      /* 12. 主循环 */
       const elFps = document.getElementById('v-fps');
       const elMs = document.getElementById('v-ms');
       const elRes = document.getElementById('v-res');
@@ -4255,9 +3943,7 @@
       const elMoodT = document.getElementById('v-mood-t');
       const elMoodBar = document.getElementById('v-mood-bar');
 
-      /* ---- HUD 情绪读数 ----
-         两轴各 4 格：亮↔暗 / 重↔轻，末尾给强度词。
-         词条需要连续保持 0.5s 才替换，避免在阈值附近来回抖动刷屏。 */
+      /* ---- HUD 情绪读数 ----；两轴各 4 格：亮↔暗 / 重↔轻，末尾给强度词。；词条需要连续保持 0.5s 才替换，避免在阈值附近来回抖动刷屏。 */
       let moodWord = '', moodCand = '', moodCandT = 0, moodBarStr = '';
 
       function moodLabel(bright, weight, loud) {
@@ -4300,10 +3986,7 @@
       let t0 = performance.now();
       let acc = 0, frames = 0, fps = 0, msAvg = 0;
 
-      /* ratio = 渲染倍率（相对 CSS 像素），可以 >1 做超采样 SSAA：
-         1.0 = 原生；2.0 = 每轴 2 倍 = 4 倍像素，边缘最干净但最吃显卡。
-         注：旧版用 Math.min(q.ratio, devicePixelRatio, 2) 封顶，
-         1x 屏幕上永远只能到 1.0，高档档位形同虚设。 */
+      /* ratio = 渲染倍率（相对 CSS 像素），可以 >1 做超采样 SSAA：1.0 = 原生；2.0 = 每轴 2 倍 = 4 倍像素，边缘最干净但最吃显卡。 */
       const QUALITY = [
         { ratio: 2.5, shadow: 2048, name: '极致' },
         { ratio: 2.0, shadow: 2048, name: '高' },
@@ -4316,8 +3999,7 @@
 
       function applyQuality() {
         const q = QUALITY[qIdx];
-        /* 旧版受 devicePixelRatio 封顶，1x 屏上永远只能 1.0。
-           新版直接按档位，允许 >1 做超采样。 */
+        /* ；新版直接按档位，允许 >1 做超采样。 */
         pixelRatio = Math.min(q.ratio, RES_MAX);
         sun.shadow.mapSize.set(q.shadow, q.shadow);
         if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
@@ -4361,8 +4043,7 @@
         const wantNightCam = (nightOn && mode === 'city') ? 1 : 0;
         camNightBoost += (wantNightCam - camNightBoost) * Math.min(1, drawDt * 1.8);
         if (camNightBoost < 0.0005) camNightBoost = 0;
-        /* when focusing the drawing area, suppress most of the night pull-back
-           so F really does give a close-up */
+        /* when focusing the drawing area, suppress most of the night pull-back */
         camFocusBlend += ((camFocused ? 1 : 0) - camFocusBlend) * Math.min(1, drawDt * 3.2);
         const nightK = camNightBoost * (1 - 0.85 * camFocusBlend);
         const distMul = 1 + NIGHT_DIST_MUL * nightK;
@@ -4436,9 +4117,7 @@
         requestAnimationFrame(drawScene);
       }
 
-      /* ==========================================================
-         12.5 模式切换
-         ========================================================== */
+      /* 12.5 模式切换 */
       function applyModeMaterials() {
         /* 城市风：灰色铺装地表；自然风：与草地瓦片完全相同的材质 */
         if (typeof ground !== 'undefined') {
@@ -4450,13 +4129,7 @@
         }
       }
 
-      /* ==========================================================
-         自然风：基调 -> 天气 / 环境
-         不改任何模型颜色，只改「天空 / 雾 / 光照 / 雨 / 风」。
-         四个角 晴 / 风 / 雾 / 雷雨，按 bright x tonal 双线性插值，
-         再由 weight(轻重) 加厚雾层、energy(能量) 加强雨风。
-         全部程序化，不需要额外贴图资源。
-         ========================================================== */
+      /* 自然风：基调 -> 天气 / 环境；不改任何模型颜色，只改「天空 / 雾 / 光照 / 雨 / 风」。 */
       const WX_CORNERS = {
         /* bright 低，tonal 低 -> 雷雨 */
         storm: { fog: 0x6B7076, near: 16, far: 105, sun: 0.22, hemi: 0.80, fill: 0.22, expo: 0.82, sky: 1.05, rain: 1.00, wind: 0.95, sunCol: 0xA6B2BE },
@@ -4584,11 +4257,7 @@
         rain.geometry.attributes.position.needsUpdate = true;
       }
 
-      /* ==========================================================
-         冬季飘雪
-         与雨系统同构，但雪花慢、大、圆，且带横向飘移。
-         由 SEASON.winter 驱动（音乐明亮段自动渐入，或 ?season=winter 强制）。
-         ========================================================== */
+      /* 冬季飘雪；与雨系统同构，但雪花慢、大、圆，且带横向飘移。 */
       let snow = null, snowAmt = 0;
       const SNOW_N = 700, SNOW_R = 20, SNOW_H = 15;
       const SNOW_PH = new Float32Array(SNOW_N);
@@ -4788,13 +4457,7 @@
         scene.backgroundIntensity = SKY_BG * WX.sky;
 
         /* ---- 积水：雨越大地面越湿 ---- */
-        /* ==========================================================
-           季节轴
-           同一条情绪轴分出两个季节：
-             u < 0（重低音 / 暗） -> 秋：红叶
-             u > 0（明亮 / 轻）   -> 冬：飘雪 + 树冠发白
-           也可用 ?season=autumn|winter|off 强制，默认 auto。
-           ========================================================== */
+        /* 季节轴；同一条情绪轴分出两个季节：u < 0（重低音 / 暗） -> 秋：红叶；u > 0（明亮 / 轻）   -> 冬：飘雪 + 树冠发白 */
         SEASON.time += dt;
         let tA = 0, tW = 0;
         if (SEASON_MODE === 'autumn') { tA = 1; }
@@ -4874,11 +4537,7 @@
         return t >= 0.5 ? '晴' : '大风';
       }
 
-      /* ==========================================================
-         生态转换（自然风）：草地 <-> 沙漠 + 花丛/仙人掌渐生
-         基调 明亮+谐 -> 繁花盛开；低频重+暗 -> 沙漠化
-         地面用「草/沙」两层 canvas 按 arid 混合，只重绘贴图不换材质
-         ========================================================== */
+      /* 生态转换（自然风）：草地 <-> 沙漠 + 花丛/仙人掌渐生；基调 明亮+谐 -> 繁花盛开；低频重+暗 -> 沙漠化 */
       const BIO = { arid: 0, bloom: 0 };
 
       function biomeTargets() {
@@ -5056,14 +4715,7 @@
         updateScatter(SCATTERS[4], BIO.arid);
       }
 
-      /* ==========================================================
-         城市夜景：建筑自发光 + 霓虹随情绪变化
-         · 用 colormap 当 emissiveMap -> 亮的地方（窗户）发光强、暗墙面几乎不亮
-         · 三套霓虹调色板：
-             轻快  (bright 高)       -> 浅色系，中速轻跳
-             重型  (暗+噪+高能)      -> 鲜艳色，快速闪烁
-             伤感  (暗+谐+低能)      -> 冷色，缓慢起伏
-         ========================================================== */
+      /* 城市夜景：建筑自发光 + 霓虹随情绪变化；· 用 colormap 当 emissiveMap -> 亮的地方（窗户）发光强、暗墙面几乎不亮 */
       let nightOn = false;
       const NIGHT = { t: 0, applied: false, mood: '', time: 0 };
 
@@ -5076,19 +4728,8 @@
 
       const NIGHT_MAT = new Map();      /* pack|sig|slot -> 材质 */
 
-      /* ==========================================================
-         Kenney window mask
-         Kenney's colormap has light-blue windows on grey walls. Build a mask
-         (white = window, black = wall) once per colormap texture so emissiveMap
-         can light ONLY the windows.
-         ========================================================== */
-      /* ==========================================================
-         Kenney night map
-         Kenney buildings all share the same rotation, so one model face maps to a
-         bright/white region of the colormap -> that face is always white no matter
-         where the camera is. Bake a darkened copy that compresses highlights and
-         use it as the diffuse map.
-         ========================================================== */
+      /* Kenney window mask；Kenney's colormap has light-blue windows on grey walls. Build a mask */
+      /* Kenney night map；Kenney buildings all share the same rotation, so one model face maps to a */
       const NIGHT_MAP = new Map();
       let nightMapCount = 0;
 
@@ -5130,8 +4771,7 @@
           if (tex.offset && ntex.offset && ntex.offset.copy) {
             try { ntex.offset.copy(tex.offset); } catch (e) { }
           }
-          /* glTF textures have flipY = false; a fresh CanvasTexture defaults to true.
-             Without copying this the map is sampled upside-down. */
+          /* glTF textures have flipY = false; a fresh CanvasTexture defaults to true. */
           if (tex.flipY !== undefined) ntex.flipY = tex.flipY;
           if (tex.wrapS !== undefined) ntex.wrapS = tex.wrapS;
           if (tex.wrapT !== undefined) ntex.wrapT = tex.wrapT;
@@ -5191,8 +4831,7 @@
             try { mk.repeat.copy(tex.repeat); } catch (e) { }
           }
           if (tex.offset && mk.offset && mk.offset.copy) { try { mk.offset.copy(tex.offset); } catch (e) { } }
-          /* glTF textures have flipY = false; a fresh CanvasTexture defaults to true.
-             Without copying this the map is sampled upside-down. */
+          /* glTF textures have flipY = false; a fresh CanvasTexture defaults to true. */
           if (tex.flipY !== undefined) mk.flipY = tex.flipY;
           if (tex.wrapS !== undefined) mk.wrapS = tex.wrapS;
           if (tex.wrapT !== undefined) mk.wrapT = tex.wrapT;
@@ -5217,15 +4856,10 @@
         const m = (baseMat && typeof baseMat.clone === 'function') ? baseMat.clone() : null;
         if (!m) return baseMat;
 
-        /* ★ 只有「带贴图的招牌面」和「少量高光部件」才自发光。
-           赛博模型绝大多数材质没有贴图（LightGrey/Grey/Black 等纯色），
-           给它们上满强度霓虹 emissive 会整块发白 —— 这是之前"变白"的原因。 */
-        /* ONLY materials literally named Texture_Signs are sign panels.
-           Kenney colormap materials also carry a map, so !!m.map wrongly lit
-           entire Kenney skyscrapers as neon signs -> whole scene washed white. */
+        /* ★ 只有「带贴图的招牌面」和「少量高光部件」才自发光。 */
+        /* ONLY materials literally named Texture_Signs are sign panels. */
         const isSign = /^Texture_Signs$/i.test(nm);
-        /* LightGrey / Grey / DarkGrey / Black 是结构主色（大面积），一律不发光；
-           只有 Orange / MetalLight / Screen / Light 这些点缀件才轻微自发光 */
+        /* LightGrey / Grey / DarkGrey / Black 是结构主色（大面积），一律不发光；只有 Orange / MetalLight / Screen / Light */
         const isAccent = !isSign && /^(Orange|MetalLight|Screen|Light)$/i.test(nm);
         const isStruct = !isSign && !isAccent;
 
@@ -5242,8 +4876,7 @@
           m.roughness = Math.min(0.52, Math.max(0.26, m.roughness));
         }
         /* 环境光压低后，楼体基色提一点点，避免建筑跟着环境一起变暗 */
-        /* 贴图材质（Kenney colormap）的 color 是白色，乘 >1 会把整张贴图推爆成白；
-           非贴图材质（赛博纯色）才需要提亮。两者都设硬上限。 */
+        /* 贴图材质（Kenney colormap）的 color 是白色，乘 >1 会把整张贴图推爆成白；非贴图材质（赛博纯色）才需要提亮。 */
         if (m.color && m.color.multiplyScalar) {
           const _hasMap = !!m.map;
           m.color.multiplyScalar(_hasMap ? 0.55 : 1.25);
@@ -5255,9 +4888,7 @@
           m.__baseRGB = [m.color.r, m.color.g, m.color.b];
         }
 
-        /* Kenney buildings: NO wall emission. Walls stay dark; only the window
-           mask emits. Previously unmapped wall materials still used __tint, which
-           made whole faces glow in a second hue (cyan-blue vs pink). */
+        /* Kenney buildings: NO wall emission. Walls stay dark; only the window */
         const isKenney = (pack === 'com' || pack === 'sub' || pack === 'ind');
         if (isKenney && !isSign) {
           m.__tint = false;
@@ -5269,9 +4900,7 @@
             const nmap = nightMapFor(_origMap);
             if (nmap) m.map = nmap;
           }
-          /* 墙面压成纯哑光：之前 roughness 被夹到 0.26~0.52、
-             metalness 0.28，方向光会在同一朝向的立面上打出镜面高光,
-             所有楼的同一个面都会发白。背景楼改成 matte 消除高光带。 */
+          /* 背景楼改成 matte 消除高光带。 */
           if (m.metalness !== undefined) m.metalness = 0.0;
           if (m.roughness !== undefined) m.roughness = 1.0;
           if (m.envMapIntensity !== undefined) m.envMapIntensity = 0.0;
@@ -5320,16 +4949,14 @@
         return 0.74 + 0.26 * Math.sin(tt * 2.2);
       }
 
-      /* continuous neon colour: follows the music instead of snapping between 3 moods.
-         mood -> base hue, energy -> flow speed/amplitude, tonality -> saturation, brightness -> lightness */
+      /* continuous neon colour: follows the music instead of snapping between 3 moods. */
       function neonHSFor(slot, tt) {
         const rd = TONE.ready;
         const b = rd ? Math.max(0, Math.min(1, TONE.bright)) : 0.62;
         const tn = rd ? Math.max(0, Math.min(1, TONE.tonal)) : 0.60;
         const en = rd ? Math.max(0, Math.min(1, TONE.energy)) : 0.50;
 
-        /* ---- neon palette discipline: only 3 hues allowed ----
-           cyan #00f0ff (primary), magenta #ff00e5 (secondary), yellow #ffe600 (accent) */
+        /* ---- neon palette discipline: only 3 hues allowed ---- */
         const HUE_CYAN = 0.5000;
         const HUE_MAGENTA = 0.9167;
         const HUE_YELLOW = 0.1444;
@@ -5432,17 +5059,11 @@
       ];
       let nightCityStarted = false;
 
-      /* ==========================================================
-         赛博朋克招牌（Cyberpunk Signs by Quaternius）
-         · 13 种招牌模型，随机贴在高楼旁边、离地 0.9~3.4
-         · 招牌面用共享的 6 份自发光材质，颜色跟随「情绪调色板」
-         · emissiveMap = 招牌贴图 -> 只有图案亮，边框不亮
-         ========================================================== */
+      /* 赛博朋克招牌（Cyberpunk Signs by Quaternius）；· 13 种招牌模型，随机贴在高楼旁边、离地 0.9~3.4 */
       const nightSpots = [];
       /* 赛博路灯位置（给点光源池用） */
       const NIGHT_LAMP_POS = [];
-      /* 地面光斑：径向渐变贴图 + 加法混合。
-         80 盏全铺，1 次 draw call，亮度完全可控（不会再出现平方反比失控把地面烧白）。 */
+      /* 地面光斑：径向渐变贴图 + 加法混合。 */
       let lampGlow = null;
       const _ptCol = (typeof THREE !== 'undefined') ? new THREE.Color() : null;
       const _tintCol = (typeof THREE !== 'undefined') ? new THREE.Color() : null;
@@ -5517,11 +5138,7 @@
         return m;
       }
 
-      /* ==========================================================
-         Night searchlights
-         Double-layer additive cones on the tallest rooftops. 2 beams sweep at low
-         energy, up to 4 in the chorus. No real lights -> no shader cost.
-         ========================================================== */
+      /* Night searchlights；Double-layer additive cones on the tallest rooftops. 2 beams sweep at low */
       const BEAM_N = 4;
       const BEAMS = [];
       let beamsBuilt = false;
@@ -5651,7 +5268,7 @@
             o.position.z -= ctr3.z;
             return bb;
           };
-          /* \u5468\u56f4\u5efa\u7b51\u5bc6\u5ea6\uff08\u534a\u5f84 3.4 \u5185\u7684\u697c\u6570\uff0c\u4e0d\u542b\u81ea\u5df1\uff09 */
+          /* \u5468\u56f4\u5efa\u7b51\u5bc6\u5ea6\uff08\u534a\u5f84 3.4 */
           const densityOf = (x, z, skip) => {
             let n = 0;
             for (let k = 0; k < spots.length; k++) {
@@ -5703,7 +5320,7 @@
               oz = Math.max(0.001, sz3.z);
             } catch (e) { }
             const maxO = Math.max(ox, oy, oz);
-            /* \u706f\u724c\u6700\u5927\u5c3a\u5bf8 0.80~1.15\uff1a\u5916\u63a5\u534a\u5f84 <= 0.82\uff0c\u80fd\u653e\u5728\u6700\u5c0f\u697c\u9876(0.96) \u4e0a */
+            /* \u706f\u724c\u6700\u5927\u5c3a\u5bf8 0.80~1.15\uff1a\u5916\u63a5\u534a\u5f84 <= */
             const target = 0.68 + h1(i * 5.7 + 4.3) * 0.28;
             const f = target / maxO;
             const sw = ox * f, sh = oy * f, sd = oz * f;
@@ -5822,7 +5439,7 @@
             placed++;
           };
 
-          /* \u7b2c\u4e00\u8f6e\uff1a\u4ec5\u5efa\u7b51\u7a00\u758f\u5904\uff08\u5bc6\u5ea6<=2\uff09 + 55% \u62bd\u7a00 */
+          /* \u7b2c\u4e00\u8f6e\uff1a\u4ec5\u5efa\u7b51\u7a00\u758f\u5904\uff08\u5bc6\u5ea6<=2\uff09 + 55% */
           spots.forEach((sp, i) => placeOne(sp, i, 2, 0.62));
           /* \u515c\u5e95\uff1a\u4e00\u5757\u90fd\u6ca1\u653e\u4e0b\u65f6\u653e\u5bbd */
           if (placed === 0) {
@@ -5864,8 +5481,7 @@
         return { wrap, w: sz.x * f, h: sz.y * fh, d: sz.z * f };
       }
 
-      /* 配件：自动判断 Y-up / Z-up；先摆正再测量，然后居中缩放
-         （顺序很重要：先居中再旋转会让旋转后的包围盒偏心，导致配件扎进楼里） */
+      /* 配件：自动判断 Y-up / Z-up；先摆正再测量，然后居中缩放；（顺序很重要：先居中再旋转会让旋转后的包围盒偏心，导致配件扎进楼里） */
       function fitProp(protoScene, targetH) {
         const c = protoScene.clone(true);
         let m = measureOf(c);
@@ -6445,8 +6061,7 @@
             scene.fog.color.copy(fc);
           }
         }
-        /* day end: less sun, more sky ambient.  hemi's night end is scaled down
-           because its colour is now much brighter, so night stays as dark as before. */
+        /* day end: less sun, more sky ambient.  hemi's night end is scaled down */
         sun.intensity = mix(SUN_DAY, 0.18);
         hemi.intensity = mix(HEMI_DAY, 0.012);
         fill.intensity = mix(0.60, 0.05);
@@ -6520,7 +6135,7 @@
           setModeLabel('城市风');
         } else {
           scene.fog = new THREE.Fog(0xC6C6BC, 62, 310);   // 和纸暖灰，远山如水墨渐隐
-          /* 材质改为非金属后漫反射全部生效，原来按"金属"调的高光强会让地面直接烧白 */
+          /* 材质改为非金属后漫反射全部生效，按"金属"调的高光强会让地面直接烧白 */
           sun.intensity = 0.90;
           hemi.intensity = 1.50;
           fill.intensity = 0.55;
@@ -6534,10 +6149,7 @@
           setModeLabel('自然风');
         }
 
-        /* ---- 阴影覆盖范围按模式设 ----
-           城市风的街区就在中心，±7 够用；
-           自然风的草场铺到 r 88，±7 意味着除了正中一小块，远处所有树都没有影子，
-           地面因此看起来又平又假。自然风放大到 ±26，2048 贴图下 texel ≈ 0.025 单位。 */
+        /* ---- 阴影覆盖范围按模式设 ---- */
         {
           const SH = isCity ? 7 : 26;
           sun.shadow.camera.left = -SH;
@@ -6556,13 +6168,8 @@
         }
       }
 
-      /* ==========================================================
-         13. 按钮
-         ========================================================== */
-      /* ==========================================================
-         阴影模式切换：PCF 软阴影 ↔ VSM 软阴影
-         VSM 的 radius / blurSamples 才真正控制柔和度
-         ========================================================== */
+      /* 13. 按钮 */
+      /* 阴影模式切换：PCF 软阴影 ↔ VSM 软阴影；VSM 的 radius / blurSamples 才真正控制柔和度 */
       let shadowMode = 0;    // 0 = PCFSoft, 1 = VSM
       let vsmRadius = 3;     // VSM 模糊半径台阶：3 → 8 → 13
 
@@ -6592,12 +6199,8 @@
         console.info('[阴影] ' + (shadowMode === 0 ? 'PCF 软阴影' : 'VSM 软阴影 radius=' + sun.shadow.radius));
       }
 
-      /* ==========================================================
-         SSAO 后处理（EffectComposer + SSAOPass）
-         动态导入：addon 文件缺失时只打印警告，不影响主程序
-         ========================================================== */
-      /* ssaoOn / composer / ssaoPass / outputPass 已提到 layout() 之前声明，
-         否则 applyQuality() -> layout() 访问 composer 会在 TDZ 里抛 ReferenceError */   // 默认开启
+      /* SSAO 后处理（EffectComposer + SSAOPass）；动态导入：addon 文件缺失时只打印警告，不影响主程序 */
+      /* ssaoOn / composer / ssaoPass / outputPass 已提到 layout() 之前声明 */   // 默认开启
 
       async function initSSAO() {
         if (composer) return true;
@@ -6623,8 +6226,7 @@
 
           ssaoPass = new SSAOPass(scene, camera, w, h);
           ssaoPass.kernelRadius = 0.28;
-          /* min/maxDistance 是「归一化深度」比例（相对 near..far 区间）。
-             far 从 200 改到 320 后，同样世界半径对应的比例要乘 200/320=0.625 */
+          /* min/maxDistance 是「归一化深度」比例（相对 near..far 区间）。 */
           ssaoPass.minDistance = 0.00094;
           ssaoPass.maxDistance = 0.044;
           ssaoPass.output = SSAOPass.OUTPUT.Default;
@@ -6767,16 +6369,13 @@
         if (f) loadAudioFile(f);
       });
 
-      /* ==========================================================
-         14. 启动
-         ========================================================== */
+      /* 14. 启动 */
       syncFileUI();
       layout();
       applyQuality();
       elSharp.textContent = QUALITY[qIdx].name;
 
-      /* ---- SSAO 默认开启 ----
-         addon 文件缺失 / 初始化失败时自动降级为关闭，不阻塞主流程 */
+      /* ---- SSAO 默认开启 ----；addon 文件缺失 / 初始化失败时自动降级为关闭，不阻塞主流程 */
       (async () => {
         const btn = document.getElementById('b-ssao');
         const ok = await initSSAO();
@@ -6806,19 +6405,10 @@
         setMode(m);
       }
 
-      /* ---- 开始页背景预览 ----
-         默认城市风；光标移入哪张卡片，背后虚化的场景就切成哪个模式。
-         场景构建函数都有 Ready 保护，重复 setMode 只切显隐/光照，很轻。 */
+      /* ---- 开始页背景预览 ----；默认城市风；光标移入哪张卡片，背后虚化的场景就切成哪个模式。 */
       let previewMode = 'city';
 
-      /* ==========================================================
-         开始页背景交叉淡化
-         切换场景时硬切会很突兀。做法：
-           1) 在 renderer.render() 之后把当前帧抓到一张 2D 离屏 canvas
-              （同一帧内抓，无需 preserveDrawingBuffer）
-           2) 立刻 setMode 切到新场景
-           3) 让这张「旧帧」以 0.46s 淡出，露出下面的新场景
-         ========================================================== */
+      /* 开始页背景交叉淡化；切换场景时硬切会很突兀。 */
       let snapCv = null, snapCtx = null, snapPending = null;
 
       function ensureSnapLayer() {
@@ -6897,8 +6487,7 @@
 
       /* 选择页背景：先把像素风城市立起来，遮罩的 backdrop-filter 会把它虚化当底图 */
       try {
-        /* 先把两种场景都构建一遍（各自有 Ready 保护），
-           悬停切换时就不会卡在模型加载上；最终停在城市风 */
+        /* 先把两种场景都构建一遍（各自有 Ready 保护），悬停切换时就不会卡在模型加载上；最终停在城市风 */
         previewMode = 'nature';
         setMode('nature', { keepPicker: true });
         previewMode = 'city';
