@@ -115,6 +115,13 @@
       const SEASON_MODE = _pickRec('season', ['auto', 'autumn', 'winter', 'off'], 'auto');
       /* 雪地亮度：乘在雪地贴图上。 */
       const SNOW_BRIGHT = _numRec('snowb', 1.0, 0.55, 1.25);
+      /* 夜景绘制物发光总闸：0 = 关（回到旧观感），1 = 默认，2 = 更强 */
+      const PENG = Math.max(0, _numRec('penglow', 1.0, -0.01, 2.0));
+      /* 夜景绘制物轮廓线：off 可整组关闭 */
+      const PEN_OUTLINE = _pickRec('penoutline', ['on', 'off'], 'on') === 'on';
+      /* 霓虹脉动总开关：off 时亮度固定，色相仍按音乐缓慢呼吸 */
+      const NEON_PULSE = _pickRec('neonpulse', ['on', 'off'], 'on') === 'on';
+      const NEON_PULSE_BASE = 0.82;   /* 约等于 neonPulse 三档的均值 */
       /* 贴图候选集（按优先级）：② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
       /* 建筑尺寸（与 SDF 版保持一致） */
       const BW = 0.76;   // 半宽
@@ -1537,6 +1544,22 @@
           ' hemi=' + hemi.intensity.toFixed(2) +
           ' exposure=' + (renderer && renderer.toneMappingExposure
             ? renderer.toneMappingExposure.toFixed(2) : 'n/a'));
+        /* 绘制物装饰层：数量应 = pen 数；连点夜景后不应增长 */
+        let nPen = 0, nNight = 0, nBody = 0, nEdge = 0, nBeacon = 0;
+        for (let i = 0; i < PEN.length; i++) {
+          const p = PEN[i];
+          if (!p) continue;
+          nPen++;
+          if (p.nightPen) nNight++;
+          if (p.bodyMats) nBody += p.bodyMats.length;
+          if (p.edges) nEdge += p.edges.length;
+        }
+        if (penBeacon && penBeacon.geometry && penBeacon.geometry.drawRange) {
+          nBeacon = penBeacon.geometry.drawRange.count;
+        }
+        console.info('[night] pens=' + nPen + ' night=' + nNight +
+          ' bodyMats=' + nBody + ' edges=' + nEdge + ' beacon=' + nBeacon +
+          ' (+' + (penBeacon && penBeacon.visible ? 'on' : 'off') + ')');
       }
       globalThis.__night = __night;
 
@@ -1713,8 +1736,13 @@
 
       function buildPensForArch(arch) {
         const token = ++penToken;
-        /* 清掉上一个原型的绘制物 */
-        for (const p of PEN) if (p && p.wrap) penGroup.remove(p.wrap);
+        /* 清掉上一个原型的绘制物，并释放它们的装饰层资源 */
+        for (const p of PEN) {
+          if (!p) continue;
+          disposePenEdges(p);
+          if (p.wrap) penGroup.remove(p.wrap);
+        }
+        disposePenBeacon();
         PEN.length = 0;
 
         const loader = new GLTFLoader();
@@ -1752,6 +1780,7 @@
 
               /* night pens: 必须在 attachLayerClip 之后取材质 —— 它会 clone 一遍，之前提前取的材质引用会变成没人用的孤儿，灯牌就不会亮 */
               const signMats = [];
+              const bodyMats = [];
               if (useNightPool) {
                 m.traverse(o => {
                   if (!o.isMesh || !o.material) return;
@@ -1766,14 +1795,25 @@
                     mt.needsUpdate = true;
                     signMats.push(mt);
                   } else {
-                    /* 结构件：基色提亮一点，夜景里不至于糊成黑影 */
+                    /* 结构件：这批模型基色极暗（Black 0.03 / Grey 0.17），
+                       且金属度 0.4、场景没有环境贴图 -> 只剩极弱漫反射。
+                       不处理就是纯黑体块，远观看不出是"建筑"。 */
                     if (mt.color && mt.color.multiplyScalar) mt.color.multiplyScalar(1.35);
-                    /* structure panels: a faint self-glow in their own base colour. */
-                    if (mt.emissive && mt.emissive.setRGB && mt.color) {
-                      mt.emissive.setRGB(mt.color.r * 0.55, mt.color.g * 0.55, mt.color.b * 0.55);
-                      mt.emissiveIntensity = 0.10;
-                      mt.needsUpdate = true;
+                    if (mt.metalness !== undefined && mt.metalness > 0.10) mt.metalness = 0.10;
+                    if (mt.roughness !== undefined) {
+                      mt.roughness = Math.min(0.85, Math.max(0.55, mt.roughness));
                     }
+                    /* 把基色亮度归一化成自发光权重：保留 Black/Grey/LightGrey 的层次差 */
+                    let luma = 0.5;
+                    if (mt.color) {
+                      luma = mt.color.r * 0.2126 + mt.color.g * 0.7152 + mt.color.b * 0.0722;
+                    }
+                    mt.__baseLuma = Math.max(0.30, Math.min(1.0, 0.30 + 0.55 * (luma / 0.36)));
+                    /* 色相留给 updateNight 每帧写入（跟随霓虹色 + 音乐脉动） */
+                    if (mt.emissive && mt.emissive.setRGB) mt.emissive.setRGB(1, 1, 1);
+                    mt.emissiveIntensity = 0;
+                    mt.needsUpdate = true;
+                    bodyMats.push(mt);
                   }
                 });
               }
@@ -1806,16 +1846,26 @@
                 }
               }
 
+              /* 轮廓线：远景靠它读出"是楼不是点"；每 pen 合并成 1 个 draw call */
+              let penEdge = null;
+              if (useNightPool) {
+                try { penEdge = buildPenEdges(m, clipPlane); } catch (e) { penEdge = null; }
+              }
+
               const wrap = new THREE.Group();
               wrap.position.set(slot.x, 0, slot.z);
               wrap.add(m);
               penGroup.add(wrap);
               PEN[i] = {
                 wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false, rippled: false,
-                nightPen: useNightPool, signMats: signMats, palK: 0
+                nightPen: useNightPool, signMats: signMats, bodyMats: bodyMats,
+                edges: (penEdge ? [penEdge] : null), topY: 0, palK: 0
               };
             }).catch(e => console.warn('[绘制] ' + pick[1], e && e.message));
           });
+
+          /* 信标光点：1 个 Points 承载全部 pen，sizeAttenuation=false 保证远观也亮 */
+          if (useNightPool) buildPenBeacon(PEN_SLOTS.length);
 
           console.info('[绘制] 原型 ' + arch + ' · ' + pool.length + ' 种模型 · ' + PEN_SLOTS.length + ' 槽');
         });
@@ -1827,6 +1877,99 @@
         if (penArch === arch) return;
         penArch = arch;
         buildPensForArch(arch);
+      }
+
+      /* ==========================================================
+         夜景绘制物装饰层
+         问题：这几个 Cyberpunk Platform 模型基色极暗（Black 0.03 / Grey 0.17），
+         夜间环境光又几乎为 0，整栋体块渲染成近黑，远观只剩一块小招牌。
+         这里补两样东西，让"离得远也认得出是一栋发光的建筑"：
+           · penBeacon：顶部信标光点，sizeAttenuation=false -> 屏幕像素恒定，
+             任何距离都亮（与路灯辉光同一套做法）
+           · penEdges ：每个 pen 合并成一条轮廓线（加色），远景靠它读出体块形状
+         ========================================================== */
+      let penBeacon = null;
+
+      function disposePenBeacon() {
+        if (!penBeacon) return;
+        if (penBeacon.parent) penBeacon.parent.remove(penBeacon);
+        if (penBeacon.geometry) penBeacon.geometry.dispose();
+        if (penBeacon.material) penBeacon.material.dispose();
+        penBeacon = null;
+      }
+
+      function buildPenBeacon(n) {
+        disposePenBeacon();
+        if (!n) return null;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+        /* 顶点色：每个 pen 一个霓虹色，共用 1 个 draw call */
+        geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+        const mat = new THREE.PointsMaterial({
+          map: makeGlowTexture(),
+          size: 12,
+          sizeAttenuation: false,
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          opacity: 0,
+          color: 0xffffff,
+          vertexColors: true,
+        });
+        penBeacon = new THREE.Points(geo, mat);
+        penBeacon.frustumCulled = false;
+        penBeacon.renderOrder = 4;
+        penBeacon.visible = false;
+        penGroup.add(penBeacon);
+        return penBeacon;
+      }
+
+      /* 把一个 pen 内所有 mesh 的棱边合并成一条 LineSegments（每 pen 1 draw call） */
+      function buildPenEdges(root, clipPlane) {
+        if (!PEN_OUTLINE) return null;
+        root.updateMatrixWorld(true);
+        const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+        const acc = [];
+        const v = new THREE.Vector3();
+        const mtx = new THREE.Matrix4();
+        root.traverse(o => {
+          if (!o.isMesh || !o.geometry) return;
+          let eg = null;
+          try { eg = new THREE.EdgesGeometry(o.geometry, 30); } catch (e) { return; }
+          const pos = eg.attributes && eg.attributes.position;
+          if (!pos) { eg.dispose(); return; }
+          mtx.multiplyMatrices(inv, o.matrixWorld);
+          for (let i = 0; i < pos.count; i++) {
+            v.fromBufferAttribute(pos, i).applyMatrix4(mtx);
+            acc.push(v.x, v.y, v.z);
+          }
+          eg.dispose();
+        });
+        if (!acc.length) return null;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(acc), 3));
+        const mat = new THREE.LineBasicMaterial({
+          transparent: true, opacity: 0, depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        mat.clippingPlanes = [clipPlane];
+        const ls = new THREE.LineSegments(geo, mat);
+        ls.renderOrder = 3;
+        ls.visible = false;
+        root.add(ls);
+        return { obj: ls, geo: geo, mat: mat };
+      }
+
+      function disposePenEdges(p) {
+        if (!p || !p.edges) return;
+        for (let i = 0; i < p.edges.length; i++) {
+          const e = p.edges[i];
+          if (!e) continue;
+          if (e.obj && e.obj.parent) e.obj.parent.remove(e.obj);
+          if (e.geo) e.geo.dispose();
+          if (e.mat) e.mat.dispose();
+        }
+        p.edges = null;
       }
 
       /* nature mode: draw-area models (trees + houses) 24% larger */
@@ -1874,6 +2017,7 @@
           const sxz = p.sxzCur;
           const sy  = p.syCur;
           const topY = p.rawH * sy;
+          p.topY = topY;                 /* 信标光点用 */
 
           /* ---- 层数 = 整栋高度 / 每层阈值（楼越高层数越多） ---- */
           /* 层数取整到最近，再把整栋高度等分 —— 避免顶层比其它层薄 */
@@ -3804,8 +3948,12 @@
         updateNight(drawDt);
         applyEnvTone();
         updateNatureWeather(drawDt);   // 自然风：基调驱动天气/环境
-        /* 曝光 = 模基准 * 音频微调（0.94~1.06），避免过曝又保持起伏 */
-        const expMul = 0.94 + 0.12 * Math.max(0, Math.min(1, (P.expo - 0.78) / 0.35));
+        /* 曝光 = 基准 * 音频微调（0.94~1.06）。
+           夜景要把这层音频微调淡出：它是全画面乘性亮度，
+           在霓虹为主的暗场里会被读成"整块画面随音乐忽明忽暗"，
+           而不是"灯牌在跳"。用 NIGHT.t 做平滑过渡，不会硬切。 */
+        const expMulRaw = 0.94 + 0.12 * Math.max(0, Math.min(1, (P.expo - 0.78) / 0.35));
+        const expMul = expMulRaw + (1 - expMulRaw) * NIGHT.t;
         renderer.toneMappingExposure = exposureBase * expMul;
       }
 
@@ -5930,10 +6078,30 @@
         if (nightOn && mode === 'city') { buildNightCity(); ensureNightSkyTex(); }
         const shown = updateNightVisibility();
         if (rimLight) rimLight.intensity = 0;   /* 白天归零，夜景分支里再赋 */
+        /* 非夜景：绘制物的体块自发光 / 轮廓 / 信标一律熄灭（否则会残留在场景里） */
+        if (penBeacon) penBeacon.visible = false;
+        for (let pi = 0; pi < PEN.length; pi++) {
+          const pp = PEN[pi];
+          if (!pp) continue;
+          if (pp.bodyMats) {
+            for (let bi = 0; bi < pp.bodyMats.length; bi++) {
+              if (pp.bodyMats[bi]) pp.bodyMats[bi].emissiveIntensity = 0;
+            }
+          }
+          if (pp.edges) {
+            for (let ei = 0; ei < pp.edges.length; ei++) {
+              const e2 = pp.edges[ei];
+              if (!e2) continue;
+              if (e2.mat) e2.mat.opacity = 0;
+              if (e2.obj) e2.obj.visible = false;
+            }
+          }
+        }
         if (!on) return;
 
         const tt = NIGHT.time;
-        const pulse = neonPulse(neonMood(), tt, AVG.loud);
+        /* ?neonpulse=off -> 亮度固定；色相仍由 neonHSFor 按音乐缓慢呼吸 */
+        const pulse = NEON_PULSE ? neonPulse(neonMood(), tt, AVG.loud) : NEON_PULSE_BASE;
         const inten = pulse * NIGHT.t * 0.85;
 
         for (const m of NIGHT_MAT.values()) {
@@ -5987,16 +6155,82 @@
           mm.emissiveIntensity = signInten;
         }
 
-        const penInten = (0.75 + 0.55 * pulse) * NIGHT.t * 1.60;
+        const penInten = (0.75 + 0.55 * pulse) * NIGHT.t * 1.90;
+        /* 结构体块 / 信标 / 轮廓三档强度，统一受 ?penglow 控制 */
+        const bodyInten = PENG * (0.20 + 0.12 * pulse) * NIGHT.t;
+        const beaconOp = PENG * (0.45 + 0.35 * pulse) * NIGHT.t;
+        const outlineOp = PENG * (0.30 + 0.25 * pulse) * NIGHT.t;
+        let beaconN = 0;
+        if (penBeacon) penBeacon.visible = false;
         for (let i = 0; i < PEN.length; i++) {
           const p = PEN[i];
-          if (!p || !p.nightPen || !p.signMats || !p.signMats.length) continue;
-          for (let si = 0; si < p.signMats.length; si++) {
-            const mm = p.signMats[si];
-            const hs = neonHSFor(si + i, tt);
-            if (mm.emissive && mm.emissive.setHSL) mm.emissive.setHSL(hs[0], hs[1], hs[2]);
-            mm.emissiveIntensity = penInten;
+          if (!p || !p.nightPen) continue;
+
+          /* 1) 招牌面板：唯一原本就会亮的部分，略提强度 */
+          if (p.signMats && p.signMats.length) {
+            for (let si = 0; si < p.signMats.length; si++) {
+              const mm = p.signMats[si];
+              const hs = neonHSFor(si + i, tt);
+              if (mm.emissive && mm.emissive.setHSL) mm.emissive.setHSL(hs[0], hs[1], hs[2]);
+              mm.emissiveIntensity = penInten;
+            }
           }
+
+          /* 2) 结构体块：按本 slot 的霓虹色 + 材质自身亮度权重发光，
+                让整栋从"黑块"变成"发光体"，远观才有面积 */
+          const hb = neonHSFor(i, tt);
+          if (p.bodyMats && p.bodyMats.length) {
+            for (let bi = 0; bi < p.bodyMats.length; bi++) {
+              const mm = p.bodyMats[bi];
+              if (!mm.emissive) continue;
+              const k2 = mm.__baseLuma || 0.5;
+              if (mm.emissive.setHSL) {
+                mm.emissive.setHSL(hb[0], Math.min(0.92, hb[1] * 0.85), Math.min(0.72, hb[2] * 0.85));
+                if (mm.emissive.multiplyScalar) mm.emissive.multiplyScalar(k2);
+              }
+              mm.emissiveIntensity = bodyInten;
+            }
+          }
+
+          /* 3) 轮廓线：远景的形状信号 */
+          if (p.edges && p.edges.length) {
+            const vis = outlineOp > 0.01;
+            for (let ei = 0; ei < p.edges.length; ei++) {
+              const e = p.edges[ei];
+              if (!e || !e.mat) continue;
+              e.mat.opacity = outlineOp;
+              if (e.mat.color && e.mat.color.setHSL) {
+                e.mat.color.setHSL(hb[0], Math.min(0.90, hb[1]), Math.max(0.45, hb[2]));
+              }
+              if (e.obj) e.obj.visible = vis;
+            }
+          }
+
+          /* 4) 信标：顶部光点，屏幕尺寸恒定。
+                共享一份 addPoints 材质，无法逐 pen 设裁剪面，
+                所以用建造进度做门限，避免楼还没建起来就先亮一个点。 */
+          if (penBeacon && beaconOp > 0.01 && mode === 'city' && p.build > 0.35) {
+            const bp = penBeacon.geometry.attributes.position;
+            const bc = penBeacon.geometry.attributes.color;
+            const j = beaconN * 3;
+            if (j + 2 < bp.array.length) {
+              bp.array[j] = p.wrap.position.x;
+              bp.array[j + 1] = (p.topY || 0) + 0.06;
+              bp.array[j + 2] = p.wrap.position.z;
+              _ptCol.setHSL(hb[0], Math.min(0.90, hb[1]), Math.max(0.50, hb[2]));
+              bc.array[j] = _ptCol.r; bc.array[j + 1] = _ptCol.g; bc.array[j + 2] = _ptCol.b;
+              beaconN++;
+            }
+          }
+        }
+        if (penBeacon) {
+          penBeacon.visible = beaconN > 0;
+          penBeacon.material.opacity = beaconOp;
+          if (beaconN > 0) {
+            penBeacon.geometry.attributes.position.needsUpdate = true;
+            penBeacon.geometry.attributes.color.needsUpdate = true;
+          }
+          penBeacon.geometry.setDrawRange(0, beaconN);
         }
 
         /* ---- 路灯地面光斑：颜色跟随音乐，亮度克制 ---- */
