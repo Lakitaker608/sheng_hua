@@ -148,16 +148,15 @@
 
       let mode = null;          // 'city' | 'nature' | null(未选择)
 
-      /* night framing boost: pulled back + target raised so the diagonal
-         searchlight beams stay inside the frame */
+      
       let camNightBoost = 0;
-      const NIGHT_DIST_MUL = 0.42;     /* +42% distance at night */
-      const NIGHT_TARGET_UP = 2.30;    /* raise the look-at point 2.3 units */
+      const NIGHT_DIST_MUL = 0.42;   
+      const NIGHT_TARGET_UP = 2.30; 
 
-      /* ---- camera focus tween: overview <-> drawing-area close-up (F key) ---- */
+      
       let camTween = null;
       let camFocused = false;
-      let camFocusBlend = 0;   /* smoothed 0..1, used to suppress the night boost */
+      let camFocusBlend = 0;
 
       function camSnap() {
         return { theta: cam.theta, phi: cam.phi, dist: cam.dist, target: cam.target.slice() };
@@ -2144,8 +2143,8 @@
       const VEG_MAT_SET = { grass: 1, leafsGreen: 1, leafsDark: 1 };
       /* 枫叶：Kenney 的 leafsFall 原色是橙，压成更深的红就是「红叶」树 */
       const MAPLE_MAT = { leafsFall: 1 };
-      const MAPLE_HUE = 0.010;   /* ≈4° 枫红 */
-      const MAPLE_SAT = 0.74;
+      const MAPLE_HUE = 0.080;   /* ≈4° 枫红 */
+      const MAPLE_SAT = 0.84;
       const MAPLE_LIG = 0.42;
       /* 改色后的最终基色（冬季发白从这里重算，不会累积） */
       const VEG_TINT_MATS = [];
