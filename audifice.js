@@ -576,7 +576,7 @@
       scene.fog = new THREE.Fog(0x0a1018, 12, 46);
 
       /* ---- 灯光 ---- */
-      const sun = new THREE.DirectionalLight(0xffd9b0, 3.4);
+      const sun = new THREE.DirectionalLight(0xffd9b0, 3.8);
       sun.position.set(-6.2, 8.0, 6.6);
       sun.castShadow = true;
       sun.shadow.mapSize.set(2048, 2048);
@@ -587,11 +587,11 @@
       sun.shadow.camera.near = 0.5;
       sun.shadow.camera.far = 32;
       sun.shadow.bias = -0.0004;
-      sun.shadow.normalBias = 0.035;   // 亮面下加大，抑制阴影边缘的漏光白边
+      sun.shadow.normalBias = 0.035;
       sun.shadow.radius = 1;
       sun.shadow.blurSamples = 8;
       scene.add(sun);
-      scene.add(sun.target);
+      scene.add(sun.target); //光源加进场景
 
       const fill = new THREE.DirectionalLight(0x6fa0d8, 0.85);
 
@@ -6316,16 +6316,13 @@
         if (rimLight) rimLight.intensity = 0;   /* 白天归零，夜景分支里再赋 */
         if (!on) return;
 
-        /* neon colour follows the music continuously (per frame) */
         const tt = NIGHT.time;
         const pulse = neonPulse(neonMood(), tt, AVG.loud);
         const inten = pulse * NIGHT.t * 0.85;
 
         for (const m of NIGHT_MAT.values()) {
           /* Kenney 窗户：遮罩自发光，颜色/亮度逐帧跟随音乐 */
-          if (m.__win) {
-            /* Kenney windows: one consistent magenta neon (like the reference),
-               brightness follows the music; hue breathes slightly with energy. */
+          if (m.__win) {            
             const wE = TONE.ready ? Math.max(0, Math.min(1, TONE.energy)) : 0.5;
             /* 窗户霓虹色板：青 / 冰蓝 / 紫 / 品红 / 琥珀黄 */
             const WIN_HUES = [0.5000, 0.6200, 0.7500, 0.9167, 0.1444];
@@ -6374,7 +6371,6 @@
           mm.emissiveIntensity = signInten;
         }
 
-        /* drawn pens in the canvas: their sign panels follow the same colour logic */
         const penInten = (0.75 + 0.55 * pulse) * NIGHT.t * 1.60;
         for (let i = 0; i < PEN.length; i++) {
           const p = PEN[i];
@@ -6387,7 +6383,6 @@
           }
         }
 
-        /* ---- 赛博路灯单点光源：动态池，只点亮离相机最近的 N 盏 ---- */
         /* ---- 路灯地面光斑：颜色跟随音乐，亮度克制 ---- */
         if (NIGHT_LAMP_POS.length) {
           if (!lampGlow) buildNightLampGlow();
@@ -6455,7 +6450,7 @@
         sun.intensity = mix(SUN_DAY, 0.18);
         hemi.intensity = mix(HEMI_DAY, 0.012);
         fill.intensity = mix(0.60, 0.05);
-        exposureBase = mix(0.98, 0.86);
+        exposureBase = mix(0.98, 0.78);
         /* ---- sky: swap to the night HDR once it is loaded ---- */
         const useNightSky = !!(nightSkyTex && t > 0.5);
         if (useNightSky !== nightSkyApplied) {
