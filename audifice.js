@@ -130,6 +130,8 @@
       const GROUND_BAR = Math.round(_numRec('bar', 4, 1.5, 8.5));
       /* BPM 倍率：2 = 拍长减半（等效 BPM 翻倍），0.5 = 反向。用于纠正八度误判 */
       const BPMMUL = _numRec('bpmmul', 1.0, 0.19, 4.0);
+      /* 植被调试：?vedbg=1 强制花期拉满并打印散生统计 */
+      const VEG_DEBUG = _pickRec('vedbg', ['0', '1'], '0') === '1';
       /* 贴图候选集（按优先级）：② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
       /* 建筑尺寸（与 SDF 版保持一致） */
       const BW = 0.76;   // 半宽
@@ -3216,7 +3218,6 @@
           model: 'plant_flatTall', count: 100, sMin: 0.80, sMax: 1.50, seed: 19.1,
           rMin: 4.0, rMax: 12.0, layout: 'forest', patchR: 2.4, perGrove: 10
         },
-        /* small accents: mushroom clusters and the B-series flowers */
         {
           model: 'mushroom_redGroup', count: 22, sMin: 0.60, sMax: 1.00, seed: 21.3,
           rMin: 4.5, rMax: 11.5, layout: 'forest', patchR: 1.2, perGrove: 4
@@ -3299,13 +3300,15 @@
 
         /* Grass bands covering the whole background；Three extra rings of grass, each with a larger scale */
         const GRASS_BANDS = [
-          { rMin: 14.5, rMax: 26.0, sc: 1.45, n: 1.00, seed: 31.1 },   /* 起点避开近景草丛 */
-          { rMin: 26.0, rMax: 50.0, sc: 2.20, n: 0.75, seed: 37.7 },
-          { rMin: 50.0, rMax: GRASS_FAR, sc: 3.30, n: 0.55, seed: 43.3 },
+          { rMin: 14.5, rMax: 26.0, sc: 1.45, n: 1.10, seed: 31.1 },   /* 起点避开近景草丛 */
+          { rMin: 26.0, rMax: 50.0, sc: 2.20, n: 0.90, seed: 37.7 },
+          { rMin: 50.0, rMax: GRASS_FAR, sc: 3.30, n: 0.75, seed: 43.3 },
         ];
         const GRASS_SPREAD = [
           ['grass_leafs', 92, 1.9],
           ['plant_flatShort', 74, 2.0],
+          /* 远景补充：草叶更大一档，远看才有"草地"的体量感 */
+          ['grass_large', 58, 2.3],
         ];
         const BAND_VEG = [];
         for (const B of GRASS_BANDS) {
@@ -5011,23 +5014,61 @@
         const d = {
           cfg: cfg, meshes: [],
           pos: [], quat: [], scl: [], thr: [],
+          /* 'bloom' = 随花期生长，'arid' = 随沙化生长 */
+          grow: cfg.grow || 'bloom',
         };
         const YAXIS = new THREE.Vector3(0, 1, 0);
-        for (let i = 0; i < cfg.n; i++) {
-          const a = h1(i * 1.37 + cfg.seed) * Math.PI * 2;
-          const r = cfg.minR + Math.sqrt(h1(i * 2.71 + cfg.seed)) * (cfg.maxR - cfg.minR);
-          d.pos.push(new THREE.Vector3(Math.cos(a) * r, cfg.y, Math.sin(a) * r));
-          const q = new THREE.Quaternion();
-          q.setFromAxisAngle(YAXIS, h1(i * 4.13 + cfg.seed) * Math.PI * 2);
-          d.quat.push(q);
-          d.scl.push(cfg.scale[0] + h1(i * 7.7 + cfg.seed) * (cfg.scale[1] - cfg.scale[0]));
-          d.thr.push(h1(i * 9.1 + cfg.seed));
+        const cluster = Math.max(1, cfg.cluster | 0);      /* 每簇几株 */
+        const total = cfg.n * cluster;
+        /* 成片：先在环带上选若干"花丛中心"，再在中心附近撒簇。
+           也可以由外部传 centers —— 让草和花共用同一批中心，
+           花才会真的混在草丛里，而不是单独成一圈。 */
+        const gcs = [];
+        if (cfg.centers && cfg.centers.length) {
+          for (let g = 0; g < cfg.centers.length; g++) gcs.push(cfg.centers[g]);
+        } else {
+          const G = Math.max(0, cfg.groves | 0);
+          if (G > 1) {
+            for (let g = 0; g < G; g++) {
+              const ga = h1(g * 3.7 + cfg.seed) * Math.PI * 2;
+              const gr = cfg.minR + Math.sqrt(h1(g * 5.9 + cfg.seed)) * (cfg.maxR - cfg.minR);
+              gcs.push([Math.cos(ga) * gr, Math.sin(ga) * gr]);
+            }
+          }
+        }
+        let idx = 0;
+        for (let c = 0; c < cfg.n; c++) {
+          let cx, cz;
+          if (gcs.length) {
+            const gi = Math.floor(h1(c * 1.9 + cfg.seed) * gcs.length) % gcs.length;
+            const ang = h1(c * 2.3 + cfg.seed) * Math.PI * 2;
+            const rad = Math.pow(h1(c * 4.1 + cfg.seed), 0.65) * (cfg.groveR || 6);
+            cx = gcs[gi][0] + Math.cos(ang) * rad;
+            cz = gcs[gi][1] + Math.sin(ang) * rad;
+          } else {
+            const a = h1(c * 1.37 + cfg.seed) * Math.PI * 2;
+            const r = cfg.minR + Math.sqrt(h1(c * 2.71 + cfg.seed)) * (cfg.maxR - cfg.minR);
+            cx = Math.cos(a) * r; cz = Math.sin(a) * r;
+          }
+          for (let k = 0; k < cluster; k++) {
+            const s0 = cfg.scale[0] + h1(idx * 7.7 + cfg.seed) * (cfg.scale[1] - cfg.scale[0]);
+            /* 簇内偏移按自身尺度放大 —— 远处的一簇才会读成"一丛花"而不是几个点 */
+            const ka = h1(idx * 3.1 + 0.77 + cfg.seed) * Math.PI * 2;
+            const kr = Math.sqrt(h1(idx * 5.3 + 1.31 + cfg.seed)) * (cfg.spread || 0) * s0;
+            d.pos.push(new THREE.Vector3(cx + Math.cos(ka) * kr, cfg.y, cz + Math.sin(ka) * kr));
+            const q = new THREE.Quaternion();
+            q.setFromAxisAngle(YAXIS, h1(idx * 4.13 + cfg.seed) * Math.PI * 2);
+            d.quat.push(q);
+            d.scl.push(s0);
+            d.thr.push(h1(idx * 9.1 + cfg.seed));
+            idx++;
+          }
         }
         SCATTERS.push(d);
         loader.loadAsync(KN_NAT + cfg.model + '.glb').then(g => {
           const parts = gltfParts(g.scene);
           for (const p of parts) {
-            const im = new THREE.InstancedMesh(p.geo, p.mat, cfg.n);
+            const im = new THREE.InstancedMesh(p.geo, p.mat, total);
             im.castShadow = false;
             im.receiveShadow = true;
             im.frustumCulled = false;
@@ -5048,7 +5089,11 @@
         if (!d.meshes.length) return;
         const on = amount > 0.02;
         for (const im of d.meshes) im.visible = on;
-        if (!on) return;
+        if (!on) { d.lastAmt = 0; return; }
+        /* 生长量几乎没变就不重写矩阵：BIO 本身已平滑，
+           静态段落里每帧上传十几组实例矩阵纯属浪费。 */
+        if (d.lastAmt !== undefined && Math.abs(amount - d.lastAmt) < 0.0025) return;
+        d.lastAmt = amount;
         const span = 1 - 0.72;                 /* 阈值范围，越小越齐刷刷 */
         for (let i = 0; i < d.pos.length; i++) {
           const thr = d.thr[i] * 0.72;
@@ -5069,17 +5114,65 @@
         bioBuilt = true;
         buildBioTextures();
         const loader = new GLTFLoader();
-        /* 花：3 种颜色各 80 株 */
-        buildScatter(loader, { model: 'flower_redA', n: 80, seed: 1.7, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup });
-        buildScatter(loader, { model: 'flower_yellowA', n: 80, seed: 3.1, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup });
-        buildScatter(loader, { model: 'flower_purpleA', n: 80, seed: 5.3, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup });
+        /* 花：3 种颜色各 80 株（近景） */
+        buildScatter(loader, { model: 'flower_redA', n: 80, seed: 1.7, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom' });
+        buildScatter(loader, { model: 'flower_yellowA', n: 80, seed: 3.1, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom' });
+        buildScatter(loader, { model: 'flower_purpleA', n: 80, seed: 5.3, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom' });
         /* 仙人掌：沙漠化时渐生 */
-        buildScatter(loader, { model: 'cactus_short', n: 34, seed: 2.3, minR: 4.5, maxR: 18.0, y: 0.015, scale: [0.55, 0.95], parent: grassGroup });
-        buildScatter(loader, { model: 'cactus_tall', n: 20, seed: 6.1, minR: 5.0, maxR: 18.0, y: 0.015, scale: [0.55, 0.90], parent: grassGroup });
-        console.info('[生态] 花 240 株 + 仙人掌 54 株');
+        buildScatter(loader, { model: 'cactus_short', n: 34, seed: 2.3, minR: 4.5, maxR: 18.0, y: 0.015, scale: [0.55, 0.95], parent: grassGroup, grow: 'arid' });
+        buildScatter(loader, { model: 'cactus_tall', n: 20, seed: 6.1, minR: 5.0, maxR: 18.0, y: 0.015, scale: [0.55, 0.90], parent: grassGroup, grow: 'arid' });
+
+        /* ---- 远景：草与花共用同一批"丛中心" ----
+           之前花是自己成片的，和草丛各走各的。现在每圈先定丛中心，
+           每个中心先铺一片草，再混入少量花 —— 花才是"长在草里"的。 */
+        const FAR_BANDS = [
+          { minR: 18.0, maxR: 34.0, nC: 6, groveR: 5.0, seed: 11.0,
+            grass: 'grass_leafs', gn: 40, gScale: [1.40, 2.40], gCluster: 3,
+            fScale: [1.60, 2.60], fn: 16 },
+          { minR: 34.0, maxR: 62.0, nC: 7, groveR: 7.0, seed: 15.0,
+            grass: 'grass_large', gn: 36, gScale: [2.00, 3.40], gCluster: 3,
+            fScale: [2.20, 3.40], fn: 12 },
+          { minR: 62.0, maxR: Math.max(70, GRASS_FAR + 6), nC: 6, groveR: 9.0, seed: 19.0,
+            grass: 'grass_large', gn: 28, gScale: [3.00, 4.60], gCluster: 3,
+            fScale: [3.20, 4.80], fn: 8 },
+        ];
+        let farFlowerN = 0;
+        for (let bi = 0; bi < FAR_BANDS.length; bi++) {
+          const B = FAR_BANDS[bi];
+          /* 丛中心（确定性；草和花同源，才会真的长在一起） */
+          const cs = [];
+          for (let g = 0; g < B.nC; g++) {
+            const ga = h1(g * 3.7 + B.seed) * Math.PI * 2;
+            const gr = B.minR + Math.sqrt(h1(g * 5.9 + B.seed)) * (B.maxR - B.minR);
+            cs.push([Math.cos(ga) * gr, Math.sin(ga) * gr]);
+          }
+          /* 每个中心先铺草 */
+          buildScatter(loader, {
+            model: B.grass, n: B.gn, seed: B.seed + 0.5,
+            minR: B.minR, maxR: B.maxR, centers: cs, groveR: B.groveR,
+            y: 0.014, scale: B.gScale, cluster: B.gCluster, spread: 1.15,
+            parent: grassGroup, grow: 'bloom',
+          });
+          /* 同一批中心里混入少量花 */
+          const MODELS = (bi === 0)
+            ? ['flower_redA', 'flower_yellowA', 'flower_purpleA']
+            : (bi === 1 ? ['flower_redB', 'flower_purpleB', 'flower_yellowB']
+                        : ['flower_redB', 'flower_yellowB']);
+          for (let ci = 0; ci < MODELS.length; ci++) {
+            buildScatter(loader, {
+              model: MODELS[ci], n: B.fn, seed: B.seed + 3.3 + ci * 1.7,
+              minR: B.minR, maxR: B.maxR, centers: cs, groveR: B.groveR * 0.8,
+              y: 0.020, scale: B.fScale, cluster: 2, spread: 0.85,
+              parent: grassGroup, grow: 'bloom',
+            });
+            farFlowerN += B.fn * 2;
+          }
+        }
+        console.info('[生态] 近景花 240 株 + 远景 3 圈草花同丛（花 ' + farFlowerN + ' 株混在草里） + 仙人掌 54 株');
       }
 
-      /* 每帧更新生态 */
+      let VEG_DBG_LOGGED = false;
+
       function updateBiome(dt) {
         if (mode !== 'nature') return;
         buildBiomeScene();
@@ -5091,6 +5184,22 @@
           BIO.arid += (bt.arid - BIO.arid) * (1 - Math.exp(-dt / 2.2));
           BIO.bloom += (bt.bloom - BIO.bloom) * (1 - Math.exp(-dt / 1.8));
         }
+        /* ?vedbg=1：强制花期拉满，把所有花强制显形（排查用） */
+        if (VEG_DEBUG) {
+          BIO.bloom = 1;
+          BIO.arid = 0;
+          if (!VEG_DBG_LOGGED && SCATTERS.length) {
+            VEG_DBG_LOGGED = true;
+            let ms = 0, far = 0;
+            for (let dj = 0; dj < SCATTERS.length; dj++) {
+              ms += SCATTERS[dj].meshes.length;
+              if (SCATTERS[dj].cfg && SCATTERS[dj].cfg.maxR > 30) far++;
+            }
+            console.info('[生态调试] groups=' + SCATTERS.length +
+              ' meshes=' + ms + ' farGroups=' + far +
+              ' bloom=1(forced)');
+          }
+        }
         /* 地面：把生态贴图挂上去 */
         const gm = ensureGrassMat();
         if (gm && bioTex && gm.map !== bioTex) {
@@ -5098,12 +5207,13 @@
           gm.needsUpdate = true;
         }
         updateBioTexture(BIO.arid);
-        /* 0=花，1..3=花，4..5=仙人掌 */
-        updateScatter(SCATTERS[0], BIO.bloom);
-        updateScatter(SCATTERS[1], BIO.bloom);
-        updateScatter(SCATTERS[2], BIO.bloom);
-        updateScatter(SCATTERS[3], BIO.arid);
-        updateScatter(SCATTERS[4], BIO.arid);
+        /* 按 grow 标签统一更新：'bloom' 跟花期、'arid' 跟沙化。
+           这样以后再加花卉组，不需要在这里补索引。 */
+        for (let si = 0; si < SCATTERS.length; si++) {
+          const sd = SCATTERS[si];
+          if (!sd) continue;
+          updateScatter(sd, sd.grow === 'arid' ? BIO.arid : BIO.bloom);
+        }
       }
 
       /* 城市夜景：建筑自发光 + 霓虹随情绪变化；· 用 colormap 当 emissiveMap -> 亮的地方（窗户）发光强、暗墙面几乎不亮 */
