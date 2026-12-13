@@ -132,6 +132,8 @@
       const BPMMUL = _numRec('bpmmul', 1.0, 0.19, 4.0);
       /* 植被调试：?vedbg=1 强制花期拉满并打印散生统计 */
       const VEG_DEBUG = _pickRec('vedbg', ['0', '1'], '0') === '1';
+      /* 旱化时树冠转枯黄的强度：0 = 关，1 = 默认（混入 55%），2 = 更彻底 */
+      const DRY_VEG = Math.max(0, _numRec('dryveg', 1.0, -0.01, 2.0));
       /* 贴图候选集（按优先级）：② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
       /* 建筑尺寸（与 SDF 版保持一致） */
       const BW = 0.76;   // 半宽
@@ -2351,6 +2353,10 @@
       const MAPLE_LIG = 0.42;
       /* 改色后的最终基色（冬季发白从这里重算，不会累积） */
       const VEG_TINT_MATS = [];
+      /* 旱化（生物群系）时树冠转枯黄：只作用于叶材质，树干 / 房屋不动 */
+      const DRY_COLOR = new THREE.Color(0xA8975A);      /* 枯黄 */
+      const DRY_K = 0.55;                               /* 最大混入比例（BIO.arid=1 时） */
+      const VEG_DRY_NAMES = /^leaf/i;                   /* leafsGreen / leafsDark / leafsFall */
       const VEG_MAT_DONE = new Set();
       /* 供 __nature() 打印：真正改到的材质名、以及"像植被但不在白名单"的材质名 */
       const VEG_RECOLORED_NAMES = new Set();
@@ -3753,6 +3759,9 @@
                 if (!mm.__penBase && mm.color && mm.color.clone) mm.__penBase = mm.color.clone();
                 if (mm.__penBase) {
                   mm.color.copy(mm.__penBase).lerp(leafCol, leafMix);
+                  /* 旱化：与背景树同步转枯黄（顺序在雪白之前） */
+                  const dryP = Math.min(1, (BIO.arid || 0) * DRY_K * DRY_VEG);
+                  if (dryP > 0.005) mm.color.lerp(DRY_COLOR, dryP);
                   /* 冬季：树冠再向雪白压一层（对应"树冠发白"） */
                   if (SEASON.winter > 0.005) {
                     mm.color.lerp(SNOW_WHITE, Math.min(0.85, SEASON.winter * 0.80));
@@ -4875,16 +4884,9 @@
           snowGround.material.opacity = op * 0.96;
         }
 
-        /* 冬季：植被与树冠向雪白收敛（从改色后的基色重算，不逐帧累积） */
-        if (SEASON.winter > 0.005 || SEASON.applied > 0.005) {
-          const wS = SEASON.winter * 0.85;
-          for (let vi = 0; vi < VEG_TINT_MATS.length; vi++) {
-            const mm = VEG_TINT_MATS[vi];
-            if (!mm || !mm.color || !mm.__vegTint) continue;
-            mm.color.copy(mm.__vegTint).lerp(SNOW_WHITE, wS);
-          }
-          SEASON.applied = SEASON.winter;
-        }
+        /* 植被材质颜色（旱化 + 冬季发白）不在这里写：
+           统一由 updateBiome() 单点写入，那里能拿到最新的 BIO.arid，
+           否则先写雪白再写旱黄会互相覆盖。 */
 
         /* ---- 降水多了会越来越湿 ---- */
         WX.wet += (WX.rain - WX.wet) * (1 - Math.exp(-dt / 2.2));
@@ -5168,7 +5170,7 @@
             farFlowerN += B.fn * 2;
           }
         }
-        console.info('[生态] 近景花 240 株 + 远景 3 圈草花同丛（花 ' + farFlowerN + ' 株混在草里） + 仙人掌 54 株');
+        console.info('[生态] 近景花 240 株 + 远景 3 圈草花同丛 + 仙人掌 54 株');
       }
 
       let VEG_DBG_LOGGED = false;
@@ -5207,8 +5209,27 @@
           gm.needsUpdate = true;
         }
         updateBioTexture(BIO.arid);
-        /* 按 grow 标签统一更新：'bloom' 跟花期、'arid' 跟沙化。
-           这样以后再加花卉组，不需要在这里补索引。 */
+
+        /* ---- 植被材质：基色 → 旱化枯黄（只改树冠）→ 冬季雪白 ----
+           从改色后的基色 __vegTint 重算，逐帧覆盖不会累积。
+           顺序很重要：雪要盖在枯草上，反过来会显得"雪被烤黄"。 */
+        {
+          const dryK = Math.min(1, BIO.arid * DRY_K * DRY_VEG);
+          const wK = Math.min(1, SEASON.winter * 0.85);
+          for (let vi = 0; vi < VEG_TINT_MATS.length; vi++) {
+            const mm = VEG_TINT_MATS[vi];
+            if (!mm || !mm.color || !mm.__vegTint) continue;
+            mm.color.copy(mm.__vegTint);
+            if (dryK > 0.002 && VEG_DRY_NAMES.test(mm.name || '')) {
+              mm.color.lerp(DRY_COLOR, dryK);
+            }
+            if (wK > 0.002) mm.color.lerp(SNOW_WHITE, wK);
+          }
+          /* 供 restoreVegTint() 判断是否需要还原 */
+          SEASON.applied = Math.max(dryK, wK);
+        }
+
+        /* 按 grow 标签统一更新：'bloom' 跟花期、'arid' 跟沙化。 */
         for (let si = 0; si < SCATTERS.length; si++) {
           const sd = SCATTERS[si];
           if (!sd) continue;
