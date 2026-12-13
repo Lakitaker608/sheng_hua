@@ -122,6 +122,14 @@
       /* 霓虹脉动总开关：off 时亮度固定，色相仍按音乐缓慢呼吸 */
       const NEON_PULSE = _pickRec('neonpulse', ['on', 'off'], 'on') === 'on';
       const NEON_PULSE_BASE = 0.82;   /* 约等于 neonPulse 三档的均值 */
+      /* 地面音频驱动总闸：0 = 关（旧观感），1 = 默认，2 = 更强 */
+      const GROUND_FX = Math.max(0, _numRec('groundfx', 1.0, -0.01, 2.0));
+      /* 夜景地面霓虹网格：off 可单独关掉 */
+      const GROUND_GRID = _pickRec('groundgrid', ['on', 'off'], 'on') === 'on';
+      /* 每小节拍数：决定"一次起伏"的长度（一小节 = 一次重音 + 若干轻音） */
+      const GROUND_BAR = Math.round(_numRec('bar', 4, 1.5, 8.5));
+      /* BPM 倍率：2 = 拍长减半（等效 BPM 翻倍），0.5 = 反向。用于纠正八度误判 */
+      const BPMMUL = _numRec('bpmmul', 1.0, 0.19, 4.0);
       /* 贴图候选集（按优先级）：② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
       /* 建筑尺寸（与 SDF 版保持一致） */
       const BW = 0.76;   // 半宽
@@ -1050,11 +1058,8 @@
           if (b) fill.color.setRGB(b.r * mr, b.g * mg, b.b * mb);
         }
 
-        /* 地面：单一材质，必须从基色重算 */
-        if (PIX.paving && PIX.paving.color) {
-          const b = ensureEnvBase('paving', PIX.paving.color);
-          if (b) PIX.paving.color.setRGB(b.r * mr, b.g * mg, b.b * mb);
-        }
+        /* 地面不在这里写：它有自己的驱动层 applyGroundDrive()
+           （情绪色偏 + 亮度呼吸 + 夜景霓虹网格，三者共用一份基色重算） */
 
         /* 道路：复用道路夜景用的 __roadRGB 基色，叠加夜间压暗系数 */
         const rm = envRoadMats();
@@ -1083,6 +1088,243 @@
       }
 
       /* 只遍历「白天」楼群；cityGroup 是父节点，里面装着 cityDayGroup 与 cityNightGroup。 */
+      /* ==========================================================
+         地面音频驱动层（城市风，白天 + 夜景都生效）
+         三层叠加，共用同一份基色重算，避免多个写入点互相覆盖：
+           1) 情绪色偏：与建筑同源（toneTint），但地面幅度更强
+           2) 亮度呼吸：整体乘性 ±8%，随响度起伏
+           3) 夜景霓虹网格：pavingNight 的 emissiveMap 用程序化网格，
+              亮度随响度、色相跟霓虹、并随时间缓慢下滑
+         ?groundfx=0 回到旧观感；?groundgrid=off 只关网格。
+         ========================================================== */
+      function makeGroundGridTexture() {
+        try {
+          const S = 512;
+          const cv = document.createElement('canvas');
+          cv.width = cv.height = S;
+          const g = cv.getContext('2d');
+          if (!g) return null;
+          /* 底色纯黑：emissiveMap 只取 RGB，黑色即"不发光" */
+          g.fillStyle = '#000';
+          g.fillRect(0, 0, S, S);
+          /* 细网格 */
+          g.strokeStyle = 'rgba(255,255,255,0.26)';
+          g.lineWidth = 1;
+          const step = S / 16;
+          for (let i = 0; i <= S; i += step) {
+            g.beginPath(); g.moveTo(i, 0); g.lineTo(i, S); g.stroke();
+            g.beginPath(); g.moveTo(0, i); g.lineTo(S, i); g.stroke();
+          }
+          /* 主网格 */
+          g.strokeStyle = 'rgba(255,255,255,0.88)';
+          g.lineWidth = 3;
+          for (let i = 0; i <= S; i += S / 4) {
+            g.beginPath(); g.moveTo(i, 0); g.lineTo(i, S); g.stroke();
+            g.beginPath(); g.moveTo(0, i); g.lineTo(S, i); g.stroke();
+          }
+          const t = new THREE.CanvasTexture(cv);
+          t.wrapS = t.wrapT = THREE.RepeatWrapping;
+          t.repeat.set(24, 24);          /* 240 单位 / 24 = 10 单位一个主格 */
+          t.colorSpace = THREE.SRGBColorSpace;
+          t.anisotropy = 4;
+          return t;
+        } catch (e) { return null; }
+      }
+
+      /* 地面呼吸用的自适应包络（hi/lo 快落慢回升）+ 暖冷目标色 */
+      const GROUND_SMOOTH_TAU = 0.75;                  /* 秒：色相轴的平滑时间常数 */
+      const GND = { wS: 0.42, wS2: 0.42, wSlow: 0.42, wInit: false };
+      const GROUND_WARM = new THREE.Color(0xDBAF72);   /* 暖：琥珀纸 */
+      const GROUND_COOL = new THREE.Color(0x93B4DA);   /* 冷：青灰蓝 */
+      const _gndCol = new THREE.Color();
+
+      /* ==========================================================
+         节拍跟踪（BPM 与一小节相位）
+         目标：不管 BPM 多少，地面都是「一小节一次完整起伏」。
+         做法：
+           1) 用原始频谱通量 FEAT_T.flux 检测 onset（相对于自适应均值的突增）
+           2) 把 onset 间隔压进直方图，取众数当拍长（比自相关便宜且够稳）
+           3) 相位 phase ∈ [0,1) 按 拍长×每小节拍数 前进；
+              每次 onset 用 PLL 往拍网格上拉，强击往小节起点拉
+         静音或检测不到时，相位按上次拍长自由运行（默认 120 BPM）。
+         ========================================================== */
+      const TEMPO = {
+        bins: new Float32Array(72),   /* 0.22 ~ 1.62 秒的拍长直方图 */
+        lo: 0.22, hi: 1.62,
+        last: -1,                     /* 上次 onset 时间 */
+        lastBar: -1,                  /* 上次强击重置小节起点的时间 */
+        mean: 0,                      /* flux 慢均值（自适应阈值） */
+        period: 0.50,                 /* 拍长（秒），默认 120 BPM */
+        conf: 0,                      /* 置信度 0..1 */
+        phase: 0,                     /* 小节内相位 0..1，0 = 重音 */
+        t: 0,                         /* 累计时间 */
+        estT: 0,                      /* 距离上次估计的时间 */
+      };
+
+      function tempoBinOf(d) {
+        const n = TEMPO.bins.length;
+        const u = (d - TEMPO.lo) / (TEMPO.hi - TEMPO.lo);
+        return Math.round(u * (n - 1));
+      }
+
+      function updateTempo(dt) {
+        TEMPO.t += dt;
+        const flux = (typeof FEAT_T !== 'undefined' && FEAT_T.flux) || 0;
+        const beats = Math.max(1, GROUND_BAR | 0);
+
+        /* 自适应均值：flux 的长期水平 */
+        TEMPO.mean += (flux - TEMPO.mean) * (1 - Math.exp(-dt / 1.5));
+
+        /* --- onset 检测：明显突增 + 距上次足够远（>= 0.55 拍） --- */
+        const thr = Math.max(0.08, TEMPO.mean * 1.35 + 0.04);
+        if (flux > thr && (TEMPO.last < 0 || TEMPO.t - TEMPO.last > TEMPO.period * 0.55)) {
+          if (TEMPO.last >= 0) {
+            const d = TEMPO.t - TEMPO.last;
+            if (d >= TEMPO.lo && d <= TEMPO.hi) {
+              /* 高斯撒点：容忍节拍抖动 */
+              const c = tempoBinOf(d);
+              for (let k = -2; k <= 2; k++) {
+                const idx = c + k;
+                if (idx < 0 || idx >= TEMPO.bins.length) continue;
+                TEMPO.bins[idx] += Math.exp(-(k * k) / 2.0);
+              }
+            }
+          }
+          /* --- PLL：把相位拉到拍网格 / 小节起点 ---
+             注意：鼓点落在每一拍时，"强击就重置小节"会被每拍触发，
+             于是地面变成"每拍一次"。所以强击重置加了限速：
+             同一小节内最多重置一次（间隔需 > 0.7 小节）。 */
+          const barDurNow = Math.max(0.25, TEMPO.period * beats);
+          const beatPos = TEMPO.phase * beats;
+          const strong = flux > (TEMPO.mean * 2.0 + 0.10);
+          let target = Math.round(beatPos) / beats;        /* 默认：拉到最近拍 */
+          let gain = 0.05;
+          if (strong && (TEMPO.lastBar < 0 || TEMPO.t - TEMPO.lastBar > barDurNow * 0.7)) {
+            target = (TEMPO.phase > 0.5) ? 1 : 0;          /* 强击 -> 小节起点 */
+            gain = 0.12;
+            TEMPO.lastBar = TEMPO.t;
+          }
+          TEMPO.phase += (target - TEMPO.phase) * gain;
+          TEMPO.last = TEMPO.t;
+        }
+
+        /* --- 每 0.5 秒重估一次拍长，并做时间衰减 --- */
+        TEMPO.estT += dt;
+        if (TEMPO.estT >= 0.5) {
+          TEMPO.estT = 0;
+          let best = -1, bestV = 0, sum = 0;
+          for (let i = 0; i < TEMPO.bins.length; i++) {
+            TEMPO.bins[i] *= 0.94;
+            sum += TEMPO.bins[i];
+            if (TEMPO.bins[i] > bestV) { bestV = TEMPO.bins[i]; best = i; }
+          }
+          if (best >= 0 && bestV > 0.6) {
+            const n = TEMPO.bins.length;
+            const d = TEMPO.lo + (best / (n - 1)) * (TEMPO.hi - TEMPO.lo);
+            /* 八度纠错：把拍长折叠进 70~160 BPM 的常用区间。
+               鼓点/军鼓会让 onset 落在 8 分音符上，检测出"半拍"，
+               于是"一小节"被算成 2 拍 —— 折叠后等效于把 BPM 翻倍。 */
+            let p = Math.max(0.27, Math.min(1.5, d));
+            while (p < 0.375) p *= 2;
+            while (p > 0.857) p /= 2;
+            /* 手动倍率：?bpmmul=2 让 BPM 再翻倍（拍长减半） */
+            p = Math.max(0.12, Math.min(2.4, p / BPMMUL));
+            /* 平滑跟随；偏差大时直接跳，避免折叠后要磨很久 */
+            const jump = Math.abs(p - TEMPO.period) > 0.25;
+            TEMPO.period += (p - TEMPO.period) * (jump ? 0.6 : 0.25);
+            TEMPO.conf = Math.min(1, bestV / (sum + 1e-6));
+          } else {
+            TEMPO.conf *= 0.95;
+          }
+        }
+
+        /* --- 相位推进：一小节 = 拍长 × 每小节拍数 --- */
+        const barDur = Math.max(0.25, TEMPO.period * beats);
+        TEMPO.phase += dt / barDur;
+        TEMPO.phase -= Math.floor(TEMPO.phase);
+      }
+
+      function applyGroundDrive(dt) {
+        if (mode !== 'city') return;
+        if (CITY_TINT <= 0 && GROUND_FX <= 0) return;
+        const dayK = Math.max(0, 1 - NIGHT.t);
+
+        /* --- 1) 一小节一次完整起伏 ---
+           相位来自 updateTempo：0 = 重音（峰），半小节 = 谷。
+           形状用 1.4 次方的余弦：峰在重音上更尖、谷更平，
+           听感上就是"重音亮起来、轻音慢慢退下去"。 */
+        updateTempo(dt);
+        let br = 1;
+        if (GROUND_FX > 0) {
+          const w = Math.pow(0.5 + 0.5 * Math.cos(TEMPO.phase * Math.PI * 2), 1.4);
+          const amp = GROUND_FX * (0.20 * dayK + 0.12 * NIGHT.t);
+          br = 1 + amp * (w * 2 - 1);
+        }
+
+        /* --- 2) 情绪色：低频占比决定冷暖 ---
+           纯绝对值不行：多数曲子 FEAT.low 就在 0.45~0.55，正好压在中性点。
+           所以用「相对本曲慢均值的摆动」为主（保证任何曲子都有变化），
+           再混一点绝对值（低音重的曲子整体更暖）。
+           色相仍用句子级平滑，不跟着每一拍闪。 */
+        const tau = GROUND_SMOOTH_TAU;
+        if (!GND.wInit) {
+          GND.wS = LIVE_TONE.weight; GND.wS2 = GND.wS;
+          GND.wSlow = GND.wS; GND.wInit = true;
+        }
+        const kW = 1 - Math.exp(-dt / tau);
+        GND.wS += (LIVE_TONE.weight - GND.wS) * kW;
+        GND.wS2 += (GND.wS - GND.wS2) * kW;
+        GND.wSlow += (GND.wS2 - GND.wSlow) * (1 - Math.exp(-dt / 4.0));
+        const axisAbs = Math.max(-1, Math.min(1, (GND.wS2 - 0.42) * 3.0));
+        const axisRel = Math.max(-1, Math.min(1, (GND.wS2 - GND.wSlow) * 10.0));
+        const axis = Math.max(-1, Math.min(1, 0.35 * axisAbs + 0.65 * axisRel));
+        const kCol = Math.min(0.72, GROUND_FX * (0.60 * dayK + 0.24 * NIGHT.t));
+        const tgt = (axis > 0) ? GROUND_WARM : GROUND_COOL;
+        const mix = Math.abs(axis) * kCol;
+
+        if (PIX.paving && PIX.paving.color) {
+          const b = ensureEnvBase('paving', PIX.paving.color);
+          if (b) {
+            _gndCol.copy(b).lerp(tgt, mix);
+            PIX.paving.color.setRGB(_gndCol.r * br, _gndCol.g * br, _gndCol.b * br);
+          }
+        }
+
+        /* --- 夜景地面：同样的色相 + 呼吸，幅度收一半 --- */
+        if (PIX.pavingNight && PIX.pavingNight.color && GROUND_FX > 0) {
+          const bn = ensureEnvBase('pavingNight', PIX.pavingNight.color);
+          if (bn) {
+            _gndCol.copy(bn).lerp(tgt, mix * 0.5);
+            const brn = 1 + (br - 1) * 0.6 * NIGHT.t;
+            PIX.pavingNight.color.setRGB(_gndCol.r * brn, _gndCol.g * brn, _gndCol.b * brn);
+          }
+        }
+
+        /* --- 3) 夜景霓虹网格 --- */
+        if (PIX.pavingNight) {
+          const mat = PIX.pavingNight;
+          const wantGrid = GROUND_GRID && GROUND_FX > 0 && NIGHT.t > 0.01;
+          if (wantGrid) {
+            if (!mat.emissiveMap) {
+              const tex = makeGroundGridTexture();
+              if (tex) { mat.emissiveMap = tex; mat.needsUpdate = true; }
+            }
+            if (mat.emissiveMap && mat.emissiveMap.offset) {
+              /* 缓慢下滑，让网格"活"起来；速度与能量挂钩 */
+              mat.emissiveMap.offset.y =
+                (mat.emissiveMap.offset.y + dt * (0.006 + 0.020 * AVG.loud)) % 1;
+            }
+            if (mat.emissive && mat.emissive.setHSL) {
+              const hs = neonHSFor(0, NIGHT.time);
+              mat.emissive.setHSL(hs[0], Math.min(0.92, hs[1]), Math.max(0.45, hs[2]));
+            }
+            mat.emissiveIntensity = GROUND_FX * (0.05 + 0.40 * AVG.loud) * NIGHT.t;
+          } else if (mat.emissiveIntensity) {
+            mat.emissiveIntensity = 0;
+          }
+        }
+      }
+
       function traverseDayCity(fn) {
         const kids = cityGroup.children;
         for (let i = 0; i < kids.length; i++) {
@@ -3947,6 +4189,7 @@
         updateRipples(drawDt);
         updateNight(drawDt);
         applyEnvTone();
+        applyGroundDrive(drawDt);      // 地面：情绪色偏 + 亮度呼吸 + 夜景网格
         updateNatureWeather(drawDt);   // 自然风：基调驱动天气/环境
         /* 曝光 = 基准 * 音频微调（0.94~1.06）。
            夜景要把这层音频微调淡出：它是全画面乘性亮度，
