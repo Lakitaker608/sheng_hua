@@ -2396,6 +2396,8 @@
       /* 旱化（生物群系）时树冠转枯黄：只作用于叶材质，树干 / 房屋不动 */
       const DRY_COLOR = new THREE.Color(0x7e682c);      /* 枯黄（偏土褐，和草绿区分更明显） */
       const DRY_K = 0.80;                               /* 最大混入比例（BIO.arid=1 时） */
+      /* 仙人掌单独一套旱化色：不跟草木一起变枯黄，而是略鲜艳的绿（混入比例仍用 DRY_K * DRY_VEG） */
+      const CACTUS_DRY_COLOR = new THREE.Color(0x4FA85A);
       /* 旱化时转枯黄的材质：树冠 leafs* 与草丛 grass（plant_flat* 用的是 leafsGreen，已覆盖）。
          树干 woodBark / 房屋 / 花朵颜色不受影响。 */
       const VEG_DRY_NAMES = /^(leaf|grass)/i;
@@ -5192,6 +5194,8 @@
             im.frustumCulled = false;
             im.visible = false;
             vegRecolor(p.mat);
+            /* 仙人掌：材质名与树冠同为 leafsGreen，靠打标区分，旱化时用 CACTUS_DRY_COLOR */
+            if (/^cactus/i.test(cfg.model)) p.mat.__cactus = true;
             applyVegSway(p.mat, vegGeoHeight(p.geo));
             vegSwayCount++;
             cfg.parent.add(im);
@@ -5410,7 +5414,7 @@
             const mm = list[vi];
             if (!mm || !mm.color || !mm.__vegTint) continue;
             mm.color.copy(mm.__vegTint);
-            if (dryK > 0.002) mm.color.lerp(DRY_COLOR, dryK);
+            if (dryK > 0.002) mm.color.lerp(mm.__cactus ? CACTUS_DRY_COLOR : DRY_COLOR, dryK);
             if (wK > 0.002) mm.color.lerp(SNOW_WHITE, wK);
           }
           /* 供 restoreVegTint() 判断是否需要还原 */
