@@ -1765,6 +1765,37 @@
       }
       globalThis.__nature = __nature;
 
+      /* 针叶树旱化自检：__pine() 打印实例间苗、公园克隆树、绘制区 pen 的清除状态 */
+      function __pine() {
+        let sh = 0, shp = 0, hidP = 0, totP = 0;
+        for (let e = 0; e < ARID_SHED.length; e++) {
+          const it = ARID_SHED[e];
+          sh++;
+          if (it.pine) {
+            shp++;
+            for (let i = 0; i < it.hid.length; i++) { totP++; if (it.hid[i]) hidP++; }
+          }
+        }
+        let pv = 0;
+        for (let i = 0; i < PINE_OBJS.length; i++) {
+          if (PINE_OBJS[i].obj && PINE_OBJS[i].obj.visible) pv++;
+        }
+        const pens = [];
+        for (let i = 0; i < NATURE_PENS.length; i++) {
+          const p = NATURE_PENS[i];
+          if (p && p.pine) {
+            pens.push(i + ':vis=' + p.wrap.visible + ':thr=' + p.pineThr.toFixed(2));
+          }
+        }
+        console.info('[pine] arid=' + BIO.arid.toFixed(2) + ' dryveg=' + DRY_VEG.toFixed(2) +
+          ' cut=' + pineCutValue(BIO.arid, DRY_VEG).toFixed(2) +
+          ' shedEntries=' + sh + ' pineEntries=' + shp +
+          ' pineInst=' + totP + ' hidden=' + hidP +
+          ' clonePines=' + PINE_OBJS.length + ' cloneVisible=' + pv +
+          ' penPines=[' + pens.join(' ') + ']');
+      }
+      globalThis.__pine = __pine;
+
       /* 夜景自检（排查"切夜景后建筑材质异常"用）：__night()  打印夜城构建状态、材质自发光开启数量、光照与曝光 */
       function __night() {
         const kids = (typeof cityNightGroup !== 'undefined' && cityNightGroup)
@@ -2261,7 +2292,7 @@
           const penBoost = (mode === 'nature') ? NATURE_PEN_BOOST : 1;
           const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, (w0 * penBoost) / 2, CITY_CELL_HALF);
           const sxzT = Math.max(0.001, (w0 * penBoost * fit.hFactor) / p.rawW);
-          /* night pens: uniform scale (height already comes from the stretched support section) */
+         
           const syT = p.nightPen ? sxzT
             : Math.max(0.001, (h0 * penBoost * fit.vBoost) / p.rawH);
           /* 尺寸渐变兜底：buildT 归零、画布夹取变化、模式切换都只在这里过渡 */
@@ -2346,15 +2377,15 @@
 
       /* 行道树：沿道路两侧等间距排列；路宽 1.0，树心距路中线 0.66 —— 恰好落在路面边缘外，建筑已缩到 0.68~0.84 倍，腾出 0.31 空隙，不会穿模。 */
       /* Vegetation colour unification；The Kenney Nature Kit models carry NO texture at all -- their */
-      const VEG_HUE = VEG_HUE_P;    /* ?veghue  默认 0.238 ≈ 86°，与地面 #7EA24F 一致 */
-      const VEG_HUE_K = 0.06;         /* only 6% of the original teal offset survives */
-      const VEG_SAT = VEG_SAT_P;    /* ?vegsat  默认 0.34，与地面同量级 */
+      const VEG_HUE = VEG_HUE_P;
+      const VEG_HUE_K = 0.06;        
+      const VEG_SAT = VEG_SAT_P;    
       const VEG_SAT_K = 0.12;
-      const VEG_L_MUL = VEG_L_MUL_P;  /* ?vegl    默认 0.82，略压暗但保留三档明度差 */
+      const VEG_L_MUL = VEG_L_MUL_P;  
       const VEG_MAT_SET = { grass: 1, leafsGreen: 1, leafsDark: 1 };
-      /* 枫叶：Kenney 的 leafsFall 原色是橙，压成更深的红就是「红叶」树 */
+      /* 枫叶：Kenney的leafsFall原色是橙，压成更深的红 */
       const MAPLE_MAT = { leafsFall: 1 };
-      const MAPLE_HUE = 0.080;   /* ≈4° 枫红 */
+      const MAPLE_HUE = 0.080;
       const MAPLE_SAT = 0.84;
       const MAPLE_LIG = 0.42;
       /* 改色后的最终基色（冬季发白从这里重算，不会累积） */
@@ -2363,8 +2394,8 @@
       const VEG_DRY_MATS = [];
       let vegDryT = 0, vegDryLogged = false, vegTintDirty = false, vegCollectLogged = false;
       /* 旱化（生物群系）时树冠转枯黄：只作用于叶材质，树干 / 房屋不动 */
-      const DRY_COLOR = new THREE.Color(0x9C8442);      /* 枯黄（偏土褐，和草绿区分更明显） */
-      const DRY_K = 0.70;                               /* 最大混入比例（BIO.arid=1 时） */
+      const DRY_COLOR = new THREE.Color(0x7e682c);      /* 枯黄（偏土褐，和草绿区分更明显） */
+      const DRY_K = 0.80;                               /* 最大混入比例（BIO.arid=1 时） */
       /* 旱化时转枯黄的材质：树冠 leafs* 与草丛 grass（plant_flat* 用的是 leafsGreen，已覆盖）。
          树干 woodBark / 房屋 / 花朵颜色不受影响。 */
       const VEG_DRY_NAMES = /^(leaf|grass)/i;
@@ -2605,12 +2636,16 @@
               vegSwayCount++;
             });
             natureGroup.add(m);
+            /* 松树：旱化时按 arid/dryveg 清除 */
+            if (/pine|cone/i.test(name)) {
+              PINE_OBJS.push({ obj: m, thr: h1(cnt * 3.3 + 0.7) });
+              aridShedLast = -1;
+            }
             cnt++;
           };
 
           const pick = (arr, k) => arr[Math.floor(h1(k) * arr.length) % arr.length];
 
-          /* ① 公园街区：树 + 灌木 + 草花（投影开启） */
           for (const p of parkCells) {
             for (let t = 0; t < 2; t++) {
               const a = h1(p.i * 3.1 + t) * Math.PI * 2;
@@ -2634,7 +2669,7 @@
             }
           }
 
-          /* ② 行道树：沿道路两侧等间距 */
+          /*行道树：沿道路两侧等间距*/
           buildStreetTrees(loader);
 
           natureGroup.visible = (mode === 'city');
@@ -2642,7 +2677,7 @@
         });
       }
 
-      /* 道路细节：路灯 / 红绿灯 / 路牌 / 电线杆；全部 clone 原型，共享几何体与材质 */
+      /* 道路细节：路灯 / 红绿灯 / 路牌 / 电线杆*/
       function buildRoadDetails(loader) {
         const FILES = {
           light: 'light-square.glb',
@@ -2952,7 +2987,7 @@
               const thr = new Float32Array(count);
               const sd = o.shedSeed || 0;
               for (let i = 0; i < count; i++) thr[i] = h1(i * 2.17 + 0.5 + sd);
-              ARID_SHED.push({ im: im, base: mats, thr: thr, hid: new Uint8Array(count), frac: o.shed });
+              ARID_SHED.push({ im: im, base: mats, thr: thr, hid: new Uint8Array(count), frac: o.shed, pine: !!o.pine });
               /* 异步加载的实例可能在 arid 早已落定后才加入：
                  重置节流值，让下一帧立即按当前 arid 间苗。 */
               aridShedLast = -1;
@@ -3002,7 +3037,8 @@
             wrap.position.set(slot.x, 0, slot.z);
             wrap.add(m);
             naturePenGroup.add(wrap);
-            NATURE_PENS[i] = { wrap, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false };
+            NATURE_PENS[i] = { wrap, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false,
+              pine: !isHouse && /pine|cone/i.test(name), pineThr: h1(i * 1.9 + 0.4) };
           }).catch(e => console.warn('[自然] ' + name, e && e.message));
         }));
 
@@ -3037,7 +3073,7 @@
           return new THREE.Matrix4().compose(pos, q, sc);
         };
         instanceModel(loader, KN_NAT + model + '.glb', count, GEN, natureBgGroup,
-          { swing: true, shed: 0.45, shedSeed: seed });
+          { swing: true, shed: 0.45, shedSeed: seed, pine: /pine|cone/i.test(model) });
       }
 
       function natureMountainRing(count, rMin, rMax, hMin, hMax, seed, color) {
@@ -3177,7 +3213,8 @@
           }
         }
 
-        const place = (buckets, lift) => {
+        const place = (buckets, lift, opts) => {
+          const oo = Object.assign({ receiveShadow: false }, opts || {});
           for (const [name, list] of buckets) {
             instanceModel(loader, KN_SUB + name + '.glb', list.length,
               (k) => {
@@ -3187,14 +3224,16 @@
                 return new THREE.Matrix4().compose(
                   pos, q, new THREE.Vector3(it.sc, it.sc, it.sc));
               },
-              natureBgGroup, { receiveShadow: false }
+              natureBgGroup, oo
             );
           }
         };
         place(houseBk, 0.012);
         place(pathBk, 0.014);
         place(fenceBk, 0.013);
-        place(treeBk, 0.012);
+        /* 郊区的树（tree-large / tree-small）是 suburban 套件里唯一的针叶树形模型：
+           接入松树旱化清除规则（arid > 0.2 或 dryveg > 1.2 时全清）。 */
+        place(treeBk, 0.012, { shed: 0.45, pine: true, shedSeed: 1.7 });
 
         /* ⑤ 村庄之外的零散小树（避开村庄范围） */
         const inVillage = (x, z) => {
@@ -3217,7 +3256,7 @@
         }
         const scatBk = new Map();
         scat.forEach((it, i) => push(scatBk, i % 2 === 0 ? 'tree-large' : 'tree-small', it));
-        place(scatBk, 0.012);
+        place(scatBk, 0.012, { shed: 0.45, pine: true, shedSeed: 3.1 });
 
         console.info('[郊区] ' + VILLAGES.length + ' 个村庄：房舍 ' + houseN +
           ' 栋 + 小径 ' + pathN + ' 段 + 围栏 ' + fenceN +
@@ -3398,6 +3437,7 @@
               shed: /^tree/.test(it.model) ? 0.45
                 : (/^grass|^plant_flat/.test(it.model) ? 0.62
                   : (/^flower/.test(it.model) ? 0.55 : 0)),
+              pine: /pine|cone/i.test(it.model),
               shedSeed: it.seed || 0,
             }
           );
@@ -3772,6 +3812,13 @@
 
           p.wrap.position.set(fit.x, 0, fit.z);
           p.wrap.scale.set(sxz, sy, sxz);
+
+          /* 针叶树 pen：旱化时与背景树同一规则清除（arid > 0.2 或 dryveg > 0.8 全清） */
+          if (p.pine && pineCutValue(BIO.arid, DRY_VEG) > p.pineThr) {
+            p.wrap.visible = false;
+            p.clipPlane.constant = -1;
+            continue;
+          }
 
           /* 自然风：树冠随音乐情绪变色（树干/房屋保持自然本色），再叠一层极轻的自发光做"呼吸"。 */
           if (p.mats) {
@@ -5158,20 +5205,29 @@
       const _bp = new THREE.Vector3();
       /* 旱化间苗：instanceModel 建出来的树/草实例，按阈值隐藏一部分 */
       const ARID_SHED = [];
+      /* 非实例化的松树（buildNature 里 clone 的公园树） */
+      const PINE_OBJS = [];
+      /* 针叶树（pine / cone）的旱化清除比例：
+         随 arid × dryveg 线性增加；arid > 0.2 或 dryveg > 1.2 时直接全清。 */
+      function pineCutValue(arid, dryV) {
+        return (arid > 0.2 || dryV > 1.2) ? 1 : Math.max(0, Math.min(1, arid * dryV));
+      }
       const _sh4 = new THREE.Matrix4();
       let aridShedLast = -1;
 
-      function updateAridShed(arid) {
-        if (!ARID_SHED.length) return;
+      function updateAridShed(arid, dryveg) {
+        if (!ARID_SHED.length && !PINE_OBJS.length) return;
         if (Math.abs(arid - aridShedLast) < 0.012) return;
         aridShedLast = arid;
+        const dryV = (dryveg === undefined) ? DRY_VEG : dryveg;
+        const pineCut = pineCutValue(arid, dryV);
         for (let e = 0; e < ARID_SHED.length; e++) {
           const it = ARID_SHED[e];
           const base = it.base, thr = it.thr, hid = it.hid, n = base.length;
-          const cut = it.frac * arid;
+          const cut = it.pine ? pineCut : it.frac * arid;
           let dirty = false;
           for (let i = 0; i < n; i++) {
-            const want = thr[i] < cut ? 1 : 0;
+            const want = (it.pine ? thr[i] < pineCut : thr[i] < cut) ? 1 : 0;
             if (hid[i] === want) continue;
             hid[i] = want;
             if (want) { _sh4.makeScale(0, 0, 0); it.im.setMatrixAt(i, _sh4); }
@@ -5179,6 +5235,14 @@
             dirty = true;
           }
           if (dirty) it.im.instanceMatrix.needsUpdate = true;
+        }
+        /* 非实例化的松树（buildNature 里 clone 出来的公园树）直接按阈值隐藏 */
+        for (let pi = 0; pi < PINE_OBJS.length; pi++) {
+          const po = PINE_OBJS[pi];
+          const vert = po.obj;
+          if (!vert) continue;
+          const wantVis = po.thr >= pineCut;
+          if (vert.visible !== wantVis) vert.visible = wantVis;
         }
       }
 
@@ -5369,7 +5433,7 @@
           updateScatter(sd, sd.grow === 'arid' ? BIO.arid : bloomAmt, BIO.arid);
         }
         /* 树与草丛的间苗（instanceModel 建的实例） */
-        updateAridShed(BIO.arid);
+        updateAridShed(BIO.arid, DRY_VEG);
       }
 
       /* 城市夜景：建筑自发光 + 霓虹随情绪变化；· 用 colormap 当 emissiveMap -> 亮的地方（窗户）发光强、暗墙面几乎不亮 */
