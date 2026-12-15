@@ -134,6 +134,10 @@
       const VEG_DEBUG = _pickRec('vedbg', ['0', '1'], '0') === '1';
       /* 旱化时树冠转枯黄的强度：0 = 关，1 = 默认（混入 55%），2 = 更彻底 */
       const DRY_VEG = Math.max(0, _numRec('dryveg', 1.0, -0.01, 2.0));
+      /* ?arid= / ?bloom=：直接指定生物群系强度（0~1），不需要播放音频。
+         不传时为 -1 = 不干预，仍由音乐的情绪量驱动。 */
+      const ARID_FORCE = _numRec('arid', -1, -1.5, 1.001);
+      const BLOOM_FORCE = _numRec('bloom', -1, -1.5, 1.001);
       /* 贴图候选集（按优先级）：② tex/       1K WebP 精简版  —— 随仓库分发（约 1 MB），clone 即可用 */
       /* 建筑尺寸（与 SDF 版保持一致） */
       const BW = 0.76;   // 半宽
@@ -2220,6 +2224,8 @@
 
       /* nature mode: draw-area models (trees + houses) 24% larger */
       const NATURE_PEN_BOOST = PEN_BOOST;   /* ?penbig 默认 1.24 */
+      /* 绘制区的郊区房屋额外放大 1.5 倍（与背景村屋一致） */
+      const NATURE_HOUSE_SCALE = 1.5;
 
       function rebuildPens() {
         const bH = easeBar(buildT, 0.10, 0.52);
@@ -2353,10 +2359,15 @@
       const MAPLE_LIG = 0.42;
       /* 改色后的最终基色（冬季发白从这里重算，不会累积） */
       const VEG_TINT_MATS = [];
+      /* 旱化实际作用的材质：由场景遍历收集（不依赖 vegRecolor 是否登记过） */
+      const VEG_DRY_MATS = [];
+      let vegDryT = 0, vegDryLogged = false, vegTintDirty = false, vegCollectLogged = false;
       /* 旱化（生物群系）时树冠转枯黄：只作用于叶材质，树干 / 房屋不动 */
-      const DRY_COLOR = new THREE.Color(0xA8975A);      /* 枯黄 */
-      const DRY_K = 0.55;                               /* 最大混入比例（BIO.arid=1 时） */
-      const VEG_DRY_NAMES = /^leaf/i;                   /* leafsGreen / leafsDark / leafsFall */
+      const DRY_COLOR = new THREE.Color(0x9C8442);      /* 枯黄（偏土褐，和草绿区分更明显） */
+      const DRY_K = 0.70;                               /* 最大混入比例（BIO.arid=1 时） */
+      /* 旱化时转枯黄的材质：树冠 leafs* 与草丛 grass（plant_flat* 用的是 leafsGreen，已覆盖）。
+         树干 woodBark / 房屋 / 花朵颜色不受影响。 */
+      const VEG_DRY_NAMES = /^(leaf|grass)/i;
       const VEG_MAT_DONE = new Set();
       /* 供 __nature() 打印：真正改到的材质名、以及"像植被但不在白名单"的材质名 */
       const VEG_RECOLORED_NAMES = new Set();
@@ -2935,6 +2946,17 @@
             im.receiveShadow = !!o.receiveShadow;
             for (let i = 0; i < count; i++) im.setMatrixAt(i, mats[i]);
             im.instanceMatrix.needsUpdate = true;
+            if (o.shed > 0) {
+              /* 旱化间苗：记录原始矩阵 + 每株稳定阈值，
+                 旱化时把 thr < frac*arid 的实例缩到 0（不改实例总数，免重建网格） */
+              const thr = new Float32Array(count);
+              const sd = o.shedSeed || 0;
+              for (let i = 0; i < count; i++) thr[i] = h1(i * 2.17 + 0.5 + sd);
+              ARID_SHED.push({ im: im, base: mats, thr: thr, hid: new Uint8Array(count), frac: o.shed });
+              /* 异步加载的实例可能在 arid 早已落定后才加入：
+                 重置节流值，让下一帧立即按当前 arid 间苗。 */
+              aridShedLast = -1;
+            }
             if (o.swing) { vegRecolor(p.mat); applyVegSway(p.mat, vegGeoHeight(p.geo)); vegSwayCount++; }
             parent.add(im);
           }
@@ -3014,7 +3036,8 @@
           const sc = new THREE.Vector3(s0, s0, s0);
           return new THREE.Matrix4().compose(pos, q, sc);
         };
-        instanceModel(loader, KN_NAT + model + '.glb', count, GEN, natureBgGroup, { swing: true });
+        instanceModel(loader, KN_NAT + model + '.glb', count, GEN, natureBgGroup,
+          { swing: true, shed: 0.45, shedSeed: seed });
       }
 
       function natureMountainRing(count, rMin, rMax, hMin, hMax, seed, color) {
@@ -3082,11 +3105,13 @@
       function buildSuburbanVillages(loader) {
         const Y = new THREE.Vector3(0, 1, 0);
 
-        /* 局部 (u,v) → 世界 (x,z) */
+        /* 局部 (u,v) → 世界 (x,z)。村庄整体等比放大 1.5 倍：
+           位置 (u,v) 与模型尺度同时 ×1.5，内部相对关系不变，避免放大后互相穿模。 */
+        const VS = 1.5;
         const W = (a, R, u, v) => {
-          const rad = R + u;
-          return [rad * Math.sin(a) + v * Math.cos(a),
-          rad * Math.cos(a) - v * Math.sin(a)];
+          const rad = R + u * VS;
+          return [rad * Math.sin(a) + v * VS * Math.cos(a),
+          rad * Math.cos(a) - v * VS * Math.sin(a)];
         };
 
         const houseBk = new Map();
@@ -3107,7 +3132,7 @@
           /* ① 小径：沿径向铺 7 块，长轴指向径向 */
           for (const u of VILLAGE_LANE_U) {
             const w = W(a, R, u, 0);
-            push(pathBk, 'path-long', { x: w[0], z: w[1], yaw: a, sc: 4.5 });
+            push(pathBk, 'path-long', { x: w[0], z: w[1], yaw: a, sc: 4.5 * VS });
             pathN++;
           }
 
@@ -3122,11 +3147,11 @@
               const hw = W(a, R, u, side * 2.4);
               const hn = SUBURB_ROW[hIdx % SUBURB_ROW.length];
               hIdx++; houseN++;
-              push(houseBk, hn, { x: hw[0], z: hw[1], yaw: houseYaw, sc: 1.15 });
+              push(houseBk, hn, { x: hw[0], z: hw[1], yaw: houseYaw, sc: 1.725 });
 
               /* 门径：从小径接到门口 */
               const pw = W(a, R, u, side * 1.42);
-              push(pathBk, 'path-long', { x: pw[0], z: pw[1], yaw: houseYaw, sc: 3.2 });
+              push(pathBk, 'path-long', { x: pw[0], z: pw[1], yaw: houseYaw, sc: 3.2 * VS });
               pathN++;
             }
 
@@ -3135,7 +3160,7 @@
               const fw = W(a, R, u, side * 1.15);
               const fn = SUBURB_FENCES[fIdx % SUBURB_FENCES.length];
               fIdx++; fenceN++;
-              push(fenceBk, fn, { x: fw[0], z: fw[1], yaw: a, sc: 1.30 });
+              push(fenceBk, fn, { x: fw[0], z: fw[1], yaw: a, sc: 1.30 * VS });
             }
           }
 
@@ -3147,7 +3172,7 @@
             push(treeBk, nm, {
               x: tw[0], z: tw[1],
               yaw: h1(tIdx * 1.7 + a) * Math.PI * 2,
-              sc: 2.4,
+              sc: 2.4 * VS,
             });
           }
         }
@@ -3175,7 +3200,7 @@
         const inVillage = (x, z) => {
           for (const V of VILLAGES) {
             const vx = V.R * Math.sin(V.a), vz = V.R * Math.cos(V.a);
-            if (Math.hypot(x - vx, z - vz) < 8.0) return true;
+            if (Math.hypot(x - vx, z - vz) < 12.0) return true;
           }
           return false;
         };
@@ -3253,7 +3278,7 @@
           for (let vi = 0; vi < VILLAGES.length; vi++) {
             const V = VILLAGES[vi];
             const vx = V.R * Math.sin(V.a), vz = V.R * Math.cos(V.a);
-            if (Math.sqrt((x - vx) * (x - vx) + (z - vz) * (z - vz)) < 8.5) return true;
+            if (Math.sqrt((x - vx) * (x - vx) + (z - vz) * (z - vz)) < 12.75) return true;
           }
           return false;
         };
@@ -3367,7 +3392,14 @@
                 Y, h1(k * 4.7 + it.seed) * Math.PI * 2);
               return new THREE.Matrix4().compose(pos, q, new THREE.Vector3(sc, sc, sc));
             },
-            natureBgGroup, { receiveShadow: false, swing: true }
+            natureBgGroup, {
+              receiveShadow: false, swing: true,
+              /* 旱化间苗比例：草丛削得最多，树次之，花少量 */
+              shed: /^tree/.test(it.model) ? 0.45
+                : (/^grass|^plant_flat/.test(it.model) ? 0.62
+                  : (/^flower/.test(it.model) ? 0.55 : 0)),
+              shedSeed: it.seed || 0,
+            }
           );
         }
       }
@@ -3713,7 +3745,8 @@
           const want = (i < N && buildT >= t0) ? 1 : 0;
 
           /* ---- 先算整栋目标尺寸 ---- */
-          const h0 = sl.base * sl.s * kQ * qH * (0.35 + 0.65 * bH);
+          const houseMul = (sl.kind === 'house') ? NATURE_HOUSE_SCALE : 1;
+          const h0 = sl.base * houseMul * sl.s * kQ * qH * (0.35 + 0.65 * bH);
           const sy0 = Math.max(0.001, h0 / p.rawH);
           const halfW = (p.rawW || 1) * sy0 * 0.5;
 
@@ -4809,13 +4842,42 @@
         };
       }
 
-      /* 离开自然风时把冬季发白还原（否则城市里会留着白雪树） */
+      /* 从场景里收集所有"该枯黄"的材质（leafs* / grass），
+         并记下基色 __vegTint。这样即使某条构建路径没走 vegRecolor，
+         旱化也能生效。 */
+      function collectDryMats() {
+        const add = (m) => {
+          if (!m || Array.isArray(m) || !m.color) return;
+          if (!VEG_DRY_NAMES.test(m.name || '')) return;
+          if (!m.__vegTint) m.__vegTint = m.color.clone();
+          if (VEG_DRY_MATS.indexOf(m) < 0) VEG_DRY_MATS.push(m);
+        };
+        if (!root) return;
+        root.traverse((o) => {
+          if (!o.isMesh) return;
+          const mt = o.material;
+          if (!mt) return;
+          if (Array.isArray(mt)) { for (let i = 0; i < mt.length; i++) add(mt[i]); }
+          else add(mt);
+        });
+        if (!vegCollectLogged && VEG_DRY_MATS.length) {
+          vegCollectLogged = true;
+          console.info('[植被] 可旱化材质 ' + VEG_DRY_MATS.length + ' 份（leafs* / grass）');
+        }
+      }
+
+      /* 离开自然风时把旱化 / 冬季发白还原，否则城市里会留着黄树白雪 */
       function restoreVegTint() {
-        if (SEASON.applied <= 0.001) return;
+        if (!vegTintDirty) return;
         for (let vi = 0; vi < VEG_TINT_MATS.length; vi++) {
           const mm = VEG_TINT_MATS[vi];
           if (mm && mm.color && mm.__vegTint) mm.color.copy(mm.__vegTint);
         }
+        for (let vi = 0; vi < VEG_DRY_MATS.length; vi++) {
+          const mm = VEG_DRY_MATS[vi];
+          if (mm && mm.color && mm.__vegTint) mm.color.copy(mm.__vegTint);
+        }
+        vegTintDirty = false;
         SEASON.applied = 0;
         SEASON.winter = 0;
         SEASON.autumn = 0;
@@ -5016,6 +5078,9 @@
         const d = {
           cfg: cfg, meshes: [],
           pos: [], quat: [], scl: [], thr: [],
+          /* 旱化时动态调整用：簇中心、未缩放偏移、每簇株数 */
+          cx: [], cz: [], ox: [], oz: [],
+          cluster: 1, y: cfg.y,
           /* 'bloom' = 随花期生长，'arid' = 随沙化生长 */
           grow: cfg.grow || 'bloom',
         };
@@ -5056,8 +5121,11 @@
             const s0 = cfg.scale[0] + h1(idx * 7.7 + cfg.seed) * (cfg.scale[1] - cfg.scale[0]);
             /* 簇内偏移按自身尺度放大 —— 远处的一簇才会读成"一丛花"而不是几个点 */
             const ka = h1(idx * 3.1 + 0.77 + cfg.seed) * Math.PI * 2;
-            const kr = Math.sqrt(h1(idx * 5.3 + 1.31 + cfg.seed)) * (cfg.spread || 0) * s0;
-            d.pos.push(new THREE.Vector3(cx + Math.cos(ka) * kr, cfg.y, cz + Math.sin(ka) * kr));
+            const u1 = Math.sqrt(h1(idx * 5.3 + 1.31 + cfg.seed));
+            const ox = Math.cos(ka) * u1 * (cfg.spread || 0);
+            const oz = Math.sin(ka) * u1 * (cfg.spread || 0);
+            d.pos.push(new THREE.Vector3(cx + ox * s0, cfg.y, cz + oz * s0));
+            d.cx.push(cx); d.cz.push(cz); d.ox.push(ox); d.oz.push(oz);
             const q = new THREE.Quaternion();
             q.setFromAxisAngle(YAXIS, h1(idx * 4.13 + cfg.seed) * Math.PI * 2);
             d.quat.push(q);
@@ -5066,6 +5134,7 @@
             idx++;
           }
         }
+        d.cluster = cluster;
         SCATTERS.push(d);
         loader.loadAsync(KN_NAT + cfg.model + '.glb').then(g => {
           const parts = gltfParts(g.scene);
@@ -5086,24 +5155,65 @@
 
       const _bm4 = new THREE.Matrix4();
       const _bv = new THREE.Vector3();
+      const _bp = new THREE.Vector3();
+      /* 旱化间苗：instanceModel 建出来的树/草实例，按阈值隐藏一部分 */
+      const ARID_SHED = [];
+      const _sh4 = new THREE.Matrix4();
+      let aridShedLast = -1;
 
-      function updateScatter(d, amount) {
+      function updateAridShed(arid) {
+        if (!ARID_SHED.length) return;
+        if (Math.abs(arid - aridShedLast) < 0.012) return;
+        aridShedLast = arid;
+        for (let e = 0; e < ARID_SHED.length; e++) {
+          const it = ARID_SHED[e];
+          const base = it.base, thr = it.thr, hid = it.hid, n = base.length;
+          const cut = it.frac * arid;
+          let dirty = false;
+          for (let i = 0; i < n; i++) {
+            const want = thr[i] < cut ? 1 : 0;
+            if (hid[i] === want) continue;
+            hid[i] = want;
+            if (want) { _sh4.makeScale(0, 0, 0); it.im.setMatrixAt(i, _sh4); }
+            else it.im.setMatrixAt(i, base[i]);
+            dirty = true;
+          }
+          if (dirty) it.im.instanceMatrix.needsUpdate = true;
+        }
+      }
+
+      function updateScatter(d, amount, arid) {
         if (!d.meshes.length) return;
         const on = amount > 0.02;
         for (const im of d.meshes) im.visible = on;
         if (!on) { d.lastAmt = 0; return; }
-        /* 生长量几乎没变就不重写矩阵：BIO 本身已平滑，
+        const ar = arid || 0;
+        /* 生长量或旱化程度几乎没变就不重写矩阵：BIO 本身已平滑，
            静态段落里每帧上传十几组实例矩阵纯属浪费。 */
-        if (d.lastAmt !== undefined && Math.abs(amount - d.lastAmt) < 0.0025) return;
+        if (d.lastAmt !== undefined &&
+            Math.abs(amount - d.lastAmt) < 0.0025 &&
+            Math.abs((d.lastArid || 0) - ar) < 0.004) return;
         d.lastAmt = amount;
+        d.lastArid = ar;
+        const nClu = d.cluster || 1;
+        /* 旱化：每簇留下的株数变少（cluster 收缩），簇内间距摊开（spread 放大） */
+        const keepClu = Math.max(1, Math.round(nClu * (1 - 0.55 * ar)));
+        const spreadMul = 1 + 0.9 * ar;
         const span = 1 - 0.72;                 /* 阈值范围，越小越齐刷刷 */
         for (let i = 0; i < d.pos.length; i++) {
           const thr = d.thr[i] * 0.72;
           let g = (amount - thr) / 0.30;
           g = g < 0 ? 0 : (g > 1 ? 1 : g);
+          if (nClu > 1 && (i % nClu) >= keepClu) g = 0;   /* 簇内被旱化剔除的成员 */
           const sc = d.scl[i] * g;
           _bv.set(sc, sc, sc);
-          _bm4.compose(d.pos[i], d.quat[i], _bv);
+          if (d.cx && d.cx.length > i) {
+            _bp.set(d.cx[i] + d.ox[i] * d.scl[i] * spreadMul, d.y || 0,
+                    d.cz[i] + d.oz[i] * d.scl[i] * spreadMul);
+            _bm4.compose(_bp, d.quat[i], _bv);
+          } else {
+            _bm4.compose(d.pos[i], d.quat[i], _bv);
+          }
           for (const im of d.meshes) im.setMatrixAt(i, _bm4);
         }
         for (const im of d.meshes) im.instanceMatrix.needsUpdate = true;
@@ -5120,9 +5230,11 @@
         buildScatter(loader, { model: 'flower_redA', n: 80, seed: 1.7, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom' });
         buildScatter(loader, { model: 'flower_yellowA', n: 80, seed: 3.1, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom' });
         buildScatter(loader, { model: 'flower_purpleA', n: 80, seed: 5.3, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom' });
-        /* 仙人掌：沙漠化时渐生 */
-        buildScatter(loader, { model: 'cactus_short', n: 34, seed: 2.3, minR: 4.5, maxR: 18.0, y: 0.015, scale: [0.55, 0.95], parent: grassGroup, grow: 'arid' });
-        buildScatter(loader, { model: 'cactus_tall', n: 20, seed: 6.1, minR: 5.0, maxR: 18.0, y: 0.015, scale: [0.55, 0.90], parent: grassGroup, grow: 'arid' });
+        /* 仙人掌：沙漠化时渐生。旱化程度越高，可见株数越多（受 BIO.arid 驱动），
+           所以基础数量给足，且补一组远景仙人掌（远处的株型放大，否则只有几个像素）。 */
+        buildScatter(loader, { model: 'cactus_short', n: 70, seed: 2.3, minR: 4.5, maxR: 22.0, y: 0.015, scale: [0.825, 1.425], parent: grassGroup, grow: 'arid' });
+        buildScatter(loader, { model: 'cactus_tall', n: 40, seed: 6.1, minR: 5.0, maxR: 22.0, y: 0.015, scale: [0.825, 1.35], parent: grassGroup, grow: 'arid' });
+        buildScatter(loader, { model: 'cactus_short', n: 26, seed: 8.9, minR: 22.0, maxR: 48.0, y: 0.015, scale: [2.25, 3.60], parent: grassGroup, grow: 'arid' });
 
         /* ---- 远景：草与花共用同一批"丛中心" ----
            之前花是自己成片的，和草丛各走各的。现在每圈先定丛中心，
@@ -5170,7 +5282,7 @@
             farFlowerN += B.fn * 2;
           }
         }
-        console.info('[生态] 近景花 240 株 + 远景 3 圈草花同丛 + 仙人掌 54 株');
+        console.info('[生态] 近景花 240 株 + 远景 3 圈草花同丛 + 仙人掌 136 株');
       }
 
       let VEG_DBG_LOGGED = false;
@@ -5202,6 +5314,15 @@
               ' bloom=1(forced)');
           }
         }
+        /* ?arid= / ?bloom=：直接指定生物群系（0~1），不需要音频。
+           放在 smoothed 之后、其它覆盖之前，保证这里给的值是本帧最终值。 */
+        if (ARID_FORCE >= 0) BIO.arid = Math.min(1, ARID_FORCE);
+        if (BLOOM_FORCE >= 0) BIO.bloom = Math.min(1, BLOOM_FORCE);
+        if (!VEG_DBG_LOGGED && (ARID_FORCE >= 0 || BLOOM_FORCE >= 0)) {
+          VEG_DBG_LOGGED = true;
+          console.info('[生态] 手动指定 arid=' + BIO.arid.toFixed(2) +
+            ' bloom=' + BIO.bloom.toFixed(2) + '（不依赖音频）');
+        }
         /* 地面：把生态贴图挂上去 */
         const gm = ensureGrassMat();
         if (gm && bioTex && gm.map !== bioTex) {
@@ -5214,27 +5335,41 @@
            从改色后的基色 __vegTint 重算，逐帧覆盖不会累积。
            顺序很重要：雪要盖在枯草上，反过来会显得"雪被烤黄"。 */
         {
+          /* 作用对象 = 从场景里收集的枯黄材质（leafs* / grass）；
+             不依赖 vegRecolor 的登记，避免"某条构建路径没登记 -> 不生效"。 */
+          vegDryT += dt;
+          if (vegDryT > 2.0 || VEG_DRY_MATS.length === 0) { vegDryT = 0; collectDryMats(); }
           const dryK = Math.min(1, BIO.arid * DRY_K * DRY_VEG);
           const wK = Math.min(1, SEASON.winter * 0.85);
-          for (let vi = 0; vi < VEG_TINT_MATS.length; vi++) {
-            const mm = VEG_TINT_MATS[vi];
+          const list = VEG_DRY_MATS.length ? VEG_DRY_MATS : VEG_TINT_MATS;
+          for (let vi = 0; vi < list.length; vi++) {
+            const mm = list[vi];
             if (!mm || !mm.color || !mm.__vegTint) continue;
             mm.color.copy(mm.__vegTint);
-            if (dryK > 0.002 && VEG_DRY_NAMES.test(mm.name || '')) {
-              mm.color.lerp(DRY_COLOR, dryK);
-            }
+            if (dryK > 0.002) mm.color.lerp(DRY_COLOR, dryK);
             if (wK > 0.002) mm.color.lerp(SNOW_WHITE, wK);
           }
           /* 供 restoreVegTint() 判断是否需要还原 */
           SEASON.applied = Math.max(dryK, wK);
+          vegTintDirty = true;
+          if (!vegDryLogged && dryK > 0.02) {
+            vegDryLogged = true;
+            console.info('[植被] 旱化生效：' + list.length + ' 份材质，dryK=' +
+              dryK.toFixed(2) + '（arid=' + BIO.arid.toFixed(2) + '）');
+          }
         }
 
-        /* 按 grow 标签统一更新：'bloom' 跟花期、'arid' 跟沙化。 */
+        /* 按 grow 标签统一更新：'bloom' 跟花期、'arid' 跟沙化。
+           旱化同时压低花期（花变少），并把 arid 传给 updateScatter
+           以收缩 cluster、放大 spread。 */
+        const bloomAmt = BIO.bloom * (1 - 0.65 * BIO.arid);
         for (let si = 0; si < SCATTERS.length; si++) {
           const sd = SCATTERS[si];
           if (!sd) continue;
-          updateScatter(sd, sd.grow === 'arid' ? BIO.arid : BIO.bloom);
+          updateScatter(sd, sd.grow === 'arid' ? BIO.arid : bloomAmt, BIO.arid);
         }
+        /* 树与草丛的间苗（instanceModel 建的实例） */
+        updateAridShed(BIO.arid);
       }
 
       /* 城市夜景：建筑自发光 + 霓虹随情绪变化；· 用 colormap 当 emissiveMap -> 亮的地方（窗户）发光强、暗墙面几乎不亮 */
