@@ -854,8 +854,8 @@
       }
 
       // 没有真实音频时完全不绘制；响度越高，绘制个体越多。
-      // 前 8 秒只听不画，第 8 秒将音色特征记入 TONE，之后建筑样式不再随音乐抖动。
-      const TONE_SEC = 8;
+      // 前 6 秒只听不画，第 6 秒将音色特征记入 TONE，之后建筑样式不再随音乐抖动。
+      const TONE_SEC = 6;
       const TONE = { bright: 0.5, tonal: 0.5, weight: 0.5, energy: 0.5, ready: false, t: 0, ver: 0 };
 
       function resetTone() {
@@ -866,7 +866,7 @@
         TONE.ver++;
         liveTinted = false;
         LIVE_TONE.bright = LIVE_TONE.tonal = LIVE_TONE.weight = 0.5;
-        // 不调用 resetCityTone()：保留上一次配色，等新基调定好后再换，避免重绘后 8 秒没有颜色
+        // 不调用 resetCityTone()：保留上一次配色，等新基调定好后再换，避免重绘后 6 秒没有颜色
         for (const p of PEN) if (p) { p.tinted = false; p.rippled = false; p.palK = 0; }
         RIPPLES.length = 0;
         // 只还原白天楼群；cityGroup 同时装着 cityDayGroup 和 cityNightGroup
