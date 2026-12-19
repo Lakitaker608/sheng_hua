@@ -118,6 +118,10 @@
       // ?arid= / ?bloom= 直接指定生物群系强度（0~1）；-1 表示由音乐驱动
       const ARID_FORCE = _numRec('arid', -1, -1.5, 1.001);
       const BLOOM_FORCE = _numRec('bloom', -1, -1.5, 1.001);
+      const BIOME_WX = _pickRec('biomewx', ['on', 'off'], 'on') === 'on';   // 自然风：天气↔生物群系联动
+      const FAUNA_ON = _pickRec('fauna', ['on', 'off'], 'on') === 'on';      // 自然风小生物（蝴蝶/萤火虫）
+      const ANIMALS_ON = _pickRec('animals', ['on', 'off'], 'on') === 'on';  // 自然风动物（Quaternius 动画模型）
+      const SSAO_AUTO = _pickRec('ssaoauto', ['on', 'off'], 'on') === 'on';  // SSAO 帧时过高时自动暂停
 
       /* 相机 */
       // 城市与自然风的相机预设，均为侧方位俯视
@@ -4340,6 +4344,8 @@
 
       // 这些要在 layout() 之前声明，applyQuality() 会提前调用 layout()
       let ssaoOn = true, composer = null, ssaoPass = null, outputPass = null;
+      // SSAO 帧时兜底：自动旁路相关状态（保留 ssaoOn 开关状态，不替用户改设置）
+      let ssaoSuspended = false, ssaoSlowT = 0, ssaoFastT = 0, ssaoAutoTries = 0;
 
       function layout() {
         const w = cvs.clientWidth || window.innerWidth;
@@ -4488,7 +4494,7 @@
         sun.target.position.set(0, 1.0, 0);
         sun.position.set(-6.2, 8.0, 6.6);
 
-        if (ssaoOn && composer) {
+        if (ssaoOn && composer && !ssaoSuspended) {
           composer.render();
         } else {
           renderer.render(scene, camera);
@@ -4522,6 +4528,28 @@
 
         // 帧时变化后调整像素比
         emaDt = emaDt * 0.90 + Math.min(dtRaw, 0.05) * 0.10;
+
+        // SSAO 自动旁路：帧时持续偏高 → 临时跳过 composer（保留 ssaoOn 状态，不替用户改设置）；
+        // 帧时回落并稳定后再恢复。?ssaoauto=off 可关闭此兜底。
+        if (ssaoOn && composer && SSAO_AUTO) {
+          if (emaDt > 0.030) { ssaoSlowT += dtRaw; ssaoFastT = 0; }
+          else if (emaDt < 0.020) { ssaoFastT += dtRaw; ssaoSlowT = 0; }
+          if (!ssaoSuspended && ssaoSlowT > 1.2) {
+            ssaoSuspended = true; ssaoSlowT = 0;
+            const sb = document.getElementById('b-ssao');
+            if (sb) sb.textContent = 'SSAO 自动暂停';
+            console.info('[SSAO] 帧时偏高，自动暂停（emaDt=' + (emaDt * 1000).toFixed(1) +
+              'ms；?ssaoauto=off 可关）');
+          } else if (ssaoSuspended && ssaoFastT > 2.0 && ssaoAutoTries < 1) {
+            // 自动恢复只试一次：避免"恢复→又超时→暂停"的反复拉锯
+            ssaoSuspended = false; ssaoFastT = 0; ssaoAutoTries++;
+            const sb = document.getElementById('b-ssao');
+            if (sb) sb.textContent = 'SSAO 开';
+            console.info('[SSAO] 帧时恢复，重新启用');
+          }
+        } else {
+          ssaoSuspended = false; ssaoSlowT = 0; ssaoFastT = 0;
+        }
 
         if (adaptive) {
           if (warmup > 0) warmup--;
@@ -4576,6 +4604,20 @@
 
       function wxClamp(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
       function wxMix(a, b, t) { return a + (b - a) * t; }
+      // 旱化时天气的替代色：沙色热霾雾 / 暖阳
+      const SAND_FOG = new THREE.Color(0xCFC4A8);
+      const WARM_SUN = new THREE.Color(0xFFEFD0);
+
+      // 天气与生物群系共用的有效群系值：与 updateBiome 一致，?arid=/?bloom= 强制优先
+      function biomeEff() {
+        if (!TONE.ready) return { arid: 0, bloom: 0 };
+        const bt = biomeTargets();
+        const bw = Math.max(0, 1 - SEASON.winter);   // 冬季 bloom 归零
+        return {
+          arid: (ARID_FORCE >= 0) ? Math.min(1, ARID_FORCE) : bt.arid,
+          bloom: ((BLOOM_FORCE >= 0) ? Math.min(1, BLOOM_FORCE) : bt.bloom) * bw,
+        };
+      }
 
 
       function natureWeatherTarget() {
@@ -4611,6 +4653,23 @@
         const scLo = new THREE.Color(WX_CORNERS.storm.sunCol).lerp(new THREE.Color(WX_CORNERS.mist.sunCol), t);
         const scHi = new THREE.Color(WX_CORNERS.windy.sunCol).lerp(new THREE.Color(WX_CORNERS.clear.sunCol), t);
         out.sunCol = scLo.lerp(scHi, b);
+
+        // ---- 天气读取生物群系：旱化封雨/加风/减霾/暖光；花期空气更润 ----
+        if (BIOME_WX) {
+          const be = biomeEff();
+          const arid = be.arid, bloom = be.bloom;
+          out.rain = wxClamp(out.rain * (1 - 0.85 * arid));
+          out.wind = wxClamp(out.wind + 0.30 * arid * (1 - 0.5 * bloom));
+          out.near *= (1 + 0.35 * arid);
+          out.far *= (1 + 0.25 * arid);
+          out.sun *= (1 + 0.18 * arid);
+          out.fogCol.lerp(SAND_FOG, 0.45 * arid);
+          out.sunCol.lerp(WARM_SUN, 0.25 * arid);
+          out.wind *= (1 - 0.25 * bloom);
+          out.near *= (1 - 0.10 * bloom);
+          out.far *= (1 - 0.08 * bloom);
+          out.rain = wxClamp(out.rain + 0.15 * bloom * (1 - arid));
+        }
 
         return out;
       }
@@ -4968,8 +5027,9 @@
           }
         }
         if (puddles) {
-          puddles.visible = WX.wet > 0.02;
-          if (puddles.material) puddles.material.opacity = WX.wet * 0.78;
+          const aridP = BIOME_WX ? BIO.arid : 0;      // 沙地少积水
+          puddles.visible = WX.wet > 0.02 && aridP < 0.9;
+          if (puddles.material) puddles.material.opacity = WX.wet * 0.78 * (1 - 0.6 * aridP);
         }
 
         updateRain(dt, WX.rain, WX.wind);
@@ -5292,8 +5352,469 @@
             });
           }
         }
+        buildFauna();
+        buildAnimals();
         console.info('[生态] 近景花 240 株 + 远景 3 圈草花同丛 + 仙人掌 136 株');
       }
+
+      /* 小生物（纯几何/Points，不需要外部模型）：蝴蝶随花期、萤火虫随暗场 */
+      const FAUNA = { built: false, t: 0, bfly: [], fireData: [], fireAmt: 0 };
+      const BFLY_MAX = 36;
+      const FIREFLY_N = 56;
+      const _faP = new THREE.Vector3();
+      const _faS = new THREE.Vector3();
+      const _faQ = new THREE.Quaternion();
+      const _faQ2 = new THREE.Quaternion();
+      const _faM = new THREE.Matrix4();
+      const _faZero = new THREE.Matrix4().makeScale(0, 0, 0);
+      const _faY = new THREE.Vector3(0, 1, 0);
+      const _faZ = new THREE.Vector3(0, 0, 1);
+
+      function buildFauna() {
+        if (FAUNA.built) return;
+        FAUNA.built = true;
+        if (!FAUNA_ON) return;
+
+        // ---------- 蝴蝶：1 个 InstancedMesh（右翅几何 + 身体烘焙成同一几何；每只 2 实例：右 / 镜像左） ----------
+        const wpos = [0, 0, 0, 0.075, 0.055, 0, 0.095, 0.005, 0, 0.070, -0.052, 0];
+        const widx = [0, 1, 2, 0, 2, 3];
+        const bodyGeo = new THREE.BoxGeometry(0.014, 0.016, 0.085);
+        const bp = bodyGeo.attributes.position.array;
+        const bidx = bodyGeo.index.array;
+        const nw = 4, nb = bodyGeo.attributes.position.count;
+        const bpos = new Float32Array((nw + nb) * 3);
+        bpos.set(wpos, 0);
+        for (let i = 0; i < bp.length; i++) bpos[nw * 3 + i] = bp[i];
+        const bcol = new Float32Array((nw + nb) * 3);
+        for (let i = 0; i < nw; i++) { bcol[i * 3] = 1; bcol[i * 3 + 1] = 1; bcol[i * 3 + 2] = 1; }
+        for (let i = 0; i < nb; i++) {
+          const o = (nw + i) * 3;
+          bcol[o] = 0.22; bcol[o + 1] = 0.16; bcol[o + 2] = 0.10;
+        }
+        const bidxAll = [];
+        for (let i = 0; i < widx.length; i++) bidxAll.push(widx[i]);
+        for (let i = 0; i < bidx.length; i++) bidxAll.push(bidx[i] + nw);
+        const bflyGeo = new THREE.BufferGeometry();
+        bflyGeo.setAttribute('position', new THREE.BufferAttribute(bpos, 3));
+        bflyGeo.setAttribute('color', new THREE.BufferAttribute(bcol, 3));
+        bflyGeo.setIndex(bidxAll);
+        bodyGeo.dispose();
+        const bflyMat = new THREE.MeshBasicMaterial({
+          vertexColors: true, side: THREE.DoubleSide, fog: true,
+        });
+        const bflyInst = new THREE.InstancedMesh(bflyGeo, bflyMat, BFLY_MAX * 2);
+        bflyInst.castShadow = false;
+        bflyInst.receiveShadow = false;
+        bflyInst.frustumCulled = false;
+        bflyInst.visible = false;
+        grassGroup.add(bflyInst);
+
+        const palette = [0xff9a3c, 0xffd24a, 0xfff1c9, 0xf27ab0, 0x9ad0ff];
+        const _col = new THREE.Color();
+        for (let i = 0; i < BFLY_MAX; i++) {
+          const a = h1(i * 1.7 + 0.3) * Math.PI * 2;
+          const r = 3.5 + Math.sqrt(h1(i * 2.9 + 0.7)) * 17.0;
+          const b = {
+            hx: Math.cos(a) * r, hz: Math.sin(a) * r,
+            y0: 0.42 + h1(i * 3.3 + 0.1) * 0.9,
+            ax: 0.7 + h1(i * 4.1 + 0.5) * 1.3, az: 0.7 + h1(i * 5.3 + 0.9) * 1.3,
+            w1: 0.35 + h1(i * 6.1 + 0.2) * 0.35, w2: 0.5 + h1(i * 7.3 + 0.6) * 0.45,
+            w3: 0.8 + h1(i * 8.7 + 0.4) * 0.5,
+            p1: h1(i * 9.1 + 0.2) * Math.PI * 2, p2: h1(i * 10.3 + 0.8) * Math.PI * 2,
+            p3: h1(i * 11.7 + 0.5) * Math.PI * 2,
+            thr: h1(i * 12.9 + 0.3) * 0.85,        // 花期阈值：花越旺，出现的蝴蝶越多
+            flap: 8.5 + h1(i * 13.7 + 0.6) * 4.5,   // 扇翅速度
+            sc: 0.9 + h1(i * 14.3 + 0.2) * 0.7,
+            x: 0, z: 0, hide: true,
+          };
+          FAUNA.bfly.push(b);
+          _col.setHex(palette[i % palette.length]);
+          bflyInst.setColorAt(i * 2, _col);
+          bflyInst.setColorAt(i * 2 + 1, _col);
+        }
+        bflyInst.instanceColor.needsUpdate = true;
+        // 初始全部缩到 0：避免未激活的实例以单位矩阵堆在原点
+        for (let i = 0; i < BFLY_MAX * 2; i++) bflyInst.setMatrixAt(i, _faZero);
+        bflyInst.instanceMatrix.needsUpdate = true;
+        FAUNA.bflyInst = bflyInst;
+
+        // ---------- 萤火虫：1 个加性 Points ----------
+        const fpos = new Float32Array(FIREFLY_N * 3);
+        const fcol = new Float32Array(FIREFLY_N * 3);
+        for (let i = 0; i < FIREFLY_N; i++) {
+          const a = h1(i * 1.3 + 0.7) * Math.PI * 2;
+          const r = 2.5 + Math.sqrt(h1(i * 2.1 + 0.3)) * 20.0;
+          const f = {
+            hx: Math.cos(a) * r, hy: 0.35 + h1(i * 3.7 + 0.5) * 1.8, hz: Math.sin(a) * r,
+            ax: 0.5 + h1(i * 4.3) * 0.9, ay: 0.15 + h1(i * 5.1) * 0.35, az: 0.5 + h1(i * 6.7) * 0.9,
+            w: 0.3 + h1(i * 7.9) * 0.4,
+            p: h1(i * 8.3) * Math.PI * 2,
+            blink: 1.2 + h1(i * 9.7) * 2.2,
+          };
+          FAUNA.fireData.push(f);
+          fpos[i * 3] = f.hx; fpos[i * 3 + 1] = f.hy; fpos[i * 3 + 2] = f.hz;
+        }
+        const fgeo = new THREE.BufferGeometry();
+        fgeo.setAttribute('position', new THREE.BufferAttribute(fpos, 3));
+        fgeo.setAttribute('color', new THREE.BufferAttribute(fcol, 3));
+        const fmat = new THREE.PointsMaterial({
+          map: makeGlowTexture(),
+          size: 0.16,
+          sizeAttenuation: true,
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          vertexColors: true,
+          opacity: 0,
+        });
+        const fp = new THREE.Points(fgeo, fmat);
+        fp.frustumCulled = false;
+        fp.visible = false;
+        fp.renderOrder = 4;
+        grassGroup.add(fp);
+        FAUNA.fire = fp;
+      }
+
+      function updateFauna(dt, bloomAmt) {
+        if (!FAUNA_ON || !FAUNA.built) return;
+        FAUNA.t += dt;
+        const t = FAUNA.t;
+        const winterK = Math.max(0, 1 - SEASON.winter);
+
+        // ---- 蝴蝶：1 个 InstancedMesh（每只 2 实例：右翅 + 镜像左翅），更新限频 ~30Hz ----
+        const bi = FAUNA.bflyInst;
+        if (bi) {
+          FAUNA.bflyAcc = (FAUNA.bflyAcc || 0) + dt;
+          const skipEmpty = bloomAmt <= 0.0001 && !FAUNA.bflyAny;
+          if (FAUNA.bflyAcc >= 0.033 && !skipEmpty) {
+            FAUNA.bflyAcc = 0;
+            let any = false;
+            for (let i = 0; i < FAUNA.bfly.length; i++) {
+              const b = FAUNA.bfly[i];
+              const on = bloomAmt > b.thr;
+              if (!on) {
+                if (!b.hide) {
+                  b.hide = true;
+                  bi.setMatrixAt(i * 2, _faZero);
+                  bi.setMatrixAt(i * 2 + 1, _faZero);
+                  any = true;
+                }
+                continue;
+              }
+              any = true;
+              b.hide = false;
+              const px = b.hx + Math.sin(t * b.w1 + b.p1) * b.ax + Math.sin(t * b.w2 * 1.7 + b.p2) * 0.35;
+              const pz = b.hz + Math.cos(t * b.w1 * 0.8 + b.p2) * b.az + Math.sin(t * b.w2 + b.p1) * 0.35;
+              const py = b.y0 + Math.sin(t * b.w3 + b.p3) * 0.18 + Math.sin(t * 3.1 + b.p2) * 0.06;
+              const vx = px - b.x, vz = pz - b.z;
+              if (vx * vx + vz * vz > 1e-8) b.heading = Math.atan2(vx, vz);
+              b.x = px; b.z = pz;
+              const hd = b.heading || 0;
+              // 响度越高扇翅略快
+              const flap = 0.22 + Math.sin(t * b.flap * (1 + 0.35 * AVG.loud) + b.p3) * 0.85;
+              _faP.set(px, py, pz);
+              _faQ.setFromAxisAngle(_faY, hd);
+              _faQ2.setFromAxisAngle(_faZ, flap);
+              _faQ.multiply(_faQ2);
+              _faS.set(b.sc, b.sc, b.sc);
+              _faM.compose(_faP, _faQ, _faS);
+              bi.setMatrixAt(i * 2, _faM);
+              _faQ.setFromAxisAngle(_faY, hd);
+              _faQ2.setFromAxisAngle(_faZ, -flap);
+              _faQ.multiply(_faQ2);
+              _faS.set(-b.sc, b.sc, b.sc);            // 负 x 缩放 = 镜像左翅
+              _faM.compose(_faP, _faQ, _faS);
+              bi.setMatrixAt(i * 2 + 1, _faM);
+            }
+            bi.visible = any;
+            FAUNA.bflyAny = any;
+            if (any) bi.instanceMatrix.needsUpdate = true;
+          }
+        }
+
+        // ---- 萤火虫：暗场（实时亮度过低）时出现，缓慢漂移 + 呼吸式明灭；冬季不出现 ----
+        const fp = FAUNA.fire;
+        const fireTgt = (audioLive() ? Math.max(0, Math.min(1, (0.55 - LIVE_TONE.bright) * 2.4)) : 0) * winterK;
+        FAUNA.fireAmt += (fireTgt - FAUNA.fireAmt) * (1 - Math.exp(-dt / 1.6));
+        if (fp) {
+          const on = FAUNA.fireAmt > 0.02;
+          fp.visible = on;
+          if (on) {
+            fp.material.opacity = FAUNA.fireAmt * 0.9;
+            // 位置/颜色 buffer 限频 ~20Hz（漂移与明灭都很慢）
+            FAUNA.fireAcc = (FAUNA.fireAcc || 0) + dt;
+            if (FAUNA.fireAcc >= 0.05) {
+              FAUNA.fireAcc = 0;
+              const pos = fp.geometry.attributes.position.array;
+              const col = fp.geometry.attributes.color.array;
+              const fd = FAUNA.fireData;
+              for (let i = 0; i < fd.length; i++) {
+                const f = fd[i];
+                pos[i * 3] = f.hx + Math.sin(t * f.w + f.p) * f.ax;
+                pos[i * 3 + 1] = f.hy + Math.sin(t * f.w * 1.3 + f.p * 1.7) * f.ay;
+                pos[i * 3 + 2] = f.hz + Math.cos(t * f.w * 0.9 + f.p) * f.az;
+                const s = 0.5 + 0.5 * Math.sin(t * f.blink + f.p * 2.1);
+                const bl = 0.15 + 0.85 * s * s;
+                col[i * 3] = bl;
+                col[i * 3 + 1] = bl * 0.92;
+                col[i * 3 + 2] = bl * 0.45;
+              }
+              fp.geometry.attributes.position.needsUpdate = true;
+              fp.geometry.attributes.color.needsUpdate = true;
+            }
+          }
+        }
+      }
+
+      /* 动物：Quaternius Ultimate Animated Animals（CC0，带骨骼动画的 glTF；无贴图、纯色材质） */
+      const ANIMAL_DIR = 'assets/quaternius/animals/Ultimate Animated Animals - July 2021/glTF/';
+      const ANIMAL_DEFS = [
+        // grow: bloom=草地花期 / arid=旱地 / winter=雪地
+        { file: 'Deer.gltf', count: 2, grow: 'bloom', height: 1.15, seed: 1.31, clips: ['Idle', 'Idle_2', 'Eating'] },
+        { file: 'Stag.gltf', count: 1, grow: 'bloom', height: 1.20, seed: 2.17, clips: ['Idle', 'Idle_2', 'Eating'] },
+        { file: 'Alpaca.gltf', count: 1, grow: 'bloom', height: 1.00, seed: 3.05, clips: ['Idle', 'Idle_2', 'Eating'] },
+        { file: 'Cow.gltf', count: 1, grow: 'bloom', height: 1.05, seed: 4.4, clips: ['Idle', 'Idle_2', 'Eating'] },
+        { file: 'Bull.gltf', count: 1, grow: 'bloom', height: 1.10, seed: 5.2, clips: ['Idle', 'Idle_2', 'Eating'] },
+        { file: 'Horse.gltf', count: 1, grow: 'bloom', height: 1.20, seed: 6.1, clips: ['Idle', 'Idle_2', 'Eating'] },
+        { file: 'Horse_White.gltf', count: 1, grow: 'bloom', height: 1.20, seed: 7.3, clips: ['Idle', 'Idle_2', 'Eating'] },
+        { file: 'Donkey.gltf', count: 1, grow: 'bloom', height: 1.05, seed: 8.2, clips: ['Idle', 'Idle_2', 'Eating'] },
+        { file: 'ShibaInu.gltf', count: 1, grow: 'bloom', height: 0.55, seed: 9.1, clips: ['Idle', 'Idle_2'] },
+        { file: 'Fox.gltf', count: 2, grow: 'arid', height: 0.68, seed: 10.3, clips: ['Idle', 'Idle_2', 'Eating'] },
+        { file: 'Wolf.gltf', count: 1, grow: 'arid', height: 0.85, seed: 11.7, clips: ['Idle', 'Idle_2'] },
+        { file: 'Husky.gltf', count: 2, grow: 'winter', height: 0.72, seed: 12.9, clips: ['Idle', 'Idle_2'] },
+      ];
+      const ANIMALS = [];
+      let animalsBuilt = false;
+      let animalsLoadedDefs = 0;
+
+      // 最小版 SkeletonUtils.clone：深拷贝并重绑 SkinnedMesh 骨骼（three/addons 里没有 SkeletonUtils）
+      function cloneSkinned(source) {
+        const srcOf = new Map(), cloneOf = new Map();
+        const clone = source.clone(true);
+        (function walk(a, b) {
+          srcOf.set(b, a);
+          cloneOf.set(a, b);
+          for (let i = 0; i < a.children.length; i++) walk(a.children[i], b.children[i]);
+        })(source, clone);
+        clone.traverse(o => {
+          if (!o.isSkinnedMesh) return;
+          const sm = srcOf.get(o);
+          if (!sm || !sm.skeleton) return;
+          o.skeleton = sm.skeleton.clone();
+          o.bindMatrix.copy(sm.bindMatrix);
+          o.skeleton.bones = sm.skeleton.bones.map(b => cloneOf.get(b) || b);
+          o.bind(o.skeleton, o.bindMatrix);
+        });
+        return clone;
+      }
+
+      // 把一只动物的 N 个材质分片合并成 1 个几何体（材质色烘进顶点色），
+      // 每只动物只需 1 个 SkinnedMesh（原来每只 5~8 个 draw call），是帧率优化的关键。
+      function mergeAnimalParts(parts) {
+        let vCount = 0, iCount = 0;
+        for (const p of parts) {
+          const g = p.geometry;
+          vCount += g.attributes.position.count;
+          iCount += g.index ? g.index.count : g.attributes.position.count;
+        }
+        const pos = new Float32Array(vCount * 3);
+        const nor = new Float32Array(vCount * 3);
+        const col = new Float32Array(vCount * 3);
+        const si = new Uint16Array(vCount * 4);
+        const sw = new Float32Array(vCount * 4);
+        const idx = new Uint32Array(iCount);
+        let vo = 0, io = 0;
+        for (const p of parts) {
+          const g = p.geometry;
+          const mat = Array.isArray(p.material) ? p.material[0] : p.material;
+          const mc = mat && mat.color ? mat.color : null;
+          const n = g.attributes.position.count;
+          const pa = g.attributes.position.array;
+          for (let i = 0; i < n * 3; i++) pos[vo * 3 + i] = pa[i];
+          if (g.attributes.normal) {
+            const na = g.attributes.normal.array;
+            for (let i = 0; i < n * 3; i++) nor[vo * 3 + i] = na[i];
+          }
+          const sa = g.attributes.skinIndex ? g.attributes.skinIndex.array : null;
+          const wa = g.attributes.skinWeight ? g.attributes.skinWeight.array : null;
+          /* COLOR_0 可能是归一化整数（Deer 是 Uint16 normalized，.array 里是 0~65535），
+             必须用 getX/getY/getZ 拿 0~1 的归一化值，否则乘以材质色后会爆成纯白。 */
+          const ca = g.attributes.color || null;
+          for (let i = 0; i < n; i++) {
+            const o = (vo + i) * 4;
+            if (sa) {
+              si[o] = sa[i * 4]; si[o + 1] = sa[i * 4 + 1];
+              si[o + 2] = sa[i * 4 + 2]; si[o + 3] = sa[i * 4 + 3];
+            }
+            if (wa) {
+              sw[o] = wa[i * 4]; sw[o + 1] = wa[i * 4 + 1];
+              sw[o + 2] = wa[i * 4 + 2]; sw[o + 3] = wa[i * 4 + 3];
+            }
+            const k3 = (vo + i) * 3;
+            let r = mc ? mc.r : 0.8, gg = mc ? mc.g : 0.8, b = mc ? mc.b : 0.8;
+            if (ca) {
+              r *= ca.getX(i); gg *= ca.getY(i); b *= ca.getZ(i);
+            }
+            col[k3] = r; col[k3 + 1] = gg; col[k3 + 2] = b;
+          }
+          if (g.index) {
+            const ia = g.index.array;
+            for (let i = 0; i < ia.length; i++) idx[io++] = ia[i] + vo;
+          } else {
+            for (let i = 0; i < n; i++) idx[io++] = vo + i;
+          }
+          vo += n;
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+        geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+        geo.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
+        geo.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+        geo.setIndex(new THREE.BufferAttribute(idx, 1));
+        geo.computeBoundingSphere();
+        if (geo.boundingSphere) geo.boundingSphere.radius *= 1.6;   // 留一点余量给骨骼摆动
+        return geo;
+      }
+
+      function buildAnimals() {
+        if (animalsBuilt || !ANIMALS_ON) return;
+        animalsBuilt = true;
+        const loader = new GLTFLoader();
+        ANIMAL_DEFS.forEach((def, di) => {
+          loader.loadAsync(ANIMAL_DIR + def.file).then(gltf => {
+            const src = gltf.scene;
+            src.updateMatrixWorld(true);
+            const bb = new THREE.Box3().setFromObject(src);
+            const rawH = Math.max(0.01, bb.max.y - bb.min.y);
+            const sc = def.height / rawH;
+            const clips = gltf.animations || [];
+            // 把 N 个材质分片合并为 1 个几何体：每只动物 1 个 SkinnedMesh（1 个 draw call）
+            const protoParts = [];
+            src.traverse(o => { if (o.isSkinnedMesh) protoParts.push(o); });
+            const mergedGeo = protoParts.length > 1 ? mergeAnimalParts(protoParts) : null;
+            const mergedMat = mergedGeo ? new THREE.MeshStandardMaterial({
+              vertexColors: true, roughness: 0.86, metalness: 0, side: THREE.DoubleSide,
+            }) : null;
+            for (let k = 0; k < def.count; k++) {
+              const inst = cloneSkinned(src);
+              if (mergedGeo) {
+                const cparts = [];
+                inst.traverse(o => { if (o.isSkinnedMesh) cparts.push(o); });
+                const sk0 = cparts[0];
+                if (sk0 && sk0.parent) {
+                  const one = new THREE.SkinnedMesh(mergedGeo, mergedMat);
+                  one.bind(sk0.skeleton, sk0.bindMatrix);
+                  one.castShadow = false;
+                  one.receiveShadow = true;
+                  one.frustumCulled = true;             // 有包围球，背面/画外自动剔除
+                  sk0.parent.add(one);
+                  for (let ci = 0; ci < cparts.length; ci++) {
+                    if (cparts[ci].parent) cparts[ci].parent.remove(cparts[ci]);
+                  }
+                }
+              } else {
+                inst.traverse(o => {
+                  if (!o.isMesh) return;
+                  o.castShadow = false;
+                  o.receiveShadow = true;
+                  o.frustumCulled = false;
+                  const mats = Array.isArray(o.material) ? o.material : [o.material];
+                  for (const mm of mats) {
+                    if (!mm) continue;
+                    if (mm.metalness !== undefined) mm.metalness = 0;
+                    if (mm.roughness !== undefined) mm.roughness = Math.max(0.78, mm.roughness);
+                    mm.envMapIntensity = 0;
+                    mm.needsUpdate = true;
+                  }
+                });
+              }
+              // 落点：r 4~18，避让村庄与画布中央
+              let x = 0, z = 0;
+              for (let tr = 0; tr < 30; tr++) {
+                const a = h1(di * 13.1 + k * 7.7 + def.seed + tr * 3.3) * Math.PI * 2;
+                const r = 4.0 + Math.sqrt(h1(di * 5.9 + k * 3.1 + def.seed + tr * 1.7)) * 14.0;
+                x = Math.cos(a) * r; z = Math.sin(a) * r;
+                let ok = true;
+                for (let vi = 0; vi < VILLAGES.length; vi++) {
+                  const V = VILLAGES[vi];
+                  const vx = V.R * Math.sin(V.a), vz = V.R * Math.cos(V.a);
+                  if (Math.hypot(x - vx, z - vz) < 13.5) { ok = false; break; }
+                }
+                if (ok) break;
+              }
+              const wrap = new THREE.Group();
+              inst.position.y = -bb.min.y;
+              wrap.add(inst);
+              wrap.position.set(x, 0.02, z);
+              wrap.rotation.y = h1(di * 3.7 + k * 5.3 + def.seed) * Math.PI * 2;
+              wrap.scale.setScalar(sc);
+              wrap.visible = false;
+              grassGroup.add(wrap);
+
+              const mixer = new THREE.AnimationMixer(inst);
+              const names = def.clips || [];
+              const want = names[Math.floor(h1(di * 9.1 + k * 2.3) * names.length) % names.length];
+              const clip = clips.find(c => c.name === want)
+                || clips.find(c => /^idle/i.test(c.name)) || clips[0];
+              if (clip) {
+                const action = mixer.clipAction(clip);
+                action.play();
+                action.time = h1(di * 4.3 + k * 1.9) * (clip.duration || 1);
+              }
+              ANIMALS.push({
+                wrap, mixer, grow: def.grow, baseScale: sc,
+                thr: 0.08 + h1(di * 17.3 + k * 6.1 + def.seed) * 0.55,
+                cur: 0, on: false, acc: 0,
+              });
+            }
+            animalsLoadedDefs++;
+            console.info('[动物] ' + def.file + ' ×' + def.count + '（' + def.grow + ' · ' + clips.length + ' 段动画）');
+            if (animalsLoadedDefs >= ANIMAL_DEFS.length) {
+              console.info('[动物] 全部载入 ' + ANIMALS.length + ' 只（单 mesh 合并；控制台 __animals() 可查状态）');
+            }
+          }).catch(e => console.warn('[动物] ' + def.file, e && e.message));
+        });
+      }
+
+      function updateAnimals(dt, bloomAmt) {
+        if (!ANIMALS_ON || !animalsBuilt || !ANIMALS.length) return;
+        const winterK = Math.max(0, 1 - SEASON.winter);
+        const k = 1 - Math.exp(-dt / 0.6);
+        for (let i = 0; i < ANIMALS.length; i++) {
+          const a = ANIMALS[i];
+          let amt;
+          if (a.grow === 'arid') amt = BIO.arid * winterK;
+          else if (a.grow === 'winter') amt = winterK;
+          else amt = bloomAmt;
+          const want = amt > a.thr ? 1 : 0;
+          a.cur += (want - a.cur) * k;
+          if (a.cur < 0.01) {
+            if (a.on) { a.on = false; a.wrap.visible = false; }
+            continue;
+          }
+          if (!a.on) { a.on = true; a.wrap.visible = true; }
+          a.wrap.scale.setScalar(a.baseScale * a.cur);
+          // 混控器限频：SSAO 开启时 20Hz，否则 30Hz（参数 dt 累积后一次推进，速度不变）
+          a.acc += dt;
+          const step = (ssaoOn && composer) ? 0.05 : 0.033;
+          if (a.acc >= step) { a.mixer.update(a.acc); a.acc = 0; }
+        }
+      }
+
+      // 调试：__animals() 打印动物载入/可见状态与当前群系值
+      function __animals() {
+        const vis = ANIMALS.filter(a => a.on).length;
+        console.info('[动物] total=' + ANIMALS.length + ' visible=' + vis +
+          ' animalsOn=' + ANIMALS_ON +
+          ' bio.arid=' + BIO.arid.toFixed(2) + ' bio.bloom=' + BIO.bloom.toFixed(2) +
+          ' winter=' + SEASON.winter.toFixed(2) +
+          '  (thr 范围 0.08~0.63，amt > thr 才出现)');
+        if (ANIMALS.length) {
+          console.info(ANIMALS.map(a => a.grow + ':' + (a.on ? 'on' : '-') + ':' + a.cur.toFixed(2)).join(' '));
+        }
+      }
+      globalThis.__animals = __animals;
 
       let VEG_DBG_LOGGED = false;
 
@@ -5338,14 +5859,17 @@
           gm.map = bioTex;
           gm.needsUpdate = true;
         }
-        updateBioTexture(BIO.arid);
+        // 湿气反哺群系：下雨时有效干旱下降（雨停后 WX.wet 衰减，沙地慢慢返黄）
+        const wetK = BIOME_WX ? Math.min(1, WX.wet) : 0;
+        const aridEff = BIO.arid * (1 - 0.45 * wetK);
+        updateBioTexture(aridEff);
 
         // 植被颜色从 __vegTint 重算，先旱化再雪白，避免逐帧累积
         {
           // 作用对象由场景遍历收集，不依赖 vegRecolor 的登记
           vegDryT += dt;
           if (vegDryT > 2.0 || VEG_DRY_MATS.length === 0) { vegDryT = 0; collectDryMats(); }
-          const dryK = Math.min(1, BIO.arid * DRY_K * DRY_VEG);
+          const dryK = Math.min(1, aridEff * DRY_K * DRY_VEG);
           const wK = Math.min(1, SEASON.winter * 0.85);
           const list = VEG_DRY_MATS.length ? VEG_DRY_MATS : VEG_TINT_MATS;
           for (let vi = 0; vi < list.length; vi++) {
@@ -5366,12 +5890,27 @@
         }
 
         // 花和仙人掌按 grow 标签更新；旱化会压低花期、收缩簇
-        const bloomAmt = BIO.bloom * (1 - 0.65 * BIO.arid);
+        // 冬季：花期精确归零（?bloom= / ?vedbg= 强制也会归零）；枯草（arid）保留，仙人掌不出现
+        const bloomW = Math.max(0, 1 - SEASON.winter);
+        const bloomWet = BIOME_WX ? (1 + 0.15 * wetK) : 1;
+        const bloomAmt = Math.min(1, BIO.bloom * bloomW * bloomWet) * (1 - 0.65 * BIO.arid);
+        const winterK = Math.max(0, 1 - SEASON.winter);
         for (let si = 0; si < SCATTERS.length; si++) {
           const sd = SCATTERS[si];
           if (!sd) continue;
-          updateScatter(sd, sd.grow === 'arid' ? BIO.arid : bloomAmt, BIO.arid);
+          let amt;
+          if (sd.grow === 'arid') {
+            const isCactus = sd.cfg && /^cactus/i.test(sd.cfg.model || '');
+            amt = BIO.arid * (isCactus ? winterK : 1);
+          } else {
+            amt = bloomAmt;
+          }
+          updateScatter(sd, amt, BIO.arid);
         }
+        // 小生物：蝴蝶随花期（受 bloomAmt 约束，冬季自动为 0）、萤火虫随暗场
+        updateFauna(dt, bloomAmt);
+        // 动物：按群系渐显（bloom=草地 / arid=旱地 / winter=雪地），带 Idle/Eating 骨骼动画
+        updateAnimals(dt, bloomAmt);
         // 旱化间苗
         updateAridShed(BIO.arid, DRY_VEG);
       }
@@ -6976,6 +7515,18 @@
           ssaoPass.minDistance = 0.00094;
           ssaoPass.maxDistance = 0.044;
           ssaoPass.output = SSAOPass.OUTPUT.Default;
+          // SSAO 的 normal/depth pass 会整场重画一遍：动物(蒙皮)与蝴蝶(实例化)体量小、
+          // 对 AO 几乎无贡献，却会在这里再蒙皮/再画一次 → 该 pass 期间临时隐藏它们。
+          // 原 overrideVisibility 已把它们写进 _visibilityCache，restoreVisibility() 会自动还原。
+          const _ssaoOV = ssaoPass.overrideVisibility.bind(ssaoPass);
+          ssaoPass.overrideVisibility = function () {
+            _ssaoOV();
+            for (let i = 0; i < ANIMALS.length; i++) {
+              const w = ANIMALS[i] && ANIMALS[i].wrap;
+              if (w) w.visible = false;
+            }
+            if (FAUNA.bflyInst) FAUNA.bflyInst.visible = false;
+          };
           composer.addPass(ssaoPass);
 
           outputPass = new OutputPass();
@@ -7017,6 +7568,7 @@
           }
         }
         ssaoOn = !ssaoOn;
+        ssaoSuspended = false; ssaoSlowT = 0; ssaoFastT = 0; ssaoAutoTries = 0;   // 手动切换优先，清掉自动旁路状态
         if (ssaoPass) ssaoPass.enabled = ssaoOn;
         if (outputPass) outputPass.enabled = ssaoOn;
         btn.classList.toggle('on', ssaoOn);
