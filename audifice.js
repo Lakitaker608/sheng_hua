@@ -3024,6 +3024,8 @@
             m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
             const mats = [];
             const clipPlane = attachLayerClip(m, mats);
+            // 绘制区房屋：注入冬季屋顶积雪 shader（雪线顶部每帧由 rebuildNaturePens 更新）
+            if (isHouse) { for (let mi = 0; mi < mats.length; mi++) addSnowShader(mats[mi], rawH, rawH); }
             // 树随风摆动，房屋不摆；要放在 attachLayerClip 之后，因为它会克隆材质
             if (!isHouse) m.traverse(o => { if (o.isMesh) { vegRecolor(o.material); vegSwayMesh(o); } });
             const wrap = new THREE.Group();
@@ -3206,8 +3208,20 @@
         }
 
         const place = (buckets, lift, opts) => {
-          const oo = Object.assign({ receiveShadow: false }, opts || {});
+          const baseO = Object.assign({ receiveShadow: false }, opts || {});
           for (const [name, list] of buckets) {
+            const oo = Object.assign({}, baseO);
+            if (baseO.snow) {
+              // 房屋：按模型高度 + 实例缩放/抬升算出屋顶世界高度，注入冬季积雪 shader
+              oo.onParts = (parts) => {
+                const sc = (list.length && list[0].sc) ? list[0].sc : 1;
+                for (let pi = 0; pi < parts.length; pi++) {
+                  const g = parts[pi].geo;
+                  const h = (g.boundingBox && isFinite(g.boundingBox.max.y)) ? g.boundingBox.max.y : 1.6;
+                  addSnowShader(parts[pi].mat, lift + h * sc, h * sc);
+                }
+              };
+            }
             instanceModel(loader, KN_SUB + name + '.glb', list.length,
               (k) => {
                 const it = list[k];
@@ -3220,7 +3234,7 @@
             );
           }
         };
-        place(houseBk, 0.012);
+        place(houseBk, 0.012, { snow: true });
         place(pathBk, 0.014);
         place(fenceBk, 0.013);
         // 郊区的树按针叶树规则做旱化清除
@@ -3654,22 +3668,14 @@
         if (snowGround) return;
         const tex = makeSnowGroundTexture();
         if (!tex) return;
-        // 中间挖出比画布框略大的方洞，让绘制区保持干净
+        // 冬季全地面一起覆盖（含绘制区）：不再挖出绘制区方洞，雪随 SEASON.winter 渐入
         const HALF = 120;
-        const hole = CANVAS_FRAME * 0.5 + 0.12;
         const shape = new THREE.Shape();
         shape.moveTo(-HALF, -HALF);
         shape.lineTo(HALF, -HALF);
         shape.lineTo(HALF, HALF);
         shape.lineTo(-HALF, HALF);
         shape.lineTo(-HALF, -HALF);
-        const hpath = new THREE.Path();
-        hpath.moveTo(-hole, -hole);
-        hpath.lineTo(-hole, hole);
-        hpath.lineTo(hole, hole);
-        hpath.lineTo(hole, -hole);
-        hpath.lineTo(-hole, -hole);
-        shape.holes.push(hpath);
         const geo = new THREE.ShapeGeometry(shape);
         tex.repeat.set(3 / 240, 3 / 240);
         const mat = new THREE.MeshStandardMaterial({
@@ -3788,6 +3794,14 @@
           const sy = p.syCur;
           const sxz = p.sxzCur;
           const topY = p.rawH * sy;
+
+          // 房屋冬季积雪：雪线顶部与高度跟随当前世界尺寸（pen 缩放随音频变化）
+          if (sl.kind === 'house' && p.mats) {
+            for (let mi = 0; mi < p.mats.length; mi++) {
+              const su = p.mats[mi].userData && p.mats[mi].userData.snowUni;
+              if (su) { su.uSnowTop.value = topY; su.uSnowH.value = Math.max(0.05, topY); }
+            }
+          }
 
           // 按层高把整栋分成若干层，再等分厚度，避免顶层偏薄
           const nLay = Math.max(1, Math.min(LAYER_MAX, Math.round(topY / LAYER_H)));
@@ -4746,6 +4760,50 @@
       const SNOW_PH = new Float32Array(SNOW_N);
       const SEASON = { autumn: 0, winter: 0, time: 0, applied: 0 };
       const SNOW_WHITE = new THREE.Color(0xEAF2FA);
+
+      /* 冬季房屋顶部积雪：给材质注入"世界坐标顶部向下渐覆"的雪层。
+         uSnow = SEASON.winter(0~1)，uSnowTop = 屋顶世界高度，uSnowH = 房屋世界高度；
+         雪线随 winter 从屋顶高度向下推进，只在朝上的面（法线 y 分量）混入雪色，
+         且在 diffuseColor 阶段混合以保留受光（避免自发光感）。 */
+      const SNOW_MATS = [];
+      function addSnowShader(mat, topY, h) {
+        if (!mat || !mat.isMaterial || mat.userData.__snowOn) return;
+        mat.userData.__snowOn = true;
+        const uni = {
+          uSnow: { value: 0 },
+          uSnowTop: { value: (topY === undefined ? 2.2 : topY) },
+          uSnowH: { value: Math.max(0.05, h === undefined ? 2.2 : h) },
+        };
+        mat.userData.snowUni = uni;
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms.uSnow = uni.uSnow;
+          shader.uniforms.uSnowTop = uni.uSnowTop;
+          shader.uniforms.uSnowH = uni.uSnowH;
+          shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nvarying float vSnowY;\nvarying float vSnowNy;')
+            .replace('#include <begin_vertex>', `#include <begin_vertex>
+            {
+              vec4 _swp = vec4( transformed, 1.0 );
+              #ifdef USE_INSTANCING
+                _swp = instanceMatrix * _swp;
+              #endif
+              _swp = modelMatrix * _swp;
+              vSnowY = _swp.y;
+              vSnowNy = normalize( mat3( modelMatrix ) * objectNormal ).y;
+            }`);
+          shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', '#include <common>\nuniform float uSnow;\nuniform float uSnowTop;\nuniform float uSnowH;\nvarying float vSnowY;\nvarying float vSnowNy;')
+            .replace('#include <color_fragment>', `#include <color_fragment>
+            {
+              float _line = uSnowTop + 0.10 - clamp( uSnow, 0.0, 1.0 ) * ( uSnowH + 0.10 );
+              float _cover = smoothstep( _line - 0.08, _line + 0.08, vSnowY );
+              _cover *= smoothstep( 0.30, 0.65, vSnowNy );
+              diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.86, 0.90, 0.94 ), clamp( _cover, 0.0, 1.0 ) * 0.92 );
+            }`);
+        };
+        mat.needsUpdate = true;
+        SNOW_MATS.push(mat);
+      }
 
       function makeSnowTexture() {
         try {
@@ -5863,6 +5921,15 @@
         const wetK = BIOME_WX ? Math.min(1, WX.wet) : 0;
         const aridEff = BIO.arid * (1 - 0.45 * wetK);
         updateBioTexture(aridEff);
+
+        // 冬季房屋积雪：把 SEASON.winter 写进所有注入过积雪 shader 的房屋材质
+        {
+          const sw = SEASON.winter;
+          for (let sk = 0; sk < SNOW_MATS.length; sk++) {
+            const su = SNOW_MATS[sk].userData && SNOW_MATS[sk].userData.snowUni;
+            if (su) su.uSnow.value = sw;
+          }
+        }
 
         // 植被颜色从 __vegTint 重算，先旱化再雪白，避免逐帧累积
         {
