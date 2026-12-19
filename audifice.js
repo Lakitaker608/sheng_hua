@@ -109,6 +109,10 @@
       const GROUND_GRID = _pickRec('groundgrid', ['on', 'off'], 'on') === 'on';
       const GROUND_BAR = Math.round(_numRec('bar', 4, 1.5, 8.5));          // 每小节拍数
       const BPMMUL = _numRec('bpmmul', 1.0, 0.19, 4.0);                    // 拍长倍率
+      const BAR_FX = Math.max(0, _numRec('barfx', 1.0, -0.01, 2.0));       // 夜景灯光按小节呼吸（0 关）
+      const CITY_RAIN_FORCE = _numRec('cityrain', -1, -1.5, 1.001);        // 城市雨量：-1 跟随音乐
+      const CITY_WX = { rain: 0 };                                         // 城市雨的平滑状态
+      const NIGHT_GND = Math.max(0, _numRec('nightgnd', 1.0, -0.01, 2.0)); // 夜景地面压暗总控（0~2）
       const VEG_DEBUG = _pickRec('vedbg', ['0', '1'], '0') === '1';
       const DRY_VEG = Math.max(0, _numRec('dryveg', 1.0, -0.01, 2.0));     // 旱化时树冠转枯黄的强度
       // ?arid= / ?bloom= 直接指定生物群系强度（0~1）；-1 表示由音乐驱动
@@ -1060,7 +1064,7 @@
           g.fillStyle = '#000';
           g.fillRect(0, 0, S, S);
           // 细网格
-          g.strokeStyle = 'rgba(255,255,255,0.26)';
+          g.strokeStyle = 'rgba(255,255,255,0.16)';
           g.lineWidth = 1;
           const step = S / 16;
           for (let i = 0; i <= S; i += step) {
@@ -1068,8 +1072,8 @@
             g.beginPath(); g.moveTo(0, i); g.lineTo(S, i); g.stroke();
           }
           // 主网格
-          g.strokeStyle = 'rgba(255,255,255,0.88)';
-          g.lineWidth = 3;
+          g.strokeStyle = 'rgba(255,255,255,0.62)';
+          g.lineWidth = 2;
           for (let i = 0; i <= S; i += S / 4) {
             g.beginPath(); g.moveTo(i, 0); g.lineTo(i, S); g.stroke();
             g.beginPath(); g.moveTo(0, i); g.lineTo(S, i); g.stroke();
@@ -1184,16 +1188,17 @@
 
       function applyGroundDrive(dt) {
         if (mode !== 'city') return;
-        if (CITY_TINT <= 0 && GROUND_FX <= 0) return;
+        const wet = Math.min(1, Math.max(0, CITY_WX.rain));
+        if (CITY_TINT <= 0 && GROUND_FX <= 0 && wet <= 0.001) return;
         const dayK = Math.max(0, 1 - NIGHT.t);
 
         // 一小节一次起伏：相位 0 是重音，峰更尖、谷更平
-        updateTempo(dt);
         let br = 1;
+        let wBar = 1;
         if (GROUND_FX > 0) {
-          const w = Math.pow(0.5 + 0.5 * Math.cos(TEMPO.phase * Math.PI * 2), 1.4);
+          wBar = Math.pow(0.5 + 0.5 * Math.cos(TEMPO.phase * Math.PI * 2), 1.4);
           const amp = GROUND_FX * (0.20 * dayK + 0.12 * NIGHT.t);
-          br = 1 + amp * (w * 2 - 1);
+          br = 1 + amp * (wBar * 2 - 1);
         }
 
         // 冷暖轴以相对慢均值的摆动为主，再混一点绝对值；色相按句子级平滑
@@ -1217,17 +1222,23 @@
           const b = ensureEnvBase('paving', PIX.paving.color);
           if (b) {
             _gndCol.copy(b).lerp(tgt, mix);
-            PIX.paving.color.setRGB(_gndCol.r * br, _gndCol.g * br, _gndCol.b * br);
+            const brW = br * (1 - 0.22 * wet);
+            PIX.paving.color.setRGB(_gndCol.r * brW, _gndCol.g * brW, _gndCol.b * brW);
           }
         }
 
-        // 夜景地面：同样的色相和呼吸，幅度减半
-        if (PIX.pavingNight && PIX.pavingNight.color && GROUND_FX > 0) {
+        // 夜景地面：同亮度色相偏移（不再向亮色 lerp，否则深色沥青会被抬亮数倍）；
+        // 节拍只向下呼吸（重音=基线、拍间压暗），下雨时更暗
+        if (PIX.pavingNight && PIX.pavingNight.color && (GROUND_FX > 0 || wet > 0.001)) {
           const bn = ensureEnvBase('pavingNight', PIX.pavingNight.color);
           if (bn) {
-            _gndCol.copy(bn).lerp(tgt, mix * 0.5);
-            const brn = 1 + (br - 1) * 0.6 * NIGHT.t;
-            PIX.pavingNight.color.setRGB(_gndCol.r * brn, _gndCol.g * brn, _gndCol.b * brn);
+            const tl = (tgt.r * 0.2126 + tgt.g * 0.7152 + tgt.b * 0.0722) || 1;
+            const kk = Math.min(0.5, mix * 0.5) * NIGHT_GND;
+            const mr = 1 + (tgt.r / tl - 1) * kk;
+            const mg = 1 + (tgt.g / tl - 1) * kk;
+            const mb = 1 + (tgt.b / tl - 1) * kk;
+            const brn = (1 - NIGHT_GND * GROUND_FX * 0.12 * NIGHT.t * (1 - wBar)) * (1 - 0.15 * wet);
+            PIX.pavingNight.color.setRGB(bn.r * mr * brn, bn.g * mg * brn, bn.b * mb * brn);
           }
         }
 
@@ -1247,9 +1258,12 @@
             }
             if (mat.emissive && mat.emissive.setHSL) {
               const hs = neonHSFor(0, NIGHT.time);
-              mat.emissive.setHSL(hs[0], Math.min(0.92, hs[1]), Math.max(0.45, hs[2]));
+              mat.emissive.setHSL(hs[0], Math.min(0.92, hs[1]), Math.min(0.55, Math.max(0.32, hs[2])));
             }
-            mat.emissiveIntensity = GROUND_FX * (0.05 + 0.40 * AVG.loud) * NIGHT.t;
+            // 网格随小节脉冲（把节拍感从地面底色转移到网格线上）
+            const gPulse = 1 + 0.35 * TEMPO.conf * (wBar * 2 - 1);
+            mat.emissiveIntensity = NIGHT_GND * GROUND_FX * (0.03 + 0.22 * AVG.loud) * NIGHT.t
+              * (1 + 0.6 * wet) * gPulse;
           } else if (mat.emissiveIntensity) {
             mat.emissiveIntensity = 0;
           }
@@ -2106,7 +2120,7 @@
         root.traverse(o => {
           if (!o.isMesh || !o.geometry) return;
           let eg = null;
-          try { eg = new THREE.EdgesGeometry(o.geometry, 30); } catch (e) { return; }
+          try { eg = new THREE.EdgesGeometry(o.geometry, 45); } catch (e) { return; }
           const pos = eg.attributes && eg.attributes.position;
           if (!pos) { eg.dispose(); return; }
           mtx.multiplyMatrices(inv, o.matrixWorld);
@@ -2648,6 +2662,61 @@
         'sedan', 'sedan-sports', 'suv', 'suv-luxury', 'hatchback-sports',
         'van', 'taxi', 'truck', 'truck-flat', 'delivery',
       ];
+      /* 动态车流：沿道路循环行驶的车 + 夜间车灯 */
+      const CARS = [];
+      const CAR_LANE_OFF = 0.24;                         // 车道中心偏移
+      const CAR_LANES = [-2 * GS, -GS, GS, 2 * GS];      // 四条纵向道路
+      const CAR_L = (GRID_HI + 1.2) * GS;                // 循环边界（可视范围之外）
+      const CAR_SPEED = 1.6;                             // 基准速度（单位/秒）
+      const CAR_LIGHT_Y = 0.075;                         // 车灯高度
+      let carLights = null;
+
+      function updateCarLights() {
+        if (!carLights) return;
+        const arr = carLights.geometry.attributes.position.array;
+        for (let i = 0; i < CARS.length; i++) {
+          const c = CARS[i];
+          const fwd = 0.22 * c.dir;                      // 车头 / 车尾偏移
+          const side = 0.06;
+          const px = c.axis === 'z' ? c.lane : c.s;
+          const pz = c.axis === 'z' ? c.s : c.lane;
+          const q = i * 12;
+          if (c.axis === 'z') {
+            arr[q] = px - side; arr[q + 1] = CAR_LIGHT_Y; arr[q + 2] = pz + fwd;
+            arr[q + 3] = px + side; arr[q + 4] = CAR_LIGHT_Y; arr[q + 5] = pz + fwd;
+            arr[q + 6] = px - side; arr[q + 7] = CAR_LIGHT_Y; arr[q + 8] = pz - fwd;
+            arr[q + 9] = px + side; arr[q + 10] = CAR_LIGHT_Y; arr[q + 11] = pz - fwd;
+          } else {
+            arr[q] = px + fwd; arr[q + 1] = CAR_LIGHT_Y; arr[q + 2] = pz - side;
+            arr[q + 3] = px + fwd; arr[q + 4] = CAR_LIGHT_Y; arr[q + 5] = pz + side;
+            arr[q + 6] = px - fwd; arr[q + 7] = CAR_LIGHT_Y; arr[q + 8] = pz - side;
+            arr[q + 9] = px - fwd; arr[q + 10] = CAR_LIGHT_Y; arr[q + 11] = pz + side;
+          }
+        }
+        carLights.geometry.attributes.position.needsUpdate = true;
+      }
+
+      function updateCars(dt) {
+        if (mode !== 'city' || !CARS.length) return;
+        // 速度随长期响度小幅变化，不跟拍子抖
+        const sp = CAR_SPEED * (0.75 + 0.6 * Math.min(1, Math.max(0, AVG.loud)));
+        for (let i = 0; i < CARS.length; i++) {
+          const c = CARS[i];
+          c.s += c.dir * sp * dt;
+          if (c.s > CAR_L) c.s -= 2 * CAR_L;
+          else if (c.s < -CAR_L) c.s += 2 * CAR_L;
+          if (c.axis === 'z') c.obj.position.z = c.s;
+          else c.obj.position.x = c.s;
+        }
+        if (carLights) {
+          const on = NIGHT.t > 0.05;
+          carLights.visible = on;
+          if (on) {
+            updateCarLights();
+            carLights.material.opacity = NIGHT.t * 0.75;
+          }
+        }
+      }
 
       function buildCars(loader) {
         const protos = [];
@@ -2677,20 +2746,23 @@
             });
             carGroup.add(m);
             cnt++;
+            return m;
           };
 
-          const LANE = 0.24;                      // 车道中心偏移
-          const LINES = [-2 * GS, -GS, GS, 2 * GS];   // 四条纵向道路
+          // 每条车道 2 辆：纵向道路沿 ±z，横向道路沿 ±x
           let k = 0;
-          for (const L of LINES) {
-            for (let seg = -3; seg <= 2; seg += 2) {
-              const t = (seg + 0.5) * GS;
-              // 纵向道路，车头沿 ±z
-              if (k % 2 === 0) put(L + LANE, t + 0.32 * GS, 0, k++);
-              else put(L - LANE, t - 0.32 * GS, Math.PI, k++);
-              // 横向道路，车头沿 ±x
-              if (k % 2 === 0) put(t - 0.32 * GS, L + LANE, Math.PI / 2, k++);
-              else put(t + 0.32 * GS, L - LANE, -Math.PI / 2, k++);
+          for (const L of CAR_LANES) {
+            for (const dir of [1, -1]) {
+              const lane = L + dir * CAR_LANE_OFF;
+              for (let t = 0; t < 2; t++) {
+                const s = -CAR_L + (t + 0.5) * (2 * CAR_L / 2);
+                // 纵向道路，车头沿 ±z
+                const rotZ = dir > 0 ? 0 : Math.PI;
+                CARS.push({ obj: put(lane, s, rotZ, k++), axis: 'z', lane: lane, dir: dir, s: s });
+                // 横向道路，车头沿 ±x
+                const rotX = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+                CARS.push({ obj: put(s, lane, rotX, k++), axis: 'x', lane: lane, dir: dir, s: s });
+              }
             }
           }
           // 画布周边再停几辆
@@ -2699,8 +2771,40 @@
             for (const b of NEAR) put(a * 1.9, b * 1.9, (a * b > 0 ? 0 : Math.PI), k++);
           }
 
+          // 夜间车灯：1 个 Points 承载全部车辆（前白 2 + 尾红 2）
+          if (CARS.length) {
+            const arr = new Float32Array(CARS.length * 4 * 3);
+            const col = new Float32Array(CARS.length * 4 * 3);
+            for (let i = 0; i < CARS.length; i++) {
+              for (let j = 0; j < 4; j++) {
+                const o = (i * 4 + j) * 3;
+                if (j < 2) { col[o] = 1.00; col[o + 1] = 0.93; col[o + 2] = 0.80; }   // 前灯暖白
+                else { col[o] = 1.00; col[o + 1] = 0.16; col[o + 2] = 0.10; }         // 尾灯红
+              }
+            }
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+            geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+            const mat = new THREE.PointsMaterial({
+              map: makeGlowTexture(),
+              size: 6,
+              sizeAttenuation: false,
+              transparent: true,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+              vertexColors: true,
+              opacity: 0,
+            });
+            carLights = new THREE.Points(geo, mat);
+            carLights.frustumCulled = false;
+            carLights.renderOrder = 4;
+            carLights.visible = false;
+            carGroup.add(carLights);
+            updateCarLights();
+          }
+
           carGroup.visible = (mode === 'city');
-          console.info('[车辆] ' + cnt + ' 辆（缩放 ' + CAR_SCALE + '）');
+          console.info('[车辆] ' + cnt + ' 辆（缩放 ' + CAR_SCALE + '；动态 ' + CARS.length + '）');
         });
       }
 
@@ -4115,6 +4219,7 @@
 
       function rebuildBuilding() {
         if (mode === 'city') {
+          updateTempo(drawDt);               // 节拍：地面与夜景灯光共用同一相位
           buildPens();                       // 基调变了就换一套原型
           rebuildPens();
         } else if (mode === 'nature') {
@@ -4126,6 +4231,7 @@
         updateNight(drawDt);
         applyEnvTone();
         applyGroundDrive(drawDt);      // 地面：情绪色偏 + 亮度呼吸 + 夜景网格
+        updateCars(drawDt);            // 车流：沿道路循环行驶 + 夜间车灯
         updateNatureWeather(drawDt);   // 自然风：基调驱动天气/环境
         // 音频微调曝光；进入夜景时淡出，否则整幅画面会随音乐忽明忽暗
         const expMulRaw = 0.94 + 0.12 * Math.max(0, Math.min(1, (P.expo - 0.78) / 0.35));
@@ -4555,7 +4661,7 @@
       function updateRain(dt, amount, wind) {
         if (!rain) return;
         rainAmt += (amount - rainAmt) * (1 - Math.exp(-dt * 2.2));
-        rain.visible = rainAmt > 0.02 && mode === 'nature';
+        rain.visible = rainAmt > 0.02 && (mode === 'nature' || mode === 'city');
         rain.material.opacity = rainAmt * 0.85;
         if (!rain.visible) return;
         const pos = rain.geometry.attributes.position.array;
@@ -4764,10 +4870,31 @@
 
       function updateNatureWeather(dt) {
         if (mode !== 'nature') {
-          updateRain(dt, 0, 0);
+          if (mode === 'city') {
+            // 城市雨：重低音/暗音色时下雨，?cityrain= 可强制指定
+            buildRain();
+            const auto = (audioLive() && TONE.ready)
+              ? Math.max(0, Math.min(1,
+                  (LIVE_TONE.weight - 0.5) * 2.0 + (0.5 - LIVE_TONE.bright) * 1.6))
+              : 0;
+            const tgt = CITY_RAIN_FORCE >= 0 ? CITY_RAIN_FORCE : auto;
+            CITY_WX.rain += (tgt - CITY_WX.rain) * (1 - Math.exp(-dt * 1.2));
+            updateRain(dt, CITY_WX.rain * 0.85, 0.35 + 0.25 * CITY_WX.rain);
+            if (rain) {
+              if (NIGHT.t > 0.05) {            // 雨夜：雨丝染一点霓虹
+                const hs = neonHSFor(0, NIGHT.time);
+                rain.material.color.setHSL(hs[0], Math.min(0.85, hs[1]), 0.72);
+              } else {
+                rain.material.color.setHex(0xC8DCEA);
+              }
+            }
+          } else {
+            updateRain(dt, 0, 0);
+          }
           restoreVegTint();
           return;
         }
+        if (rain) rain.material.color.setHex(0xC8DCEA);   // 回到自然风：雨丝恢复原色
         buildRain();
         buildPuddles();
 
@@ -6480,7 +6607,10 @@
         const tt = NIGHT.time;
         // ?neonpulse=off 时亮度固定，色相仍跟随音乐
         const pulse = NEON_PULSE ? neonPulse(neonMood(), tt, AVG.loud) : NEON_PULSE_BASE;
-        const inten = pulse * NIGHT.t * 0.85;
+        // 小节波：与地面呼吸同相位（phase 0 是重音），幅度 × 置信度；无音乐时恒为 1
+        const barW = Math.pow(0.5 + 0.5 * Math.cos(TEMPO.phase * Math.PI * 2), 1.4);
+        const barK = 1 + BAR_FX * TEMPO.conf * 0.10 * (barW * 2 - 1);
+        const inten = pulse * NIGHT.t * 0.85 * barK;
 
         for (const m of NIGHT_MAT.values()) {
           // Kenney 窗户：遮罩自发光，逐帧跟随音乐
@@ -6496,7 +6626,7 @@
             const wlig = Math.min(0.72, 0.56 + (wslot % 2) * 0.07);
             if (m.emissive && m.emissive.setHSL) m.emissive.setHSL(wh, wsat, wlig);
             else if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
-            m.emissiveIntensity = (0.45 + 0.75 * pulse) * NIGHT.t * 1.45;
+            m.emissiveIntensity = (0.45 + 0.75 * pulse) * NIGHT.t * 1.45 * barK;
             continue;
           }
           const k = (m.__emisK || 0);
@@ -6524,7 +6654,7 @@
         if (kind !== NIGHT.mood) { NIGHT.mood = kind; console.info('[night] mood=' + kind); }
 
         // 独立招牌
-        const signInten = (0.55 + 0.70 * pulse) * NIGHT.t * 1.75;
+        const signInten = (0.55 + 0.70 * pulse) * NIGHT.t * 1.75 * barK;
         for (let k = 0; k < SIGN_MATS.length; k++) {
           const mm = SIGN_MATS[k];
           if (!mm) continue;
@@ -6533,11 +6663,18 @@
           mm.emissiveIntensity = signInten;
         }
 
-        const penInten = (0.75 + 0.55 * pulse) * NIGHT.t * 1.90;
-        // 结构体块、信标和轮廓三档强度受 ?penglow 控制
-        const bodyInten = PENG * (0.20 + 0.12 * pulse) * NIGHT.t;
-        const beaconOp = PENG * (0.45 + 0.35 * pulse) * NIGHT.t;
-        const outlineOp = PENG * (0.30 + 0.25 * pulse) * NIGHT.t;
+        // 当前真正亮着的 pen：数量归一化，pen 越多越"摊薄"，总发光量不随个数线性累加
+        let activeN = 0;
+        for (let pi = 0; pi < PEN.length; pi++) {
+          const pp = PEN[pi];
+          if (pp && pp.nightPen && pp.wrap.visible && pp.build > 0.35) activeN++;
+        }
+        const penGain = Math.min(1, Math.sqrt(4 / Math.max(1, activeN)));
+        // 招牌、结构体块、信标、轮廓四档强度统一受 ?penglow 控制，并乘数量归一化
+        const penInten = PENG * (0.55 + 0.40 * pulse) * NIGHT.t * 1.25 * barK * penGain;
+        const bodyInten = PENG * (0.06 + 0.05 * pulse) * NIGHT.t * penGain;
+        const beaconOp = PENG * (0.30 + 0.22 * pulse) * NIGHT.t * penGain;
+        const outlineOp = PENG * (0.16 + 0.12 * pulse) * NIGHT.t * penGain;
         let beaconN = 0;
         if (penBeacon) penBeacon.visible = false;
         for (let i = 0; i < PEN.length; i++) {
@@ -6577,7 +6714,7 @@
               if (!e || !e.mat) continue;
               e.mat.opacity = outlineOp;
               if (e.mat.color && e.mat.color.setHSL) {
-                e.mat.color.setHSL(hb[0], Math.min(0.90, hb[1]), Math.max(0.45, hb[2]));
+                e.mat.color.setHSL(hb[0], Math.min(0.90, hb[1]), Math.min(0.55, Math.max(0.32, hb[2])));
               }
               if (e.obj) e.obj.visible = vis;
             }
@@ -6671,9 +6808,9 @@
           }
         }
         // 夜晚：太阳变弱，环境光压低
-        sun.intensity = mix(SUN_DAY, 0.18);
-        hemi.intensity = mix(HEMI_DAY, 0.012);
-        fill.intensity = mix(0.60, 0.05);
+        sun.intensity = mix(SUN_DAY, 0.14);
+        hemi.intensity = mix(HEMI_DAY, 0.008);
+        fill.intensity = mix(0.60, 0.035);
         exposureBase = mix(0.98, 0.78);
         // 夜景 HDR 加载后替换天空
         const useNightSky = !!(nightSkyTex && t > 0.5);
