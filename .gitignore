@@ -20,3 +20,9 @@ assets/**/Previews/
 *.obj
 *.mtl
 *.blend
+
+# ===== Quaternius 动物包：只要 glTF和License =====
+assets/quaternius/animals/**/Blends/
+assets/quaternius/animals/**/FBX/
+assets/quaternius/animals/**/OBJ/
+assets/quaternius/animals/**/Preview.*
