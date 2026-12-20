@@ -82,6 +82,88 @@
 
   <div id="tip">拖动旋转 · 右键/Shift 拖动平移<br>滚轮缩放 · WASD 移动 · QE 俯仰 · F 聚焦</div>
 
+  <!-- ============ 演示参数面板 ============ -->
+  <aside id="demo" hidden aria-label="演示参数">
+    <div class="demo-head">
+      <b>演示参数 (改动后写入url)</b>
+      <button id="b-demo-close" type="button" aria-label="关闭演示参数">×</button>
+    </div>
+    <div class="demo-scroll">
+      <section id="demo-nature">
+        <h4>自然风 · 群系</h4>
+        <div class="d-row">
+          <span class="d-lbl">花期 - bloom</span>
+          <span class="d-val" id="d-bloom-v">自动</span>
+          <button type="button" class="d-mini on" id="d-bloom-auto" title="切回自动（跟随音乐）">自动</button>
+        </div>
+        <input type="range" id="d-bloom" min="0" max="100" step="1" value="0" aria-label="花期 bloom">
+        <div class="d-row">
+          <span class="d-lbl">旱化 - arid</span>
+          <span class="d-val" id="d-arid-v">自动</span>
+          <button type="button" class="d-mini on" id="d-arid-auto" title="切回自动（跟随音乐）">自动</button>
+        </div>
+        <input type="range" id="d-arid" min="0" max="100" step="1" value="0" aria-label="旱化 arid">
+        <div class="d-row"><span class="d-lbl">季节 - season</span></div>
+        <div class="d-seg" id="d-season">
+          <button type="button" data-season="auto">自动</button>
+          <button type="button" data-season="autumn">秋</button>
+          <button type="button" data-season="winter">冬</button>
+          <button type="button" data-season="off">关</button>
+        </div>
+        <div class="d-row">
+          <span class="d-lbl">枯化强度 - dryveg</span>
+          <span class="d-val" id="d-dryveg-v">1.00</span>
+        </div>
+        <input type="range" id="d-dryveg" min="0" max="200" step="1" value="100" aria-label="枯化强度 dryveg">
+        <div class="d-row">
+          <span class="d-lbl">群系 ↔ 天气联动</span>
+          <button type="button" class="d-mini on" id="d-biomewx">开</button>
+        </div>
+      </section>
+
+      <section id="demo-night">
+        <h4>城市风 · 夜景</h4>
+        <div class="d-row">
+          <span class="d-lbl">霓虹强度 - penglow</span>
+          <span class="d-val" id="d-penglow-v">1.00</span>
+        </div>
+        <input type="range" id="d-penglow" min="0" max="200" step="1" value="100" aria-label="霓虹强度 penglow">
+        <div class="d-row">
+          <span class="d-lbl">小节呼吸 - barfx</span>
+          <span class="d-val" id="d-barfx-v">1.00</span>
+        </div>
+        <input type="range" id="d-barfx" min="0" max="200" step="1" value="100" aria-label="小节呼吸 barfx">
+        <div class="d-row">
+          <span class="d-lbl">地面压暗 - nightgnd</span>
+          <span class="d-val" id="d-nightgnd-v">1.00</span>
+        </div>
+        <input type="range" id="d-nightgnd" min="0" max="200" step="1" value="100" aria-label="夜景地面压暗 nightgnd">
+        <div class="d-row">
+          <span class="d-lbl">霓虹脉冲 - neonpulse</span>
+          <button type="button" class="d-mini on" id="d-neonpulse">开</button>
+        </div>
+        <div class="d-row">
+          <span class="d-lbl">城市雨 - cityrain</span>
+          <span class="d-val" id="d-cityrain-v">自动</span>
+          <button type="button" class="d-mini on" id="d-cityrain-auto" title="切回自动（跟随音乐）">自动</button>
+        </div>
+        <input type="range" id="d-cityrain" min="0" max="100" step="1" value="0" aria-label="城市雨 cityrain">
+      </section>
+
+      <section>
+        <h4>一键预设</h4>
+        <div class="d-presets">
+          <button type="button" id="d-preset-spring">春 · 繁花</button>
+          <button type="button" id="d-preset-autumn">秋</button>
+          <button type="button" id="d-preset-winter">冬</button>
+          <button type="button" id="d-preset-arid">旱地</button>
+          <button type="button" id="d-preset-reset">全部自动</button>
+        </div>
+      </section>
+      <div class="d-status" id="d-status">—</div>
+    </div>
+  </aside>
+
   <div id="bar">
     <div class="bar-grp">
       <button id="b-mic">开启麦克风</button>
@@ -99,6 +181,7 @@
       <button id="b-build">重绘</button>
     </div>
     <div class="bar-grp">
+      <button id="b-demo">演示参数</button>
       <button id="b-mode">切换风格</button>
     </div>
   </div>

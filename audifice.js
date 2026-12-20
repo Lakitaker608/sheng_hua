@@ -99,26 +99,26 @@
       const MOOD_GLOW = Math.max(0, _numRec('glow', 1.0, -0.01, 2.5));     // 0 为关闭
       const MOOD_ON = _pickRec('mood', ['on', 'off'], 'on') === 'on';
       const LEAF_BLEND = Math.max(0, _numRec('leaf', 1.0, -0.01, 2.0));    // 树冠随情绪变色的强度
-      const SEASON_MODE = _pickRec('season', ['auto', 'autumn', 'winter', 'off'], 'auto');
+      let SEASON_MODE = _pickRec('season', ['auto', 'autumn', 'winter', 'off'], 'auto');
       const SNOW_BRIGHT = _numRec('snowb', 1.0, 0.55, 1.25);               // 雪地贴图亮度
-      const PENG = Math.max(0, _numRec('penglow', 1.0, -0.01, 2.0));       // 夜景绘制物自发光
+      let PENG = Math.max(0, _numRec('penglow', 1.0, -0.01, 2.0));       // 夜景绘制物自发光
       const PEN_OUTLINE = _pickRec('penoutline', ['on', 'off'], 'on') === 'on';
-      const NEON_PULSE = _pickRec('neonpulse', ['on', 'off'], 'on') === 'on'; // 关闭后亮度固定
+      let NEON_PULSE = _pickRec('neonpulse', ['on', 'off'], 'on') === 'on'; // 关闭后亮度固定
       const NEON_PULSE_BASE = 0.82;  // neonPulse 三档的均值
       const GROUND_FX = Math.max(0, _numRec('groundfx', 1.0, -0.01, 2.0)); // 地面音频驱动
       const GROUND_GRID = _pickRec('groundgrid', ['on', 'off'], 'on') === 'on';
       const GROUND_BAR = Math.round(_numRec('bar', 4, 1.5, 8.5));          // 每小节拍数
       const BPMMUL = _numRec('bpmmul', 1.0, 0.19, 4.0);                    // 拍长倍率
-      const BAR_FX = Math.max(0, _numRec('barfx', 1.0, -0.01, 2.0));       // 夜景灯光按小节呼吸（0 关）
-      const CITY_RAIN_FORCE = _numRec('cityrain', -1, -1.5, 1.001);        // 城市雨量：-1 跟随音乐
+      let BAR_FX = Math.max(0, _numRec('barfx', 1.0, -0.01, 2.0));       // 夜景灯光按小节呼吸（0 关）
+      let CITY_RAIN_FORCE = _numRec('cityrain', -1, -1.5, 1.001);        // 城市雨量：-1 跟随音乐
       const CITY_WX = { rain: 0 };                                         // 城市雨的平滑状态
-      const NIGHT_GND = Math.max(0, _numRec('nightgnd', 1.0, -0.01, 2.0)); // 夜景地面压暗总控（0~2）
+      let NIGHT_GND = Math.max(0, _numRec('nightgnd', 1.0, -0.01, 2.0)); // 夜景地面压暗总控（0~2）
       const VEG_DEBUG = _pickRec('vedbg', ['0', '1'], '0') === '1';
-      const DRY_VEG = Math.max(0, _numRec('dryveg', 1.0, -0.01, 2.0));     // 旱化时树冠转枯黄的强度
+      let DRY_VEG = Math.max(0, _numRec('dryveg', 1.0, -0.01, 2.0));     // 旱化时树冠转枯黄的强度
       // ?arid= / ?bloom= 直接指定生物群系强度（0~1）；-1 表示由音乐驱动
-      const ARID_FORCE = _numRec('arid', -1, -1.5, 1.001);
-      const BLOOM_FORCE = _numRec('bloom', -1, -1.5, 1.001);
-      const BIOME_WX = _pickRec('biomewx', ['on', 'off'], 'on') === 'on';   // 自然风：天气↔生物群系联动
+      let ARID_FORCE = _numRec('arid', -1, -1.5, 1.001);
+      let BLOOM_FORCE = _numRec('bloom', -1, -1.5, 1.001);
+      let BIOME_WX = _pickRec('biomewx', ['on', 'off'], 'on') === 'on';   // 自然风：天气↔生物群系联动
       const FAUNA_ON = _pickRec('fauna', ['on', 'off'], 'on') === 'on';      // 自然风小生物（蝴蝶/萤火虫）
       const ANIMALS_ON = _pickRec('animals', ['on', 'off'], 'on') === 'on';  // 自然风动物（Quaternius 动画模型）
       const SSAO_AUTO = _pickRec('ssaoauto', ['on', 'off'], 'on') === 'on';  // SSAO 帧时过高时自动暂停
@@ -4323,6 +4323,8 @@
 
       // 键盘：WASD 平移，QE 俯仰，+- 缩放，F 聚焦
       window.addEventListener('keydown', e => {
+        const tEl = e.target;
+        if (tEl && tEl.closest && tEl.closest('#demo')) return;   // 面板里的滑块/按钮不抢相机键
         const k = e.key.toLowerCase();
         const step = cam.dist * 0.05;
         const ct = Math.cos(cam.theta), st = Math.sin(cam.theta);
@@ -4624,8 +4626,10 @@
 
       // 天气与生物群系共用的有效群系值：与 updateBiome 一致，?arid=/?bloom= 强制优先
       function biomeEff() {
-        if (!TONE.ready) return { arid: 0, bloom: 0 };
-        const bt = biomeTargets();
+        const rd = TONE.ready;
+        // 无音频/前 6 秒：只有在没有手动强制值时才是 0；强制 bloom/arid 也要让天气联动响应
+        if (!rd && ARID_FORCE < 0 && BLOOM_FORCE < 0) return { arid: 0, bloom: 0 };
+        const bt = rd ? biomeTargets() : { arid: 0, bloom: 0 };
         const bw = Math.max(0, 1 - SEASON.winter);   // 冬季 bloom 归零
         return {
           arid: (ARID_FORCE >= 0) ? Math.min(1, ARID_FORCE) : bt.arid,
@@ -6213,12 +6217,13 @@
         return 0.74 + 0.26 * Math.sin(tt * 2.2);
       }
 
-      // 霓虹色直接跟着音乐变化，不在三种情绪间硬切
+      // 霓虹色直接跟着音乐变化，不在三种情绪间硬切；并叠加情绪轴（bright−weight → 冷/暖）
       function neonHSFor(slot, tt) {
         const rd = TONE.ready;
         const b = rd ? Math.max(0, Math.min(1, TONE.bright)) : 0.62;
         const tn = rd ? Math.max(0, Math.min(1, TONE.tonal)) : 0.60;
         const en = rd ? Math.max(0, Math.min(1, TONE.energy)) : 0.50;
+        const u = emotionU();                 // −1 幽暗·重（暖） … +1 明亮·轻（冷）
 
         // 只用青、品红、黄三种色相
         const HUE_CYAN = 0.5000;
@@ -6235,12 +6240,24 @@
         if (b > 0.70 && m6 === 1) baseH = HUE_CYAN;
         if (b < 0.38 && m6 === 0) baseH = HUE_MAGENTA;
 
+        // 情绪轴：明亮轻快 → 往冷端(青)靠；幽暗沉重 → 往暖端(黄/品红)靠
+        // 只在既有三色端点间做最短弧插值，不引入新色相
+        const em = Math.min(1, Math.max(0, (Math.abs(u) - 0.08) / 0.72));
+        if (em > 0.001) {
+          const target = u > 0 ? HUE_CYAN : (m6 === 5 ? HUE_YELLOW : HUE_MAGENTA);
+          const d = ((target - baseH + 1.5) % 1) - 0.5;      // 最短方向
+          baseH += d * em * 0.60;
+          baseH = baseH - Math.floor(baseH);
+        }
+
         // 只在色带内轻微晃动，不做整圈色相旋转
         const wob = Math.sin(tt * (0.16 + en * 0.60) + slot * 1.9) * 0.012;
         let h = baseH + wob;
         h = h - Math.floor(h);
 
-        return [h, 0.62 + tn * 0.34, 0.42 + b * 0.30];
+        return [h,
+          Math.min(0.95, (0.62 + tn * 0.34) * (0.92 + 0.20 * Math.abs(u))),
+          Math.min(0.80, (0.42 + b * 0.30) + 0.04 * u)];
       }
 
       let roadNightState = null;      // 道路是否已按夜景压暗
@@ -7275,12 +7292,14 @@
           const pp = PEN[pi];
           if (pp && pp.nightPen && pp.wrap.visible && pp.build > 0.35) activeN++;
         }
-        const penGain = Math.min(1, Math.sqrt(4 / Math.max(1, activeN)));
+        const penGain = Math.min(1, Math.max(0.78, Math.sqrt(4 / Math.max(1, activeN))));
+        const emoU = emotionU();               // 夜景 pen 也吃情绪轴：亮轻↔暗重
+        const emoK = 1 + 0.35 * Math.abs(emoU); // 情绪越极端，体块发光越明显
         // 招牌、结构体块、信标、轮廓四档强度统一受 ?penglow 控制，并乘数量归一化
-        const penInten = PENG * (0.55 + 0.40 * pulse) * NIGHT.t * 1.25 * barK * penGain;
-        const bodyInten = PENG * (0.06 + 0.05 * pulse) * NIGHT.t * penGain;
-        const beaconOp = PENG * (0.30 + 0.22 * pulse) * NIGHT.t * penGain;
-        const outlineOp = PENG * (0.16 + 0.12 * pulse) * NIGHT.t * penGain;
+        const penInten = PENG * (0.55 + 0.40 * pulse) * NIGHT.t * 1.25 * barK * penGain * (1 + 0.12 * Math.abs(emoU));
+        const bodyInten = PENG * (0.16 + 0.12 * pulse) * NIGHT.t * penGain * emoK;
+        const beaconOp = PENG * (0.38 + 0.26 * pulse) * NIGHT.t * penGain;
+        const outlineOp = PENG * (0.28 + 0.18 * pulse) * NIGHT.t * penGain;
         let beaconN = 0;
         if (penBeacon) penBeacon.visible = false;
         for (let i = 0; i < PEN.length; i++) {
@@ -7830,6 +7849,169 @@
         mpModesEl.addEventListener('pointerleave', () => previewTo('city'));
       }
 
+
+      /* ================= 演示参数面板 ================= */
+      (function initDemo() {
+        const panel = document.getElementById('demo');
+        const btn = document.getElementById('b-demo');
+        if (!panel || !btn) return;
+        const el = id => document.getElementById(id);
+
+        // 可「手动 / 自动」的滑块：自动时跟随音乐（值为 -1）
+        const autoSliders = [
+          { id: 'bloom', get: () => BLOOM_FORCE, set: v => { BLOOM_FORCE = v; }, live: () => BIO.bloom },
+          { id: 'arid', get: () => ARID_FORCE, set: v => { ARID_FORCE = v; }, live: () => BIO.arid },
+          { id: 'cityrain', get: () => CITY_RAIN_FORCE, set: v => { CITY_RAIN_FORCE = v; }, live: () => CITY_WX.rain },
+        ];
+        const plainSliders = [
+          { id: 'dryveg', get: () => DRY_VEG, set: v => { DRY_VEG = v; } },
+          { id: 'penglow', get: () => PENG, set: v => { PENG = v; } },
+          { id: 'barfx', get: () => BAR_FX, set: v => { BAR_FX = v; } },
+          { id: 'nightgnd', get: () => NIGHT_GND, set: v => { NIGHT_GND = v; } },
+        ];
+        const seasonHost = el('d-season');
+        const seasonBtns = seasonHost ? Array.from(seasonHost.querySelectorAll('button')) : [];
+
+        // 把非默认的手动参数写回 URL（保留其它已有参数；不刷新页面）
+        function syncUrl() {
+          try {
+            const q = new URLSearchParams(location.search);
+            const put = (k, v) => { if (v === null) q.delete(k); else q.set(k, v); };
+            const num = v => String(Math.round(v * 100) / 100);
+            put('bloom', BLOOM_FORCE >= 0 ? num(BLOOM_FORCE) : null);
+            put('arid', ARID_FORCE >= 0 ? num(ARID_FORCE) : null);
+            put('season', SEASON_MODE === 'auto' ? null : SEASON_MODE);
+            put('dryveg', Math.abs(DRY_VEG - 1) > 1e-4 ? num(DRY_VEG) : null);
+            put('biomewx', BIOME_WX ? null : 'off');
+            put('penglow', Math.abs(PENG - 1) > 1e-4 ? num(PENG) : null);
+            put('barfx', Math.abs(BAR_FX - 1) > 1e-4 ? num(BAR_FX) : null);
+            put('nightgnd', Math.abs(NIGHT_GND - 1) > 1e-4 ? num(NIGHT_GND) : null);
+            put('neonpulse', NEON_PULSE ? null : 'off');
+            put('cityrain', CITY_RAIN_FORCE >= 0 ? num(CITY_RAIN_FORCE) : null);
+            const s = q.toString();
+            history.replaceState(null, '', location.pathname + (s ? '?' + s : '') + (location.hash || ''));
+          } catch (e) { /* file:// 等环境忽略 */ }
+        }
+        let urlT = 0;
+        function scheduleUrl() { clearTimeout(urlT); urlT = setTimeout(syncUrl, 120); }
+
+        function refreshAuto(a) {
+          const sl = el('d-' + a.id), au = el('d-' + a.id + '-auto'), out = el('d-' + a.id + '-v');
+          if (!sl || !au || !out) return;
+          const v = a.get();
+          const auto = v < 0;
+          au.classList.toggle('on', auto);
+          // 滑块始终可拖：拖动即转「手动」，点「自动」才交还音乐
+          if (auto) {
+            const lv = Math.max(0, Math.min(1, a.live() || 0));
+            sl.value = String(Math.round(lv * 100));
+            out.textContent = '自动 ' + lv.toFixed(2);
+          } else {
+            sl.value = String(Math.round(v * 100));
+            out.textContent = '手动 ' + v.toFixed(2);
+          }
+        }
+        function refreshPlain(p) {
+          const sl = el('d-' + p.id), out = el('d-' + p.id + '-v');
+          if (!sl) return;
+          const v = p.get();
+          sl.value = String(Math.round(v * 100));
+          if (out) out.textContent = v.toFixed(2);
+        }
+        function refreshSeason() {
+          for (const b of seasonBtns) b.classList.toggle('on', b.dataset.season === SEASON_MODE);
+        }
+        function refreshToggles() {
+          const bx = el('d-biomewx'), np = el('d-neonpulse');
+          if (bx) { bx.classList.toggle('on', BIOME_WX); bx.textContent = BIOME_WX ? '开' : '关'; }
+          if (np) { np.classList.toggle('on', NEON_PULSE); np.textContent = NEON_PULSE ? '开' : '关'; }
+        }
+        function updateStatus() {
+          const st = el('d-status');
+          if (!st) return;
+          const u = emotionU();
+          let t = 'BIO bloom ' + (BIO.bloom || 0).toFixed(2) + ' · arid ' + (BIO.arid || 0).toFixed(2) +
+            ' · 冬 ' + (SEASON.winter || 0).toFixed(2) + ' · 情绪 u ' + u.toFixed(2);
+          if (mode !== 'nature') t += '\n自然风群系参数需切到自然风才可见';
+          else if (SEASON.winter > 0.02 && BLOOM_FORCE >= 0) t += '\n冬季 bloom 恒为 0（雪季）';
+          st.textContent = t;
+          const nat = el('demo-nature');
+          if (nat) nat.classList.toggle('dim', mode !== 'nature');
+        }
+        function refreshAll() {
+          for (const a of autoSliders) refreshAuto(a);
+          for (const p of plainSliders) refreshPlain(p);
+          refreshSeason(); refreshToggles(); updateStatus();
+        }
+        function changed() { refreshAll(); scheduleUrl(); }
+
+        for (const a of autoSliders) {
+          const sl = el('d-' + a.id), au = el('d-' + a.id + '-auto');
+          if (!sl || !au) continue;
+          sl.addEventListener('input', () => {
+            a.set(Math.max(0, Math.min(1, parseFloat(sl.value) / 100)));
+            changed();
+          });
+          au.addEventListener('click', () => { a.set(-1); changed(); });
+        }
+        for (const p of plainSliders) {
+          const sl = el('d-' + p.id);
+          if (!sl) continue;
+          sl.addEventListener('input', () => {
+            p.set(Math.max(0, Math.min(2, parseFloat(sl.value) / 100)));
+            changed();
+          });
+        }
+        for (const b of seasonBtns) {
+          b.addEventListener('click', () => { SEASON_MODE = b.dataset.season; changed(); });
+        }
+        const bx = el('d-biomewx'), np = el('d-neonpulse');
+        if (bx) bx.addEventListener('click', () => { BIOME_WX = !BIOME_WX; changed(); });
+        if (np) np.addEventListener('click', () => { NEON_PULSE = !NEON_PULSE; changed(); });
+
+        // 一键预设
+        const onPreset = (id, fn) => { const b = el(id); if (b) b.addEventListener('click', () => { fn(); changed(); }); };
+        onPreset('d-preset-spring', () => { BLOOM_FORCE = 1; ARID_FORCE = 0; SEASON_MODE = 'off'; });
+        onPreset('d-preset-autumn', () => { SEASON_MODE = 'autumn'; });
+        onPreset('d-preset-winter', () => { SEASON_MODE = 'winter'; });
+        onPreset('d-preset-arid', () => { ARID_FORCE = 1; BLOOM_FORCE = 0; SEASON_MODE = 'off'; });
+        onPreset('d-preset-reset', () => {
+          BLOOM_FORCE = -1; ARID_FORCE = -1; SEASON_MODE = 'auto';
+          DRY_VEG = 1; BIOME_WX = true; PENG = 1; BAR_FX = 1; NIGHT_GND = 1;
+          NEON_PULSE = true; CITY_RAIN_FORCE = -1;
+        });
+
+        function setOpen(open) {
+          panel.hidden = !open;
+          btn.classList.toggle('on', open);
+          if (open) refreshAll();
+        }
+        btn.addEventListener('click', () => setOpen(panel.hidden));
+        const cls = el('b-demo-close');
+        if (cls) cls.addEventListener('click', () => setOpen(false));
+        const bm = el('b-mode');
+        if (bm) bm.addEventListener('click', () => setOpen(false));   // 回到选择页时收起面板
+        window.addEventListener('keydown', e => { if (e.key === 'Escape' && !panel.hidden) setOpen(false); });
+        setOpen(false);
+
+        // 自动滑块与状态行的实时刷新
+        setInterval(() => {
+          if (panel.hidden) return;
+          for (const a of autoSliders) if (a.get() < 0) refreshAuto(a);
+          updateStatus();
+        }, 300);
+
+        globalThis.__demo = () => {
+          console.info('[演示] bloom=' + (BLOOM_FORCE < 0 ? 'auto' : BLOOM_FORCE.toFixed(2)) +
+            ' arid=' + (ARID_FORCE < 0 ? 'auto' : ARID_FORCE.toFixed(2)) +
+            ' season=' + SEASON_MODE +
+            ' | BIO bloom=' + (BIO.bloom || 0).toFixed(2) + ' arid=' + (BIO.arid || 0).toFixed(2) +
+            ' winter=' + (SEASON.winter || 0).toFixed(2) + ' autumn=' + (SEASON.autumn || 0).toFixed(2) +
+            ' | PENG=' + PENG + ' BAR_FX=' + BAR_FX + ' NIGHT_GND=' + NIGHT_GND +
+            ' NEON_PULSE=' + NEON_PULSE + ' | DRY_VEG=' + DRY_VEG + ' BIOME_WX=' + BIOME_WX +
+            ' CITY_RAIN_FORCE=' + CITY_RAIN_FORCE + ' | panel=' + (panel.hidden ? 'closed' : 'open'));
+        };
+      })();
 
       window.addEventListener('keydown', e => {
         const mp = document.getElementById('modepick');
