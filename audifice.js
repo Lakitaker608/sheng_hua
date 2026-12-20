@@ -3222,6 +3222,16 @@
                 }
               };
             }
+            if (baseO.season) {
+              // 树木：colormap 贴图材质 → 枯化 + 顶部覆雪 shader（按几何归一化高度）
+              oo.onParts = (parts) => {
+                for (let pi = 0; pi < parts.length; pi++) {
+                  const g = parts[pi].geo;
+                  const h = (g.boundingBox && isFinite(g.boundingBox.max.y)) ? g.boundingBox.max.y : 1.6;
+                  addTreeSeasonShader(parts[pi].mat, h);
+                }
+              };
+            }
             instanceModel(loader, KN_SUB + name + '.glb', list.length,
               (k) => {
                 const it = list[k];
@@ -3237,8 +3247,8 @@
         place(houseBk, 0.012, { snow: true });
         place(pathBk, 0.014);
         place(fenceBk, 0.013);
-        // 郊区的树按针叶树规则做旱化清除
-        place(treeBk, 0.012, { shed: 0.45, pine: true, shedSeed: 1.7 });
+        // 郊区的树按针叶树规则做旱化清除；并走与其它植被相同的枯化 + 覆雪（colormap 材质用 shader）
+        place(treeBk, 0.012, { shed: 0.45, pine: true, shedSeed: 1.7, season: true });
 
         // 村庄外的零散小树
         const inVillage = (x, z) => {
@@ -3261,7 +3271,7 @@
         }
         const scatBk = new Map();
         scat.forEach((it, i) => push(scatBk, i % 2 === 0 ? 'tree-large' : 'tree-small', it));
-        place(scatBk, 0.012, { shed: 0.45, pine: true, shedSeed: 3.1 });
+        place(scatBk, 0.012, { shed: 0.45, pine: true, shedSeed: 3.1, season: true });
 
         console.info('[郊区] ' + VILLAGES.length + ' 个村庄：房舍 ' + houseN +
           ' 栋 + 小径 ' + pathN + ' 段 + 围栏 ' + fenceN +
@@ -4809,6 +4819,48 @@
         SNOW_MATS.push(mat);
       }
 
+      /* 自然风装饰树（郊区村庄 tree-large / tree-small，材质 colormap 带贴图、基色纯白）：
+         其它树的枯化/雪白靠颜色 lerp，这两类有贴图 lerp 不出效果 → 走 shader。
+         uDry：去饱和压向枯黄（与其它植被同一条 dryK）；uSnow：按归一化高度从树冠顶部向下覆雪。 */
+      const TREE_SEASON_MATS = [];
+      function addTreeSeasonShader(mat, h) {
+        if (!mat || !mat.isMaterial || mat.userData.__treeSeasonOn) return;
+        mat.userData.__treeSeasonOn = true;
+        const uni = {
+          uDry: { value: 0 },
+          uSnow: { value: 0 },
+          uTreeH: { value: Math.max(0.05, h || 1) },
+        };
+        mat.userData.seasonUni = uni;
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms.uDry = uni.uDry;
+          shader.uniforms.uSnow = uni.uSnow;
+          shader.uniforms.uTreeH = uni.uTreeH;
+          shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nuniform float uTreeH;\nvarying float vTreeY;\nvarying float vTreeNy;')
+            .replace('#include <begin_vertex>', `#include <begin_vertex>
+            {
+              vTreeY = position.y / uTreeH;
+              vTreeNy = normalize( mat3( modelMatrix ) * objectNormal ).y;
+            }`);
+          shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', '#include <common>\nuniform float uDry;\nuniform float uSnow;\nvarying float vTreeY;\nvarying float vTreeNy;')
+            .replace('#include <color_fragment>', `#include <color_fragment>
+            {
+              float _lum = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+              vec3 _dryC = vec3( _lum * 1.20, _lum * 0.98, _lum * 0.52 );
+              diffuseColor.rgb = mix( diffuseColor.rgb, _dryC, clamp( uDry, 0.0, 1.0 ) * 0.85 );
+              float _line = 1.10 - clamp( uSnow, 0.0, 1.0 ) * 1.20;
+              float _cover = smoothstep( _line - 0.12, _line + 0.12, vTreeY );
+              /* 这类低模树只有顶面法线朝上（侧面几乎水平）→ 不按法线筛，改为只排除朝下的底面 */
+              _cover *= smoothstep( -0.60, 0.05, vTreeNy );
+              diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.86, 0.90, 0.94 ), clamp( _cover, 0.0, 1.0 ) * 0.90 );
+            }`);
+        };
+        mat.needsUpdate = true;
+        TREE_SEASON_MATS.push(mat);
+      }
+
       function makeSnowTexture() {
         try {
           const S = 32;
@@ -4981,6 +5033,10 @@
         for (let vi = 0; vi < VEG_DRY_MATS.length; vi++) {
           const mm = VEG_DRY_MATS[vi];
           if (mm && mm.color && mm.__vegTint) mm.color.copy(mm.__vegTint);
+        }
+        for (let ti = 0; ti < TREE_SEASON_MATS.length; ti++) {
+          const tu = TREE_SEASON_MATS[ti] && TREE_SEASON_MATS[ti].userData && TREE_SEASON_MATS[ti].userData.seasonUni;
+          if (tu) { tu.uDry.value = 0; tu.uSnow.value = 0; }
         }
         vegTintDirty = false;
         SEASON.applied = 0;
@@ -5949,6 +6005,11 @@
             mm.color.copy(mm.__vegTint);
             if (dryK > 0.002) mm.color.lerp(mm.__cactus ? CACTUS_DRY_COLOR : DRY_COLOR, dryK);
             if (wK > 0.002) mm.color.lerp(SNOW_WHITE, wK);
+          }
+          // 有贴图的装饰树（村庄 tree-large / tree-small）：同一 dryK / winter 走 shader 枯化 + 覆雪
+          for (let ti = 0; ti < TREE_SEASON_MATS.length; ti++) {
+            const tu = TREE_SEASON_MATS[ti] && TREE_SEASON_MATS[ti].userData && TREE_SEASON_MATS[ti].userData.seasonUni;
+            if (tu) { tu.uDry.value = dryK; tu.uSnow.value = SEASON.winter; }
           }
           // 给 restoreVegTint 判断是否需要还原
           SEASON.applied = Math.max(dryK, wK);
