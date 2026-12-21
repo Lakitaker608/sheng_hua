@@ -2259,8 +2259,8 @@
             'varying vec3 vHW;',
             'void main() {',
             '  float band = 0.5 + 0.5 * sin(vHW.y * 1.55 - uTime * 2.3);',
-            '  float scan = smoothstep(0.60, 1.0, band);',
-            '  float flick = 0.82 + 0.18 * sin(uTime * 26.0);',
+            '  float scan = smoothstep(0.45, 1.0, band);',
+            '  float flick = 0.82 + 0.15 * sin(uTime * 26.0);',
             '  float mixh = 0.5 + 0.5 * sin(vHW.x * 0.6 + vHW.z * 0.4 + uTime * 0.5);',
             '  vec3 col = mix(uColA, uColB, mixh * 0.5);',
             '  gl_FragColor = vec4(col * (0.72 + 0.6 * scan), uOp * (0.34 + 0.66 * scan) * flick);',
@@ -8672,7 +8672,6 @@
         try { setMode('city', { keepPicker: true }); } catch (e) { /* 忽略 */ }
       });
 
-      // 选择页背景：先把像素风城市立起来，遮罩的 backdrop-filter 会把它虚化
       try {
         // 预建两种场景，悬停切换时不用等模型加载
         previewMode = 'nature';
