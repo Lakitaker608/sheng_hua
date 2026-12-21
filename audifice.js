@@ -1530,6 +1530,70 @@
         'building-p', 'building-q', 'building-r', 'building-s', 'building-t',
         'water-tower', 'detail-tank-large'];
 
+      // 建筑模型的真实外框（scale=1）：[中心x偏移, 中心z偏移, 半宽x, 半深z]
+      // 由各 glb 的 POSITION 包围盒量出；用于把建筑缩进「格内安全区」，避免压到四周路面
+      const CITY_FOOT = {
+        com: {
+          'building-a':[0,0,0.442,0.47], 'building-b':[0,0,0.485,0.47], 'building-c':[0,0,0.442,0.545],
+          'building-d':[0,0,0.42,0.45], 'building-e':[0,0,0.82,0.504], 'building-f':[0,0,0.42,0.515],
+          'building-g':[0,0,0.485,0.461], 'building-h':[0,0,0.442,0.504], 'building-i':[0,0,0.62,0.651],
+          'building-j':[0,0,1.042,0.67], 'building-k':[0,0,1.042,0.471], 'building-l':[0,0,0.685,0.701],
+          'building-m':[0,0,0.62,0.621], 'building-n':[0,0,1.16,0.91], 'building-skyscraper-a':[0,0,0.68,0.68],
+          'building-skyscraper-b':[0,0,0.68,0.68], 'building-skyscraper-c':[0,0,0.64,0.694], 'building-skyscraper-d':[0,0,0.64,0.694],
+          'building-skyscraper-e':[0,0,0.647,0.621],
+        },
+        ind: {
+          'building-a':[0.001,0,1.042,0.621], 'building-b':[0.001,-0.008,1.042,0.631], 'building-c':[0.096,0.143,0.938,1.054],
+          'building-d':[0,-0.09,0.442,0.71], 'building-e':[0,0.249,0.842,0.645], 'building-f':[-0.453,0.254,0.895,0.64],
+          'building-g':[0,0,0.839,0.642], 'building-h':[-0.581,0.279,0.661,0.655], 'building-i':[-0.434,0.274,0.514,0.65],
+          'building-j':[-0.435,0.274,0.513,0.65], 'building-k':[0,-0.007,0.651,0.457], 'building-l':[-0.422,0.224,1.042,0.935],
+          'building-m':[0,0,0.658,0.85], 'building-n':[-0.452,0.56,0.488,0.71], 'building-o':[-0.442,0.62,0.442,0.62],
+          'building-p':[0,0,0.842,0.496], 'building-q':[-0.228,0.011,1.07,0.885], 'building-r':[0,0,1.242,0.636],
+          'building-s':[-0.01,0,1.06,0.458], 'building-t':[0,0,0.861,0.695], 'water-tower':[0,0,0.453,0.442],
+          'detail-tank-large':[0,-0.07,0.754,0.824],
+        },
+        sub: {
+          'building-type-a':[0,0,0.65,0.514], 'building-type-b':[0,0,0.914,0.57], 'building-type-c':[0,0,0.643,0.514],
+          'building-type-d':[0,0,0.878,0.514], 'building-type-e':[0,0,0.65,0.514], 'building-type-f':[0,0,0.714,0.703],
+          'building-type-g':[0,0,0.725,0.589], 'building-type-h':[0,0,0.65,0.458], 'building-type-i':[0,0,0.643,0.514],
+          'building-type-j':[0,0,0.685,0.458], 'building-type-k':[0,0,0.46,0.51], 'building-type-l':[0,0,0.517,0.51],
+          'building-type-m':[0,0,0.714,0.714], 'building-type-n':[0,0,0.892,0.689], 'building-type-o':[0,0,0.635,0.514],
+          'building-type-p':[0,0,0.62,0.495], 'building-type-q':[0,0,0.62,0.464], 'building-type-r':[0,0,0.514,0.51],
+          'building-type-s':[0,0,0.703,0.543], 'building-type-t':[-0.007,0,0.657,0.703], 'building-type-u':[0,0,0.714,0.543],
+        },
+      };
+      // 格内安全区半宽：格半宽 GS/2=1.6 − 路半宽 0.5 − 0.05 余量
+      const CITY_SAFE = GS / 2 - 0.55;
+
+      // 旋转后的外框特征（scale=1）：半宽 hw / 半深 hd / bbox 中心相对模型原点的偏移 ccx,ccz
+      function cityFootOf(base, name, rot) {
+        const ft = (CITY_FOOT[base] || {})[name] || [0, 0, 0.62, 0.47];
+        const c = Math.cos(rot), s = Math.sin(rot);
+        return {
+          hw: Math.abs(c) * ft[2] + Math.abs(s) * ft[3],
+          hd: Math.abs(s) * ft[2] + Math.abs(c) * ft[3],
+          ccx: c * ft[0] + s * ft[1],
+          ccz: -s * ft[0] + c * ft[1],
+        };
+      }
+
+      // 单栋用：用模型真实外框（含旋转）把建筑缩进安全区，只缩不放，返回新 sc 与实际 AABB
+      function cityFitFoot(sc, base, name, rot, bx, bz, cx, cz) {
+        const ft = (CITY_FOOT[base] || {})[name];
+        if (!ft) return { sc: sc, x: bx, z: bz, hx: 0.62 * sc, hz: 0.62 * sc, clamped: false };
+        const f = cityFootOf(base, name, rot);
+        const sc0 = sc;
+        for (let it = 0; it < 10; it++) {
+          const cur = Math.max(
+            Math.abs(bx - cx + f.ccx * sc) + f.hw * sc,
+            Math.abs(bz - cz + f.ccz * sc) + f.hd * sc);
+          if (cur <= CITY_SAFE + 1e-6) break;
+          sc *= CITY_SAFE / cur * 0.999;
+        }
+        return { sc: sc, x: bx + f.ccx * sc, z: bz + f.ccz * sc,
+          hx: f.hw * sc, hz: f.hd * sc, clamped: sc < sc0 - 1e-9 };
+      }
+
       // 中心是商业核心，外围按方位角分住宅、商业、工业
       const ZONE = {
         core: { base: 'com', sc: [0.92, 1.08], perCell: 1, park: 0.74 },
@@ -4072,6 +4136,7 @@
         const parkCells = [];
         const indSpots = [];
         const zc = { core: 0, commercial: 0, residential: 0, industrial: 0 };
+        let cityFitN = 0;          // 被缩进「格内安全区」的建筑数（防压路面）
 
         for (let i = GRID_LO; i <= GRID_HI; i++) {
           for (let j = GRID_LO; j <= GRID_HI; j++) {
@@ -4093,23 +4158,75 @@
             const basePath = Z.base === 'com' ? KN_COM : (Z.base === 'ind' ? KN_IND : KN_SUB);
             const perCell = Z.perCell;
 
+            // 先算出这一格 1~2 栋要用的模型 / 朝向 / 初始缩放
+            const slots = [];
             for (let n = 0; n < perCell; n++) {
-              let ox = 0, oz = 0;
-              if (perCell > 1) {
-                const along = h1(idx * 13.7 + n * 7.1) > 0.5;
-                const sgn = h1(idx * 17.3 + n * 5.9) > 0.5 ? 1 : -1;
-                const off = 0.235 * GS;
-                if (along) ox = sgn * off; else oz = sgn * off;
+              slots.push({
+                n: n,
+                name: pool[Math.floor(h1(idx * 7.7 + n * 3.3) * pool.length) % pool.length],
+                rot: (h1(idx * 2.3 + n * 1.9) > 0.5 ? 0 : Math.PI / 2)
+                  + (h1(idx * 5.9 + n * 1.1) - 0.5) * 0.14,
+                sc: Z.sc[0] + h1(idx * 4.4 + n * 2.7) * (Z.sc[1] - Z.sc[0]),
+              });
+            }
+
+            if (perCell > 1) {
+              // 选项 C：并排超预算时不再两栋一起缩，而是只把「更宽的那栋」的 scale 上限单独调低
+              // （另一栋保持原尺寸）；并排轴在 x / z 里取更省的一侧。
+              const s0 = slots[0], s1 = slots[1];
+              const fa = cityFootOf(Z.base, s0.name, s0.rot);
+              const fb = cityFootOf(Z.base, s1.name, s1.rot);
+              const S = CITY_SAFE - 0.04;
+              const firstX = h1(idx * 13.7) > 0.5;
+              let best = null;
+              for (const alongX of (firstX ? [true, false] : [false, true])) {
+                const wa = (alongX ? fa.hw : fa.hd) * s0.sc;
+                const wb = (alongX ? fb.hw : fb.hd) * s1.sc;
+                const da = (alongX ? fa.hd : fa.hw) * s0.sc;
+                const db = (alongX ? fb.hd : fb.hw) * s1.sc;
+                const rr = [1, 1];
+                if (wa + wb > S) {
+                  const iWide = wa >= wb ? 0 : 1;
+                  const wWide = iWide === 0 ? wa : wb;
+                  const wNarrow = iWide === 0 ? wb : wa;
+                  rr[iWide] = (S - wNarrow) / wWide;
+                  if (!(rr[iWide] > 0.55)) { rr[0] = rr[1] = S / (wa + wb); }  // 会压得太狠 → 回退两栋等比（下限 ~0.67）
+                }
+                if (da * rr[0] > CITY_SAFE) rr[0] = CITY_SAFE / da;
+                if (db * rr[1] > CITY_SAFE) rr[1] = CITY_SAFE / db;
+                const score = Math.min(rr[0], rr[1]) * 100 + rr[0] + rr[1];
+                if (!best || score > best.score) best = { alongX, rr, score };
               }
-              const bx = cx + ox, bz = cz + oz;
+              const alongX = best.alongX, rr = best.rr;
+              if (rr[0] < 0.999) cityFitN++;
+              if (rr[1] < 0.999) cityFitN++;
+              s0.sc *= rr[0]; s1.sc *= rr[1];
+              const wa = (alongX ? fa.hw : fa.hd) * s0.sc, wb = (alongX ? fb.hw : fb.hd) * s1.sc;
+              const c0 = -CITY_SAFE + wa;      // 第 0 栋 bbox 中心（相对格心，并排轴）
+              const c1 =  CITY_SAFE - wb;      // 第 1 栋 bbox 中心
+              if (alongX) {
+                s0.bx = cx + c0 - fa.ccx * s0.sc; s0.bz = cz - fa.ccz * s0.sc;
+                s1.bx = cx + c1 - fb.ccx * s1.sc; s1.bz = cz - fb.ccz * s1.sc;
+              } else {
+                s0.bx = cx - fa.ccx * s0.sc; s0.bz = cz + c0 - fa.ccz * s0.sc;
+                s1.bx = cx - fb.ccx * s1.sc; s1.bz = cz + c1 - fb.ccz * s1.sc;
+              }
+              s0.hx = fa.hw * s0.sc; s0.hz = fa.hd * s0.sc; s0.bcx = s0.bx + fa.ccx * s0.sc; s0.bcz = s0.bz + fa.ccz * s0.sc;
+              s1.hx = fb.hw * s1.sc; s1.hz = fb.hd * s1.sc; s1.bcx = s1.bx + fb.ccx * s1.sc; s1.bcz = s1.bz + fb.ccz * s1.sc;
+            } else {
+              // 单栋：按真实外框缩进安全区
+              const s0 = slots[0];
+              const ff = cityFitFoot(s0.sc, Z.base, s0.name, s0.rot, cx, cz, cx, cz);
+              if (ff.clamped) cityFitN++;
+              s0.sc = ff.sc; s0.bx = cx; s0.bz = cz;
+              s0.hx = ff.hx; s0.hz = ff.hz; s0.bcx = ff.x; s0.bcz = ff.z;
+            }
 
-              const name = pool[Math.floor(h1(idx * 7.7 + n * 3.3) * pool.length) % pool.length];
-              const rot = (h1(idx * 2.3 + n * 1.9) > 0.5 ? 0 : Math.PI / 2)
-                + (h1(idx * 5.9 + n * 1.1) - 0.5) * 0.14;
-              const sc = Z.sc[0] + h1(idx * 4.4 + n * 2.7) * (Z.sc[1] - Z.sc[0]);
-
-              // 同步记录保守占地，给行道树避让用
-              CITY_BLOCKS.push({ x: bx, z: bz, hx: 0.62 * sc, hz: 0.62 * sc });
+            for (const s of slots) {
+              const name = s.name, rot = s.rot, sc = s.sc;
+              const bx = s.bx, bz = s.bz;
+              // 记录真实 AABB，给行道树避让用
+              CITY_BLOCKS.push({ x: s.bcx, z: s.bcz, hx: s.hx, hz: s.hz });
 
               loader.loadAsync(basePath + name + '.glb').then(g => {
                 const m = g.scene;
@@ -4122,13 +4239,13 @@
                   o.receiveShadow = true;
                 });
                 unifyTree(m, Z.base);
-                m.userData.nightSlot = Math.floor(h1(idx * 31.7 + n * 11.3) * NEON_N);
+                m.userData.nightSlot = Math.floor(h1(idx * 31.7 + s.n * 11.3) * NEON_N);
                 cityDayGroup.add(m);
               }).catch(e => console.warn('[建筑] ' + name, e && e.message));
 
               // 工业厂房旁边留出设施点位，约一半
-              if (zone === 'industrial' && h1(idx * 19.3 + n * 3.7) > 0.45) {
-                indSpots.push({ x: bx, z: bz, i: idx * 7 + n });
+              if (zone === 'industrial' && h1(idx * 19.3 + s.n * 3.7) > 0.45) {
+                indSpots.push({ x: bx, z: bz, i: idx * 7 + s.n });
               }
               zc[zone]++;
             }
@@ -4238,6 +4355,7 @@
 
         console.info('[城市] ' + idx + ' 街区 · 核心 ' + zc.core + ' / 商业 ' + zc.commercial +
           ' / 住宅 ' + zc.residential + ' / 工业 ' + zc.industrial);
+        console.info('[城市] 路面避让：' + cityFitN + ' 栋建筑按真实外框缩进格内安全区');
         setTimeout(() => {
           console.info('[材质] 共享后 ' + SHARED_MAT.size + ' 份材质（原来每栋一份，约 ' +
             (idx + 29) + ' 份）');
@@ -7142,6 +7260,18 @@
                     boxHz = (wbb.max.z - wbb.min.z) * 0.5;
                     boxTop = wbb.max.y;
                   } catch (e) { }
+                  // 与白天建筑同一条避让规则：旋转后 AABB 超出格内安全区 → 横向缩回（避免压到四周路面）
+                  if (boxHx > CITY_SAFE || boxHz > CITY_SAFE) {
+                    const kFit = Math.min(CITY_SAFE / boxHx, CITY_SAFE / boxHz);
+                    fit.wrap.scale.x *= kFit;
+                    fit.wrap.scale.z *= kFit;
+                    fit.w *= kFit; fit.d *= kFit;
+                    wrap.updateMatrixWorld(true);
+                    const wbb2 = new THREE.Box3().setFromObject(wrap);
+                    boxHx = (wbb2.max.x - wbb2.min.x) * 0.5;
+                    boxHz = (wbb2.max.z - wbb2.min.z) * 0.5;
+                    boxTop = wbb2.max.y;
+                  }
                   const boxHalf = Math.max(boxHx, boxHz);
 
                   const spot = {
