@@ -2006,6 +2006,7 @@
           if (p.wrap) penGroup.remove(p.wrap);
         }
         disposePenBeacon();
+        disposeNightHolo();
         PEN.length = 0;
 
         const loader = new GLTFLoader();
@@ -2122,6 +2123,9 @@
                 nightPen: useNightPool, signMats: signMats, bodyMats: bodyMats,
                 edges: (penEdge ? [penEdge] : null), topY: 0, palK: 0
               };
+              if (useNightPool) {
+                try { rebuildNightHoloWires(); } catch (e) { }
+              }
             }).catch(e => console.warn('[绘制] ' + pick[1], e && e.message));
           });
 
@@ -2224,6 +2228,173 @@
           if (e.mat) e.mat.dispose();
         }
         p.edges = null;
+      }
+
+      /* ---------- 夜景 pen 全息投影：把 pen 线框放大、抬到城市上空 ---------- */
+      const NIGHT_HOLO_Y = 11.6;          // 全息体悬浮高度（城市上空）
+      const NIGHT_HOLO_W = 2.35;          // 每栋 pen 全息体的目标宽度
+      const NIGHT_HOLO_SPREAD = 1.55;     // 与 pen 槽位同比例铺开
+      const HOLO = { group: null, wires: null, mat: null, beam: null, beamMat: null, ring: null, logged: false };
+
+      function makeHoloWireMat() {
+        return new THREE.ShaderMaterial({
+          uniforms: {
+            uTime: { value: 0 }, uOp: { value: 0 },
+            uColA: { value: new THREE.Color().setRGB(0.32, 0.83, 1.0) },
+            uColB: { value: new THREE.Color().setRGB(1.0, 0.32, 0.82) },
+          },
+          vertexShader: [
+            'varying vec3 vHW;',
+            'void main() {',
+            '  vec4 wp = modelMatrix * vec4(position, 1.0);',
+            '  vHW = wp.xyz;',
+            '  gl_Position = projectionMatrix * viewMatrix * wp;',
+            '}',
+          ].join('\n'),
+          fragmentShader: [
+            'uniform float uTime;',
+            'uniform float uOp;',
+            'uniform vec3 uColA;',
+            'uniform vec3 uColB;',
+            'varying vec3 vHW;',
+            'void main() {',
+            '  float band = 0.5 + 0.5 * sin(vHW.y * 1.55 - uTime * 2.3);',
+            '  float scan = smoothstep(0.60, 1.0, band);',
+            '  float flick = 0.82 + 0.18 * sin(uTime * 26.0);',
+            '  float mixh = 0.5 + 0.5 * sin(vHW.x * 0.6 + vHW.z * 0.4 + uTime * 0.5);',
+            '  vec3 col = mix(uColA, uColB, mixh * 0.5);',
+            '  gl_FragColor = vec4(col * (0.72 + 0.6 * scan), uOp * (0.34 + 0.66 * scan) * flick);',
+            '}',
+          ].join('\n'),
+          transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+        });
+      }
+
+      function makeHoloBeamMat() {
+        return new THREE.ShaderMaterial({
+          uniforms: { uTime: { value: 0 }, uOp: { value: 0 }, uCol: { value: new THREE.Color().setRGB(0.25, 0.8, 1.0) } },
+          vertexShader: [
+            'varying vec2 vUv;',
+            'void main() {',
+            '  vUv = uv;',
+            '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+            '}',
+          ].join('\n'),
+          fragmentShader: [
+            'uniform float uTime;',
+            'uniform float uOp;',
+            'uniform vec3 uCol;',
+            'varying vec2 vUv;',
+            'void main() {',
+            '  float streak = 0.55 + 0.45 * sin(vUv.x * 42.0 + uTime * 1.3);',
+            '  float fade = smoothstep(0.0, 0.10, vUv.y) * smoothstep(1.0, 0.82, vUv.y);',
+            '  float up = 0.30 + 0.70 * (1.0 - vUv.y);',
+            '  gl_FragColor = vec4(uCol, uOp * (0.06 + 0.16 * streak) * fade * up);',
+            '}',
+          ].join('\n'),
+          transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+        });
+      }
+
+      function disposeNightHolo() {
+        if (!HOLO.group) return;
+        root.remove(HOLO.group);
+        HOLO.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+        if (HOLO.mat) HOLO.mat.dispose();
+        if (HOLO.beamMat) HOLO.beamMat.dispose();
+        HOLO.group = null; HOLO.wires = null; HOLO.mat = null;
+        HOLO.beam = null; HOLO.beamMat = null; HOLO.ring = null; HOLO.logged = false;
+      }
+
+      function ensureNightHolo() {
+        if (HOLO.group) return HOLO.group;
+        const g = new THREE.Group();
+        g.visible = false;
+        g.position.set(0, NIGHT_HOLO_Y, 0);
+        g.scale.setScalar(1.2);
+        root.add(g);
+        HOLO.group = g;
+
+        HOLO.mat = makeHoloWireMat();
+        const wg = new THREE.BufferGeometry();
+        wg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+        HOLO.wires = new THREE.LineSegments(wg, HOLO.mat);
+        HOLO.wires.frustumCulled = false;
+        HOLO.wires.renderOrder = 6;
+        g.add(HOLO.wires);
+
+        // 上升的扫描环
+        const rp = [];
+        const RN = 80, RR = 3.3;
+        for (let i = 0; i < RN; i++) {
+          const a0 = i / RN * Math.PI * 2, a1 = (i + 1) / RN * Math.PI * 2;
+          rp.push(Math.cos(a0) * RR, 0, Math.sin(a0) * RR, Math.cos(a1) * RR, 0, Math.sin(a1) * RR);
+        }
+        const rg = new THREE.BufferGeometry();
+        rg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(rp), 3));
+        HOLO.ring = new THREE.LineSegments(rg, HOLO.mat);
+        HOLO.ring.frustumCulled = false;
+        HOLO.ring.renderOrder = 6;
+        g.add(HOLO.ring);
+
+        // 全息投影光锥：从画布向上张开到全息体
+        const bh = NIGHT_HOLO_Y - 0.06;
+        const bg = new THREE.CylinderGeometry(4.6, 1.9, bh, 28, 1, true);
+        HOLO.beamMat = makeHoloBeamMat();
+        HOLO.beam = new THREE.Mesh(bg, HOLO.beamMat);
+        HOLO.beam.position.y = -bh / 2;
+        HOLO.beam.frustumCulled = false;
+        HOLO.beam.renderOrder = 5;
+        g.add(HOLO.beam);
+        return g;
+      }
+
+      // 把当前所有 pen 的棱边放大合并成城市上空的全息线框（每加载一栋 pen 刷新一次）
+      function rebuildNightHoloWires() {
+        ensureNightHolo();
+        const pts = [];
+        let nPen = 0;
+        for (let i = 0; i < PEN.length; i++) {
+          const p = PEN[i];
+          if (!p || !p.edges || !p.edges.length) continue;
+          const eg = p.edges[0].geo;
+          const pa = eg && eg.attributes && eg.attributes.position;
+          if (!pa) continue;
+          let bb = eg.boundingBox;
+          if (!bb) { eg.computeBoundingBox(); bb = eg.boundingBox; }
+          if (!bb) continue;
+          const w = Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z, 0.001);
+          const s = NIGHT_HOLO_W / w;
+          const ox = p.slot.x * NIGHT_HOLO_SPREAD, oz = p.slot.z * NIGHT_HOLO_SPREAD;
+          for (let k = 0; k < pa.count; k++) {
+            pts.push(pa.getX(k) * s + ox, (pa.getY(k) - bb.min.y) * s, pa.getZ(k) * s + oz);
+          }
+          nPen++;
+        }
+        // 底部全息环 + 刻度 + 内圈虚线
+        const y0 = -0.02, r0 = 4.9, N = 96;
+        for (let i = 0; i < N; i++) {
+          const a0 = i / N * Math.PI * 2, a1 = (i + 1) / N * Math.PI * 2;
+          pts.push(Math.cos(a0) * r0, y0, Math.sin(a0) * r0, Math.cos(a1) * r0, y0, Math.sin(a1) * r0);
+        }
+        for (let i = 0; i < 48; i++) {
+          const a = i / 48 * Math.PI * 2;
+          pts.push(Math.cos(a) * (r0 + 0.16), y0, Math.sin(a) * (r0 + 0.16),
+            Math.cos(a) * (r0 + (i % 4 === 0 ? 0.55 : 0.30)), y0, Math.sin(a) * (r0 + (i % 4 === 0 ? 0.55 : 0.30)));
+        }
+        for (let i = 0; i < 64; i += 2) {
+          const a = i / 64 * Math.PI * 2, b = a + 0.055;
+          pts.push(Math.cos(a) * 3.4, y0, Math.sin(a) * 3.4, Math.cos(b) * 3.4, y0, Math.sin(b) * 3.4);
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pts.length ? pts : [0, 0, 0]), 3));
+        HOLO.wires.geometry.dispose();
+        HOLO.wires.geometry = geo;
+        HOLO.nPen = nPen;
+        if (nPen > 0 && !HOLO.logged) {
+          HOLO.logged = true;
+          console.info('[全息] 城市上空 pen 全息线框 ' + nPen + ' 栋 · ' + ((pts.length / 6) | 0) + ' 线段');
+        }
       }
 
       // 自然风绘制区整体放大 24%，?penbig 可调
@@ -7688,7 +7859,7 @@
               : SKY_BG * mx(CITY_DAY.sky, 0.05);
           }
         };
-        if (!on) { applyNightEnv(); return; }
+        if (!on) { if (HOLO.group) HOLO.group.visible = false; applyNightEnv(); return; }
 
         const tt = NIGHT.time;
         // ?neonpulse=off 时亮度固定，色相仍跟随音乐
@@ -7831,6 +8002,27 @@
             penBeacon.geometry.attributes.color.needsUpdate = true;
           }
           penBeacon.geometry.setDrawRange(0, beaconN);
+        }
+
+        // ---------- 夜景 pen 全息投影：城市上空的放大线框 + 投影光锥 ----------
+        if (HOLO.group) {
+          const hgeo = HOLO.wires && HOLO.wires.geometry.attributes.position;
+          const showHolo = mode === 'city' && NIGHT.t > 0.05 && activeN > 0 && (HOLO.nPen | 0) > 0 && hgeo && hgeo.count > 6;
+          if (showHolo) {
+            HOLO.group.visible = true;
+            HOLO.group.position.y = NIGHT_HOLO_Y + Math.sin(tt * 0.55) * 0.22;
+            HOLO.group.rotation.y = Math.sin(tt * 0.11) * 0.22 + tt * 0.02;
+            const holoOp = (0.35 + 0.22 * pulse) * NIGHT.t * PENG * penGain;
+            HOLO.mat.uniforms.uTime.value = tt;
+            HOLO.mat.uniforms.uOp.value = holoOp;
+            if (HOLO.beamMat) {
+              HOLO.beamMat.uniforms.uTime.value = tt;
+              HOLO.beamMat.uniforms.uOp.value = holoOp * 0.9;
+            }
+            if (HOLO.ring) HOLO.ring.position.y = 1.5 + Math.sin(tt * 0.9) * 1.45;
+          } else {
+            HOLO.group.visible = false;
+          }
         }
 
         // 路灯地面光斑
