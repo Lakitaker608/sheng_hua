@@ -111,7 +111,8 @@
       const BPMMUL = _numRec('bpmmul', 1.0, 0.19, 4.0);                    // 拍长倍率
       let BAR_FX = Math.max(0, _numRec('barfx', 1.0, -0.01, 2.0));       // 夜景灯光按小节呼吸（0 关）
       let CITY_RAIN_FORCE = _numRec('cityrain', -1, -1.5, 1.001);        // 城市雨量：-1 跟随音乐
-      const CITY_WX = { rain: 0 };                                         // 城市雨的平滑状态
+      let CITY_WX_FORCE = _pickRec('citywx', ['auto', 'clear', 'wind', 'haze', 'storm'], 'auto'); // 城市白昼天气：auto=跟随基调
+      const CITY_WX = { rain: 0, kind: '' };                               // 城市雨的平滑状态
       let NIGHT_GND = Math.max(0, _numRec('nightgnd', 1.0, -0.01, 2.0)); // 夜景地面压暗总控（0~2）
       const VEG_DEBUG = _pickRec('vedbg', ['0', '1'], '0') === '1';
       let DRY_VEG = Math.max(0, _numRec('dryveg', 1.0, -0.01, 2.0));     // 旱化时树冠转枯黄的强度
@@ -1041,16 +1042,14 @@
           }
         }
 
-        // 雾色和天空亮度按绝对值重算；updateNight 在 NIGHT.t <= 0.015 时会提前返回
+        // 雾色和天空亮度以 CITY_DAY 天气为基色再叠着色偏（不再用首次快照 ensureEnvBase，否则天气值会被旧基色盖回）
         if (dayK >= 0.985) {
           if (scene.fog && scene.fog.color && scene.fog.color.setRGB) {
-            const fb = ensureEnvBase('fog', scene.fog.color);
-            if (fb) scene.fog.color.setRGB(fb.r * mr, fb.g * mg, fb.b * mb);
+            scene.fog.color.setRGB(CITY_DAY.fogCol.r * mr, CITY_DAY.fogCol.g * mg, CITY_DAY.fogCol.b * mb);
           }
           if (typeof scene.backgroundIntensity === 'number') {
-            const skyBase = ensureEnvBaseNum('skyI', SKY_BG * 2.10);
             const bi = 0.94 + 0.12 * LIVE_TONE.bright; // 明亮段天空更亮
-            scene.backgroundIntensity = skyBase * (1 + (bi - 1) * CITY_TINT);
+            scene.backgroundIntensity = SKY_BG * CITY_DAY.sky * (1 + (bi - 1) * CITY_TINT);
           }
         }
       }
@@ -1193,6 +1192,8 @@
       function applyGroundDrive(dt) {
         if (mode !== 'city') return;
         const wet = Math.min(1, Math.max(0, CITY_WX.rain));
+        // 雨天湿地面：粗糙度降低（雨水反光感）；干时回 1.0
+        if (PIX.paving && PIX.paving.roughness !== undefined) PIX.paving.roughness = 1.0 - 0.55 * wet;
         if (CITY_TINT <= 0 && GROUND_FX <= 0 && wet <= 0.001) return;
         const dayK = Math.max(0, 1 - NIGHT.t);
 
@@ -2766,8 +2767,9 @@
 
       function updateCars(dt) {
         if (mode !== 'city' || !CARS.length) return;
-        // 速度随长期响度小幅变化，不跟拍子抖
-        const sp = CAR_SPEED * (0.75 + 0.6 * Math.min(1, Math.max(0, AVG.loud)));
+        // 速度随长期响度小幅变化，不跟拍子抖；雨天略慢
+        const sp = CAR_SPEED * (0.75 + 0.6 * Math.min(1, Math.max(0, AVG.loud)))
+          * (1 - 0.20 * Math.min(1, Math.max(0, CITY_WX.rain)));
         for (let i = 0; i < CARS.length; i++) {
           const c = CARS[i];
           c.s += c.dir * sp * dt;
@@ -2777,11 +2779,12 @@
           else c.obj.position.x = c.s;
         }
         if (carLights) {
-          const on = NIGHT.t > 0.05;
+          const rainOn = CITY_WX.rain > 0.25;
+          const on = NIGHT.t > 0.05 || rainOn;
           carLights.visible = on;
           if (on) {
             updateCarLights();
-            carLights.material.opacity = NIGHT.t * 0.75;
+            carLights.material.opacity = Math.max(NIGHT.t * 0.75, Math.min(1, CITY_WX.rain) * 0.55);
           }
         }
       }
@@ -2833,11 +2836,7 @@
               }
             }
           }
-          // 画布周边再停几辆
-          const NEAR = [-1.55, 1.55];
-          for (const a of NEAR) {
-            for (const b of NEAR) put(a * 1.9, b * 1.9, (a * b > 0 ? 0 : Math.PI), k++);
-          }
+          // 画布（pen 绘制区）四角的 4 辆静态车已移除：只保留行驶中的车流
 
           // 夜间车灯：1 个 Points 承载全部车辆（前白 2 + 尾红 2）
           if (CARS.length) {
@@ -3975,6 +3974,7 @@
               }
             });
             unifyTree(m, 'ind'); // 材质共享
+            addCitySnowHeights(m);  // 同样吃白昼城市覆雪（共享材质 shader + aSnowY）
             cityGroup.add(m);
           }).catch(() => { });
           cnt++;
@@ -4239,6 +4239,7 @@
                   o.receiveShadow = true;
                 });
                 unifyTree(m, Z.base);
+                addCitySnowHeights(m);   // 白昼城市覆雪：顶点归一化高度 aSnowY + 共享材质积雪 shader
                 m.userData.nightSlot = Math.floor(h1(idx * 31.7 + s.n * 11.3) * NEON_N);
                 cityDayGroup.add(m);
               }).catch(e => console.warn('[建筑] ' + name, e && e.message));
@@ -4746,6 +4747,166 @@
         ready: false,
       };
 
+      /* ---------- 城市白昼天气：与自然风同用 TONE 四象限，但城市自己的参数表 ---------- */
+      const CITY_WX_CORNERS = {
+        // bright 低、tonal 低：雷雨
+        storm: { sun: 0.26, hemi: 0.75, fill: 0.25, expo: 0.80, sky: 0.70, near: 12, far: 70, fog: 0x5E666E, sunCol: 0x9FAAB4, rain: 0.95, wind: 0.80 },
+        // bright 低、tonal 高：雾霾
+        haze: { sun: 0.52, hemi: 1.25, fill: 0.45, expo: 0.90, sky: 1.50, near: 18, far: 85, fog: 0xCFC6B2, sunCol: 0xE8DFC9, rain: 0.06, wind: 0.10 },
+        // bright 高、tonal 低：大风
+        wind: { sun: 0.86, hemi: 1.50, fill: 0.58, expo: 0.95, sky: 2.20, near: 62, far: 250, fog: 0xC2BDB1, sunCol: 0xFFF0D2, rain: 0.00, wind: 0.85 },
+        // bright 高、tonal 高：晴（= 现有白昼基准，保证无回归）
+        clear: { sun: SUN_DAY, hemi: HEMI_DAY, fill: 0.60, expo: 0.98, sky: 2.10, near: 45, far: 175, fog: 0xA9A9A3, sunCol: 0xFFF1DC, rain: 0.00, wind: 0.15 },
+      };
+      // 白昼城市环境状态（平滑后）；updateNight 用它作「昼夜混合」的白昼端
+      const CITY_DAY = {
+        sun: SUN_DAY, hemi: HEMI_DAY, fill: 0.60, expo: 0.98, sky: 2.10,
+        near: 45, far: 175, rain: 0, wind: 0.15, kind: '晴',
+        fogCol: new THREE.Color(0xA9A9A3), sunCol: new THREE.Color(0xFFF1DC),
+      };
+      const CITY_NIGHT_FOG = new THREE.Color(0x0B1220);
+      const CITY_TGT = { sun: 0, hemi: 0, fill: 0, expo: 0, sky: 0, near: 0, far: 0, rain: 0, wind: 0, fogCol: new THREE.Color(), sunCol: new THREE.Color() };
+      const _cwT1 = new THREE.Color(), _cwT2 = new THREE.Color();
+
+      function cityWeatherKindName() {
+        if (CITY_WX_FORCE !== 'auto') {
+          return { clear: '晴', wind: '大风', haze: '雾霾', storm: '雷雨' }[CITY_WX_FORCE] || '晴';
+        }
+        if (!TONE.ready) return '晴';
+        const b = wxClamp(TONE.bright), t = wxClamp(TONE.tonal);
+        if (b < 0.5) return t >= 0.5 ? '雾霾' : '雷雨';
+        return t < 0.5 ? '大风' : '晴';
+      }
+
+      // TONE 四象限 → 城市白昼天气目标（?citywx= 可强制；未就绪 = 晴）
+      function cityWeatherTarget() {
+        const C = CITY_WX_CORNERS;
+        const rd = TONE.ready;
+        const forced = CITY_WX_FORCE !== 'auto' ? CITY_WX_FORCE : (!rd ? 'clear' : null);
+        if (forced) {
+          const c = C[forced];
+          CITY_TGT.sun = c.sun; CITY_TGT.hemi = c.hemi; CITY_TGT.fill = c.fill;
+          CITY_TGT.expo = c.expo; CITY_TGT.sky = c.sky; CITY_TGT.near = c.near; CITY_TGT.far = c.far;
+          CITY_TGT.rain = c.rain; CITY_TGT.wind = c.wind;
+          CITY_TGT.fogCol.setHex(c.fog); CITY_TGT.sunCol.setHex(c.sunCol);
+          return CITY_TGT;
+        }
+        const b = wxClamp(TONE.bright), t = wxClamp(TONE.tonal);
+        const heavy = wxClamp(TONE.weight), power = wxClamp(TONE.energy);
+        const mix2 = (k) => wxMix(wxMix(C.storm[k], C.haze[k], t), wxMix(C.wind[k], C.clear[k], t), b);
+        CITY_TGT.sun = mix2('sun') * (1 - 0.30 * heavy);
+        CITY_TGT.hemi = mix2('hemi') * (1 - 0.15 * heavy);
+        CITY_TGT.fill = mix2('fill');
+        CITY_TGT.expo = mix2('expo');
+        CITY_TGT.sky = mix2('sky');
+        CITY_TGT.near = mix2('near') * (1 - 0.45 * heavy);
+        CITY_TGT.far = mix2('far') * (1 - 0.35 * heavy);
+        CITY_TGT.rain = wxClamp(mix2('rain') * (0.55 + 0.90 * power));
+        CITY_TGT.wind = wxClamp(mix2('wind') * (0.70 + 0.60 * power));
+        CITY_TGT.fogCol.setHex(C.storm.fog).lerp(_cwT1.setHex(C.haze.fog), t);
+        _cwT2.setHex(C.wind.fog).lerp(_cwT1.setHex(C.clear.fog), t);
+        CITY_TGT.fogCol.lerp(_cwT2, b);
+        CITY_TGT.sunCol.setHex(C.storm.sunCol).lerp(_cwT1.setHex(C.haze.sunCol), t);
+        _cwT2.setHex(C.wind.sunCol).lerp(_cwT1.setHex(C.clear.sunCol), t);
+        CITY_TGT.sunCol.lerp(_cwT2, b);
+        return CITY_TGT;
+      }
+      // 调试：__citywx() 打印白昼城市天气状态
+      globalThis.__citywx = () => {
+        console.info('[天气·城市] kind=' + CITY_DAY.kind + ' force=' + CITY_WX_FORCE +
+          ' sun=' + CITY_DAY.sun.toFixed(2) + ' hemi=' + CITY_DAY.hemi.toFixed(2) +
+          ' fill=' + CITY_DAY.fill.toFixed(2) + ' expo=' + CITY_DAY.expo.toFixed(2) +
+          ' sky=' + CITY_DAY.sky.toFixed(2) +
+          ' fog ' + CITY_DAY.near.toFixed(0) + '~' + CITY_DAY.far.toFixed(0) +
+          ' #' + CITY_DAY.fogCol.getHexString() +
+          ' rain=' + CITY_WX.rain.toFixed(2) + ' wind=' + CITY_DAY.wind.toFixed(2) +
+          ' cityWinter=' + CITY_WINTER.toFixed(2) + ' snowU=' + CITY_SNOW_U.value.toFixed(2) +
+          ' nightT=' + NIGHT.t.toFixed(2) + ' tone.ready=' + TONE.ready);
+      };
+
+      /* ---------- 白昼城市覆雪（冬日） ---------- */
+      let CITY_WINTER = 0;              // 城市冬日 0~1（season=winter / 冬日预设 → 1；auto → 跟情绪轴）
+      const CITY_SNOW_U = { value: 0 }; // 城市建筑积雪 shader 的共享 uniform
+
+      // 城市楼材质经 unifyTree 共享（一份材质挂多栋不同高度的楼）→ 不能用绝对 world-Y 雪线；
+      // 改为给每栋楼的顶点写入归一化高度 aSnowY(0 底 → 1 顶)，雪线由 uCitySnow 从屋顶向下推进。
+      function addCitySnowShader(mat) {
+        if (!mat || !mat.isMaterial || mat.userData.__citySnow) return;
+        mat.userData.__citySnow = true;
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms.uCitySnow = CITY_SNOW_U;
+          shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nattribute float aSnowY;\nvarying float vCitySnowY;\nvarying float vCitySnowNy;')
+            .replace('#include <begin_vertex>', `#include <begin_vertex>
+            {
+              vCitySnowY = aSnowY;
+              vCitySnowNy = normalize( mat3( modelMatrix ) * objectNormal ).y;
+            }`);
+          shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', '#include <common>\nuniform float uCitySnow;\nvarying float vCitySnowY;\nvarying float vCitySnowNy;')
+            .replace('#include <color_fragment>', `#include <color_fragment>
+            {
+              float _line = 1.10 - clamp( uCitySnow, 0.0, 1.0 ) * 1.20;
+              float _cover = smoothstep( _line - 0.06, _line + 0.06, vCitySnowY );
+              _cover *= smoothstep( 0.30, 0.65, vCitySnowNy );
+              diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.86, 0.90, 0.94 ), clamp( _cover, 0.0, 1.0 ) * 0.92 );
+            }`);
+        };
+        mat.needsUpdate = true;
+      }
+
+      // 给一栋城市建筑各顶点写 aSnowY（世界 y 归一化 0~1），并给（共享）材质挂积雪 shader
+      function addCitySnowHeights(m) {
+        m.updateMatrixWorld(true);
+        const bbm = new THREE.Box3().setFromObject(m);
+        const y0 = bbm.min.y, hh = Math.max(1e-3, bbm.max.y - y0);
+        const v = new THREE.Vector3();
+        m.traverse(o => {
+          if (!o.isMesh || !o.geometry || !o.geometry.attributes.position) return;
+          const g = o.geometry;
+          if (!g.attributes.aSnowY) {
+            const pa = g.attributes.position;
+            const arr = new Float32Array(pa.count);
+            for (let i = 0; i < pa.count; i++) {
+              v.fromBufferAttribute(pa, i).applyMatrix4(o.matrixWorld);
+              arr[i] = (v.y - y0) / hh;
+            }
+            g.setAttribute('aSnowY', new THREE.BufferAttribute(arr, 1));
+          }
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          for (let mi = 0; mi < mats.length; mi++) addCitySnowShader(mats[mi]);
+        });
+      }
+
+      let citySnowGround = null;
+      function buildCitySnowGround() {
+        if (citySnowGround) return;
+        const tex = makeSnowGroundTexture();
+        if (!tex) return;
+        const HALF = 120;
+        const shape = new THREE.Shape();
+        shape.moveTo(-HALF, -HALF); shape.lineTo(HALF, -HALF);
+        shape.lineTo(HALF, HALF); shape.lineTo(-HALF, HALF); shape.lineTo(-HALF, -HALF);
+        const geo = new THREE.ShapeGeometry(shape);
+        tex.repeat.set(3 / 240, 3 / 240);
+        const mat = new THREE.MeshStandardMaterial({
+          map: tex, transparent: true, opacity: 0, depthWrite: false,
+          roughness: 1.0, metalness: 0.0,
+          polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+        });
+        if (mat.color && mat.color.setScalar) mat.color.setScalar(SNOW_BRIGHT);
+        const m = new THREE.Mesh(geo, mat);
+        m.rotation.x = -Math.PI / 2;
+        m.position.y = 0.062;         // 盖过马路(0.012~0.014)与画布台面(0.058)
+        m.castShadow = false;
+        m.receiveShadow = false;
+        m.renderOrder = 2;
+        m.visible = false;
+        citySnowGround = m;
+        cityGroup.add(m);
+        console.info('[city] snow ground overlay');
+      }
+
       function wxClamp(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
       function wxMix(a, b, t) { return a + (b - a) * t; }
       // 旱化时天气的替代色：沙色热霾雾 / 暖阳
@@ -5023,7 +5184,7 @@
       function updateSnow(dt, amount, wind) {
         if (!snow) return;
         snowAmt += (amount - snowAmt) * (1 - Math.exp(-dt * 1.4));
-        snow.visible = snowAmt > 0.02 && mode === 'nature';
+        snow.visible = snowAmt > 0.02 && (mode === 'nature' || mode === 'city');
         snow.material.opacity = snowAmt * 0.92;
         if (!snow.visible) return;
         const pos = snow.geometry.attributes.position.array;
@@ -5090,7 +5251,7 @@
       let flash = 0, nextFlash = 5;
 
       function updateLightning(dt, rain) {
-        if (mode !== 'nature') { flash = 0; return; }
+        if (mode !== 'nature' && mode !== 'city') { flash = 0; return; }
         if (rain > 0.45) {
           nextFlash -= dt;
           if (nextFlash <= 0) {
@@ -5166,15 +5327,45 @@
       function updateNatureWeather(dt) {
         if (mode !== 'nature') {
           if (mode === 'city') {
-            // 城市雨：重低音/暗音色时下雨，?cityrain= 可强制指定
             buildRain();
+            // ---- 白昼城市天气：TONE 四象限 → CITY_DAY（τ1.6s，与自然风同节奏）----
+            const T = cityWeatherTarget();
+            const k = 1 - Math.exp(-dt / 1.6);
+            CITY_DAY.sun += (T.sun - CITY_DAY.sun) * k;
+            CITY_DAY.hemi += (T.hemi - CITY_DAY.hemi) * k;
+            CITY_DAY.fill += (T.fill - CITY_DAY.fill) * k;
+            CITY_DAY.expo += (T.expo - CITY_DAY.expo) * k;
+            CITY_DAY.sky += (T.sky - CITY_DAY.sky) * k;
+            CITY_DAY.near += (T.near - CITY_DAY.near) * k;
+            CITY_DAY.far += (T.far - CITY_DAY.far) * k;
+            CITY_DAY.wind += (T.wind - CITY_DAY.wind) * k;
+            CITY_DAY.fogCol.lerp(T.fogCol, k);
+            CITY_DAY.sunCol.lerp(T.sunCol, k);
+            CITY_DAY.kind = cityWeatherKindName();
+            if (CITY_DAY.kind !== CITY_WX.kind) {
+              CITY_WX.kind = CITY_DAY.kind;
+              console.info('[天气·城市] ' + CITY_DAY.kind + '  sun=' + CITY_DAY.sun.toFixed(2) +
+                ' 雾 ' + CITY_DAY.near.toFixed(0) + '~' + CITY_DAY.far.toFixed(0) +
+                ' 雨 ' + (CITY_WX.rain * 100 | 0) + '% 风 ' + (CITY_DAY.wind * 100 | 0) + '%');
+            }
+
+            // ---- 城市冬日：season=winter → 1；auto → 跟情绪轴（同自然风）；autumn/off → 0 ----
+            let tW = 0;
+            if (SEASON_MODE === 'winter') tW = 1;
+            else if (SEASON_MODE !== 'off' && SEASON_MODE !== 'autumn') {
+              tW = Math.max(0, Math.min(1, emotionU() * 1.3));
+            }
+            CITY_WINTER += (tW - CITY_WINTER) * (1 - Math.exp(-dt / 1.8));
+
+            // 城市雨：重低音/暗音色时下雨（原 LIVE_TONE auto 保留）；四象限给下限；?cityrain= 最高优先
             const auto = (audioLive() && TONE.ready)
               ? Math.max(0, Math.min(1,
                   (LIVE_TONE.weight - 0.5) * 2.0 + (0.5 - LIVE_TONE.bright) * 1.6))
               : 0;
-            const tgt = CITY_RAIN_FORCE >= 0 ? CITY_RAIN_FORCE : auto;
+            const tgt = CITY_RAIN_FORCE >= 0 ? CITY_RAIN_FORCE : Math.max(auto, T.rain);
             CITY_WX.rain += (tgt - CITY_WX.rain) * (1 - Math.exp(-dt * 1.2));
-            updateRain(dt, CITY_WX.rain * 0.85, 0.35 + 0.25 * CITY_WX.rain);
+            CITY_DAY.rain = CITY_WX.rain;
+            updateRain(dt, CITY_WX.rain * 0.85, 0.35 + 0.25 * CITY_WX.rain + CITY_DAY.wind * 0.30);
             if (rain) {
               if (NIGHT.t > 0.05) {            // 雨夜：雨丝染一点霓虹
                 const hs = neonHSFor(0, NIGHT.time);
@@ -5182,6 +5373,37 @@
               } else {
                 rain.material.color.setHex(0xC8DCEA);
               }
+            }
+            // 风：街树摆动（VEG_U 与自然风共用；以前只在自然风分支更新 → 白昼城市树不摆）
+            VEG_U.time.value += dt;
+            VEG_U.wind.value = 0.20 + CITY_DAY.wind * VEG_WIND_K;
+            // 城市白天也会打雷（updateLightning 已放宽到 city）
+            updateLightning(dt, CITY_WX.rain);
+            // 雨天积水（与自然风共用同一片水洼网格）
+            buildPuddles();
+            if (puddles) {
+              puddles.visible = CITY_WX.rain > 0.02;
+              if (puddles.material) puddles.material.opacity = CITY_WX.rain * 0.70;
+            }
+            // ---- 白昼城市覆雪：只在白昼（夜城霓虹保持原样）----
+            SEASON.time += dt;                       // 飘雪相位用
+            const wDay = CITY_WINTER * Math.max(0, 1 - NIGHT.t);
+            CITY_SNOW_U.value = wDay;
+            buildSnow();
+            updateSnow(dt, wDay, CITY_DAY.wind);
+            buildCitySnowGround();
+            if (citySnowGround) {
+              const op = Math.min(1, wDay * 1.15);
+              citySnowGround.visible = op > 0.01;
+              citySnowGround.material.opacity = op * 0.96;
+            }
+            // 城市行道树/公园树冠雪白（与自然风同一颜色逻辑；雪停时 copy 回 __vegTint）
+            const snowTint = Math.min(0.85, wDay * 0.85);
+            for (let vi = 0; vi < VEG_TINT_MATS.length; vi++) {
+              const mm = VEG_TINT_MATS[vi];
+              if (!mm || !mm.color || !mm.__vegTint) continue;
+              mm.color.copy(mm.__vegTint);
+              if (snowTint > 0.002) mm.color.lerp(SNOW_WHITE, snowTint);
             }
           } else {
             updateRain(dt, 0, 0);
@@ -6483,6 +6705,15 @@
         { u: KN_COM + 'building-skyscraper-e.glb', k: 'com', hm: [1.25, 1.85], w: [1.55, 1.95] },
       ];
 
+      // 3 栋夜景预设楼：固定网格格 / 朝向 / 体量（不参与 hash 抽选）。
+      // 三格绕中心约 120° 均布：(-8, 4.8) −59°、(1.6, -11.2) 172°、(8, 4.8) 59°，
+      // 都在 hash 原本留空的格子里（加入后夜楼 46 → 49 栋），并且避开了中央视线走廊。
+      const NIGHT_PRESETS = [
+        { i: -3, j: 1, label: '西塔·D', u: KN_COM + 'building-skyscraper-d.glb', k: 'com', w: 1.90, h: 1.25, rot: 0.04, slot: 5 },
+        { i: 0, j: -4, label: '北塔·B', u: KN_COM + 'building-skyscraper-b.glb', k: 'com', w: 1.90, h: 1.35, rot: 0.04, slot: 8 },
+        { i: 2, j: 1, label: '东塔·赛博', u: CYB + 'Cyberpunk Platform-J3AJSwqmBJ.glb', k: 'cyb', w: 2.05, h: 1.45, rot: 0.06, slot: 11 },
+      ];
+
       // 楼顶和街道配件
       const CYB_ROOF = {
         dish: CYB + 'Antenna-OuHQCigiUR.glb', // 天线单元
@@ -7212,6 +7443,7 @@
         loadColormaps().then(() => {
           const urls = [];
           for (const b of NIGHT_BODIES) urls.push(b.u);
+          for (const pr of NIGHT_PRESETS) urls.push(pr.u);
           for (const k in CYB_ROOF) urls.push(CYB_ROOF[k]);
           for (const k in CYB_DETAIL) urls.push(CYB_DETAIL[k]);
           urls.push(CYB_STREET);
@@ -7221,75 +7453,88 @@
               const P = {};
               for (const [u, sc] of pairs) if (sc) P[u] = sc;
 
-              // 楼体
+              // 造一栋夜楼：fitBody → nightify → wrap → 记录 nightSpots（屋顶配件/招牌/精细结构都靠它避让）
+              const addNightBody = (cx, cz, def, tW, hMul, rot, slot) => {
+                const proto = P[def.u];
+                if (!proto) return false;
+                const fit = fitBody(proto, tW, hMul);
+                nightify(fit.wrap, def.k, slot, true);
+
+                const wrap = new THREE.Group();
+                wrap.position.set(cx, 0, cz);
+                wrap.rotation.y = rot;
+                wrap.add(fit.wrap);
+                wrap.userData.isBody = true;
+                cityNightGroup.add(wrap);
+
+                // 旋转后的真实世界 AABB，精细结构避让要用它
+                let boxHx = Math.max(fit.w, fit.d) * 0.5;
+                let boxHz = boxHx;
+                let boxTop = fit.h;
+                try {
+                  wrap.updateMatrixWorld(true);
+                  const wbb = new THREE.Box3().setFromObject(wrap);
+                  boxHx = (wbb.max.x - wbb.min.x) * 0.5;
+                  boxHz = (wbb.max.z - wbb.min.z) * 0.5;
+                  boxTop = wbb.max.y;
+                } catch (e) { }
+                // 与白天建筑同一条避让规则：旋转后 AABB 超出格内安全区 → 横向缩回（避免压到四周路面）
+                if (boxHx > CITY_SAFE || boxHz > CITY_SAFE) {
+                  const kFit = Math.min(CITY_SAFE / boxHx, CITY_SAFE / boxHz);
+                  fit.wrap.scale.x *= kFit;
+                  fit.wrap.scale.z *= kFit;
+                  fit.w *= kFit; fit.d *= kFit;
+                  wrap.updateMatrixWorld(true);
+                  const wbb2 = new THREE.Box3().setFromObject(wrap);
+                  boxHx = (wbb2.max.x - wbb2.min.x) * 0.5;
+                  boxHz = (wbb2.max.z - wbb2.min.z) * 0.5;
+                  boxTop = wbb2.max.y;
+                }
+                const boxHalf = Math.max(boxHx, boxHz);
+
+                nightSpots.push({
+                  x: cx, z: cz, rot: rot,
+                  half: Math.max(fit.w, fit.d) * 0.5,
+                  top: fit.h,
+                  boxHalf: boxHalf, boxHx: boxHx, boxHz: boxHz, boxTop: boxTop,
+                  boxAABB: {
+                    x0: cx - boxHx, x1: cx + boxHx, y0: 0, y1: boxTop,
+                    z0: cz - boxHz, z1: cz + boxHz
+                  },
+                  w: fit.w, d: fit.d,
+                  slot: slot,
+                  roofItems: [],
+                });
+                return true;
+              };
+
+              // 楼体（hash 抽选；3 个预设格留给下面的 NIGHT_PRESETS）
+              const presetCells = new Set(NIGHT_PRESETS.map(p => p.i + ',' + p.j));
               for (let i = GRID_LO; i <= GRID_HI; i++) {
                 for (let j = GRID_LO; j <= GRID_HI; j++) {
                   const cx = (i + 0.5) * GS, cz = (j + 0.5) * GS;
                   if (Math.abs(cx) < GS && Math.abs(cz) < GS) continue;
                   if (inViewCorridor(cx, cz)) continue;
+                  if (presetCells.has(i + ',' + j)) continue;
                   if (h1(i * 13.1 + j * 7.3) > 0.58) continue; // 留些空地，楼更疏朗
 
                   const def = NIGHT_BODIES[Math.floor(h1(i * 17.3 + j * 23.9) * NIGHT_BODIES.length) % NIGHT_BODIES.length];
-                  const proto = P[def.u];
-                  if (!proto) continue;
-
                   const tW = def.w[0] + h1(i * 4.7 + j * 8.3) * (def.w[1] - def.w[0]);
                   const hMul = def.hm[0] + h1(i * 6.1 + j * 2.9) * (def.hm[1] - def.hm[0]);
                   const rot = (h1(i * 2.9 + j * 1.7) > 0.5 ? 0 : Math.PI / 2)
                     + (h1(i * 5.3 + j * 3.1) - 0.5) * 0.20;
-
-                  const fit = fitBody(proto, tW, hMul);
                   const slot = Math.floor(h1(i * 31.7 + j * 11.3) * NEON_N);
-                  nightify(fit.wrap, def.k, slot, true);
-
-                  const wrap = new THREE.Group();
-                  wrap.position.set(cx, 0, cz);
-                  wrap.rotation.y = rot;
-                  wrap.add(fit.wrap);
-                  wrap.userData.isBody = true;
-                  cityNightGroup.add(wrap);
-
-                  // 旋转后的真实世界 AABB，精细结构避让要用它
-                  let boxHx = Math.max(fit.w, fit.d) * 0.5;
-                  let boxHz = boxHx;
-                  let boxTop = fit.h;
-                  try {
-                    wrap.updateMatrixWorld(true);
-                    const wbb = new THREE.Box3().setFromObject(wrap);
-                    boxHx = (wbb.max.x - wbb.min.x) * 0.5;
-                    boxHz = (wbb.max.z - wbb.min.z) * 0.5;
-                    boxTop = wbb.max.y;
-                  } catch (e) { }
-                  // 与白天建筑同一条避让规则：旋转后 AABB 超出格内安全区 → 横向缩回（避免压到四周路面）
-                  if (boxHx > CITY_SAFE || boxHz > CITY_SAFE) {
-                    const kFit = Math.min(CITY_SAFE / boxHx, CITY_SAFE / boxHz);
-                    fit.wrap.scale.x *= kFit;
-                    fit.wrap.scale.z *= kFit;
-                    fit.w *= kFit; fit.d *= kFit;
-                    wrap.updateMatrixWorld(true);
-                    const wbb2 = new THREE.Box3().setFromObject(wrap);
-                    boxHx = (wbb2.max.x - wbb2.min.x) * 0.5;
-                    boxHz = (wbb2.max.z - wbb2.min.z) * 0.5;
-                    boxTop = wbb2.max.y;
-                  }
-                  const boxHalf = Math.max(boxHx, boxHz);
-
-                  const spot = {
-                    x: cx, z: cz, rot: rot,
-                    half: Math.max(fit.w, fit.d) * 0.5,
-                    top: fit.h,
-                    boxHalf: boxHalf, boxHx: boxHx, boxHz: boxHz, boxTop: boxTop,
-                    boxAABB: {
-                      x0: cx - boxHx, x1: cx + boxHx, y0: 0, y1: boxTop,
-                      z0: cz - boxHz, z1: cz + boxHz
-                    },
-                    w: fit.w, d: fit.d,
-                    slot: slot,
-                    roofItems: [],
-                  };
-                  nightSpots.push(spot);
+                  addNightBody(cx, cz, def, tW, hMul, rot, slot);
                 }
               }
+
+              // 3 栋预设楼：固定位置/朝向/体量，绕中心约 120° 均布（不参与 hash 抽楼）
+              for (const pr of NIGHT_PRESETS) {
+                const cx = (pr.i + 0.5) * GS, cz = (pr.j + 0.5) * GS;
+                addNightBody(cx, cz, pr, pr.w, pr.h, pr.rot, pr.slot);
+              }
+              console.info('[夜景] 预设楼 ' + NIGHT_PRESETS.length + ' 栋：' + NIGHT_PRESETS.map(p =>
+                p.label + ' @ (' + ((p.i + 0.5) * GS).toFixed(1) + ', ' + ((p.j + 0.5) * GS).toFixed(1) + ')').join(' · '));
 
               // 楼顶配件：按主题组合
               let propN = 0;
@@ -7364,7 +7609,7 @@
                 }
               }
 
-              console.info('[夜景] 赛博楼群 ' + nightSpots.length + ' 栋（平台+摩天楼）· ' +
+              console.info('[夜景] 赛博楼群 ' + nightSpots.length + ' 栋（含预设 ' + NIGHT_PRESETS.length + '，平台+摩天楼）· ' +
                 propN + ' 件楼顶配件 · ' + lightN + ' 盏街灯');
               // 装饰件各自兜底，一个失败不影响整座夜城
               try { buildNightDetails(P); } catch (e) { console.error('[night] details failed', e); }
@@ -7416,7 +7661,34 @@
             }
           }
         }
-        if (!on) return;
+        // 白昼天气(CITY_DAY) ↔ 夜景 的环境混合：白昼也要每帧刷新（原来 !on 早退，白昼值来自 setMode 常量）
+        const applyNightEnv = () => {
+          const nt = NIGHT.t;
+          const mx = (a, b) => a + (b - a) * nt;
+          if (scene.fog) {
+            scene.fog.near = mx(CITY_DAY.near, 20);
+            scene.fog.far = mx(CITY_DAY.far, 92);
+            if (scene.fog.color && scene.fog.color.setHex) {
+              scene.fog.color.copy(CITY_DAY.fogCol).lerp(CITY_NIGHT_FOG, nt);
+            }
+          }
+          sun.intensity = mx(CITY_DAY.sun, 0.14);
+          hemi.intensity = mx(CITY_DAY.hemi, 0.008);
+          fill.intensity = mx(CITY_DAY.fill, 0.035);
+          exposureBase = mx(CITY_DAY.expo, 0.78);
+          const useNightSky = !!(nightSkyTex && nt > 0.5);
+          if (useNightSky !== nightSkyApplied) {
+            nightSkyApplied = useNightSky;
+            if (useNightSky) scene.background = nightSkyTex;
+            else if (daySkyTex) scene.background = daySkyTex;
+          }
+          if (typeof scene.backgroundIntensity === 'number') {
+            scene.backgroundIntensity = useNightSky
+              ? SKY_BG * NIGHT_SKY_GAIN
+              : SKY_BG * mx(CITY_DAY.sky, 0.05);
+          }
+        };
+        if (!on) { applyNightEnv(); return; }
 
         const tt = NIGHT.time;
         // ?neonpulse=off 时亮度固定，色相仍跟随音乐
@@ -7612,34 +7884,8 @@
           rimLight.intensity = 0.06 * NIGHT.t; // 只做轻微勾边，避免一侧过亮
         }
 
-        const t = NIGHT.t;
-        const mix = (a, b) => a + (b - a) * t;
-
-        if (scene.fog) {
-          scene.fog.near = mix(45, 20);
-          scene.fog.far = mix(175, 92);
-          if (scene.fog.color && scene.fog.color.setHex) {
-            const fc = new THREE.Color(0xA9A9A3).lerp(new THREE.Color(0x0B1220), t);
-            scene.fog.color.copy(fc);
-          }
-        }
-        // 夜晚：太阳变弱，环境光压低
-        sun.intensity = mix(SUN_DAY, 0.14);
-        hemi.intensity = mix(HEMI_DAY, 0.008);
-        fill.intensity = mix(0.60, 0.035);
-        exposureBase = mix(0.98, 0.78);
-        // 夜景 HDR 加载后替换天空
-        const useNightSky = !!(nightSkyTex && t > 0.5);
-        if (useNightSky !== nightSkyApplied) {
-          nightSkyApplied = useNightSky;
-          if (useNightSky) scene.background = nightSkyTex;
-          else if (daySkyTex) scene.background = daySkyTex;
-        }
-        if (typeof scene.backgroundIntensity === 'number') {
-          scene.backgroundIntensity = useNightSky
-            ? SKY_BG * NIGHT_SKY_GAIN
-            : SKY_BG * mix(2.10, 0.05);
-        }
+        // 环境混合收尾（与 !on 早退分支用同一套 applyNightEnv）
+        applyNightEnv();
       }
 
       function setMode(m, opts) {
@@ -8062,6 +8308,8 @@
         ];
         const seasonHost = el('d-season');
         const seasonBtns = seasonHost ? Array.from(seasonHost.querySelectorAll('button')) : [];
+        const citywxHost = el('d-citywx');
+        const citywxBtns = citywxHost ? Array.from(citywxHost.querySelectorAll('button')) : [];
 
         // 把非默认的手动参数写回 URL（保留其它已有参数；不刷新页面）
         function syncUrl() {
@@ -8072,6 +8320,7 @@
             put('bloom', BLOOM_FORCE >= 0 ? num(BLOOM_FORCE) : null);
             put('arid', ARID_FORCE >= 0 ? num(ARID_FORCE) : null);
             put('season', SEASON_MODE === 'auto' ? null : SEASON_MODE);
+            put('citywx', CITY_WX_FORCE === 'auto' ? null : CITY_WX_FORCE);
             put('dryveg', Math.abs(DRY_VEG - 1) > 1e-4 ? num(DRY_VEG) : null);
             put('biomewx', BIOME_WX ? null : 'off');
             put('penglow', Math.abs(PENG - 1) > 1e-4 ? num(PENG) : null);
@@ -8112,6 +8361,9 @@
         function refreshSeason() {
           for (const b of seasonBtns) b.classList.toggle('on', b.dataset.season === SEASON_MODE);
         }
+        function refreshCitywx() {
+          for (const b of citywxBtns) b.classList.toggle('on', b.dataset.citywx === CITY_WX_FORCE);
+        }
         function refreshToggles() {
           const bx = el('d-biomewx'), np = el('d-neonpulse');
           if (bx) { bx.classList.toggle('on', BIOME_WX); bx.textContent = BIOME_WX ? '开' : '关'; }
@@ -8125,6 +8377,8 @@
             ' · 冬 ' + (SEASON.winter || 0).toFixed(2) + ' · 情绪 u ' + u.toFixed(2);
           if (mode !== 'nature') t += '\n自然风群系参数需切到自然风才可见';
           else if (SEASON.winter > 0.02 && BLOOM_FORCE >= 0) t += '\n冬季 bloom 恒为 0（雪季）';
+          t += '\n天气·城市 ' + CITY_DAY.kind + ' · 雨 ' + ((CITY_WX.rain || 0) * 100 | 0) +
+            '% · 风 ' + (CITY_DAY.wind * 100 | 0) + '% · 雪 ' + ((CITY_WINTER || 0) * 100 | 0) + '%';
           st.textContent = t;
           const nat = el('demo-nature');
           if (nat) nat.classList.toggle('dim', mode !== 'nature');
@@ -8132,7 +8386,7 @@
         function refreshAll() {
           for (const a of autoSliders) refreshAuto(a);
           for (const p of plainSliders) refreshPlain(p);
-          refreshSeason(); refreshToggles(); updateStatus();
+          refreshSeason(); refreshCitywx(); refreshToggles(); updateStatus();
         }
         function changed() { refreshAll(); scheduleUrl(); }
 
@@ -8156,6 +8410,9 @@
         for (const b of seasonBtns) {
           b.addEventListener('click', () => { SEASON_MODE = b.dataset.season; changed(); });
         }
+        for (const b of citywxBtns) {
+          b.addEventListener('click', () => { CITY_WX_FORCE = b.dataset.citywx; changed(); });
+        }
         const bx = el('d-biomewx'), np = el('d-neonpulse');
         if (bx) bx.addEventListener('click', () => { BIOME_WX = !BIOME_WX; changed(); });
         if (np) np.addEventListener('click', () => { NEON_PULSE = !NEON_PULSE; changed(); });
@@ -8165,9 +8422,10 @@
         onPreset('d-preset-spring', () => { BLOOM_FORCE = 1; ARID_FORCE = 0; SEASON_MODE = 'off'; });
         onPreset('d-preset-autumn', () => { SEASON_MODE = 'autumn'; });
         onPreset('d-preset-winter', () => { SEASON_MODE = 'winter'; });
+        onPreset('d-preset-citywinter', () => { SEASON_MODE = 'winter'; CITY_WX_FORCE = 'clear'; });
         onPreset('d-preset-arid', () => { ARID_FORCE = 1; BLOOM_FORCE = 0; SEASON_MODE = 'off'; });
         onPreset('d-preset-reset', () => {
-          BLOOM_FORCE = -1; ARID_FORCE = -1; SEASON_MODE = 'auto';
+          BLOOM_FORCE = -1; ARID_FORCE = -1; SEASON_MODE = 'auto'; CITY_WX_FORCE = 'auto';
           DRY_VEG = 1; BIOME_WX = true; PENG = 1; BAR_FX = 1; NIGHT_GND = 1;
           NEON_PULSE = true; CITY_RAIN_FORCE = -1;
         });
@@ -8200,7 +8458,8 @@
             ' winter=' + (SEASON.winter || 0).toFixed(2) + ' autumn=' + (SEASON.autumn || 0).toFixed(2) +
             ' | PENG=' + PENG + ' BAR_FX=' + BAR_FX + ' NIGHT_GND=' + NIGHT_GND +
             ' NEON_PULSE=' + NEON_PULSE + ' | DRY_VEG=' + DRY_VEG + ' BIOME_WX=' + BIOME_WX +
-            ' CITY_RAIN_FORCE=' + CITY_RAIN_FORCE + ' | panel=' + (panel.hidden ? 'closed' : 'open'));
+            ' CITY_RAIN_FORCE=' + CITY_RAIN_FORCE + ' CITY_WX_FORCE=' + CITY_WX_FORCE +
+            ' cityKind=' + CITY_DAY.kind + ' | panel=' + (panel.hidden ? 'closed' : 'open'));
         };
       })();
 

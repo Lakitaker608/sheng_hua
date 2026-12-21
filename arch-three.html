@@ -150,12 +150,24 @@
         <input type="range" id="d-cityrain" min="0" max="100" step="1" value="0" aria-label="城市雨 cityrain">
       </section>
 
+      <section id="demo-citywx">
+        <h4>城市白昼天气</h4>
+        <div class="d-seg" id="d-citywx">
+          <button type="button" data-citywx="auto">自动</button>
+          <button type="button" data-citywx="clear">晴</button>
+          <button type="button" data-citywx="wind">大风</button>
+          <button type="button" data-citywx="haze">雾霾</button>
+          <button type="button" data-citywx="storm">雷雨</button>
+        </div>
+      </section>
+
       <section>
         <h4>一键预设</h4>
         <div class="d-presets">
           <button type="button" id="d-preset-spring">春 · 繁花</button>
           <button type="button" id="d-preset-autumn">秋</button>
           <button type="button" id="d-preset-winter">冬</button>
+          <button type="button" id="d-preset-citywinter">城 · 冬日</button>
           <button type="button" id="d-preset-arid">旱地</button>
           <button type="button" id="d-preset-reset">全部自动</button>
         </div>
