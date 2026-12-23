@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<title>声 · 画 · 青绿平原</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;background:#131d30;
+    font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+    color:#f2e6cc;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+  #c{position:fixed;inset:0;width:100vw;height:100vh;display:block;z-index:1}
+
+  /* 复古蓝星空 */
+  #stars{position:fixed;inset:0;z-index:0;
+    background:
+      radial-gradient(70% 60% at 78% 30%, rgba(90,130,170,.28), transparent 62%),
+      radial-gradient(60% 50% at 10% 90%, rgba(50,80,120,.30), transparent 60%),
+      linear-gradient(170deg,#2a5a8c 0%,#1b3f66 55%,#0d1e36 100%)}
+  #stars i{position:absolute;width:3px;height:3px;border-radius:50%;background:#f0d38a;
+    box-shadow:0 0 6px rgba(240,210,140,.8);opacity:.8;animation:tw 4s ease-in-out infinite}
+  #stars i:nth-child(4n){width:4px;height:4px;background:#f5dfa0}
+  #stars i:nth-child(3n){width:2px;height:2px;opacity:.55}
+  @keyframes tw{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:.95;transform:scale(1.1)}}
+
+  header{position:fixed;left:52px;top:38px;z-index:5;display:flex;align-items:center;gap:12px}
+  header .glyph{color:#f2c46a;font-size:15px}
+  header .t{font-size:15px;font-weight:600;letter-spacing:.16em;color:#f4e9d0}
+  header .s{font-size:10px;color:#8f9fbb;letter-spacing:.28em}
+  #mic{margin-left:16px;padding:5px 13px;border-radius:999px;font-size:11px;cursor:pointer;
+    color:#c9d3e6;background:rgba(20,34,54,.7);border:1px solid rgba(200,180,130,.28)}
+  #mic.on{background:#f2c46a;color:#2a2113;border-color:#f2c46a}
+
+  /* 左侧信息卡：留白大、圆角、低对比 */
+  .info{position:fixed;left:52px;top:104px;width:318px;z-index:5;
+    background:rgba(22,36,56,.72);border:1px solid rgba(220,200,150,.16);
+    border-radius:18px;padding:18px 20px 22px;backdrop-filter:blur(8px);
+    box-shadow:0 22px 44px rgba(0,0,0,.28)}
+  .info canvas{width:100%;height:140px;border-radius:12px;display:block;background:#1a2a40;
+    border:1px solid rgba(230,210,160,.14)}
+  .fld{margin-top:16px}
+  .fld label{display:block;font-size:10.5px;letter-spacing:.22em;color:#a5b2cb}
+  .fld b{display:block;margin-top:4px;font-size:16px;color:#f6ecd6;letter-spacing:.05em}
+  .tag{display:inline-block;margin-top:8px;font-size:11px;padding:2px 9px;border-radius:999px;
+    color:#f2c46a;background:rgba(242,196,106,.12);border:1px solid rgba(242,196,106,.3)}
+  .desc{margin-top:16px;font-size:12.5px;line-height:1.9;color:#b9c3d6}
+  .desc em{color:#f2c46a;font-style:normal}
+
+  /* 右侧星球卡片 */
+  .side{position:fixed;right:52px;top:50%;transform:translateY(-58%);z-index:5;
+    display:flex;flex-direction:column;gap:18px;width:212px}
+  .orb{display:flex;align-items:center;gap:14px;cursor:pointer;padding:14px 16px;
+    border-radius:16px;border:1px solid rgba(220,200,150,.12);background:rgba(20,33,52,.55);
+    transition:all .22s ease}
+  .orb:hover{border-color:rgba(242,196,106,.45)}
+  .orb .dot{width:46px;height:46px;border-radius:50%;flex:0 0 auto;
+    box-shadow:inset -6px -6px 12px rgba(0,0,0,.35)}
+  .orb.nature .dot{background:radial-gradient(circle at 32% 28%,#cdd27a,#8d9a4d 55%,#5a6337)}
+  .orb.city .dot{background:radial-gradient(circle at 32% 28%,#9fc0dd,#4a6584 55%,#2a3b52)}
+  .orb .txt b{display:block;font-size:14.5px;letter-spacing:.06em;color:#f2e8d2}
+  .orb .txt span{font-size:10.5px;color:#95a4bd}
+  .orb.act{border-color:rgba(242,196,106,.75);background:rgba(34,50,74,.8);
+    box-shadow:0 0 24px rgba(242,196,106,.10)}
+  .orb.act .dot{box-shadow:inset -6px -6px 12px rgba(0,0,0,.35), 0 0 0 3px #f2c46a}
+
+  #confirm{position:fixed;right:52px;bottom:62px;z-index:5;cursor:pointer;
+    padding:14px 34px;border-radius:999px;font-size:14.5px;letter-spacing:.14em;
+    color:#2b2111;background:linear-gradient(180deg,#f6d78f,#e8b658);
+    border:1px solid #f2d693;box-shadow:0 12px 26px rgba(0,0,0,.3);
+    transition:transform .15s ease}
+  #confirm:hover{transform:translateY(-2px)}
+  .hint{position:fixed;right:56px;bottom:32px;z-index:5;font-size:10.5px;color:#93a2ba;letter-spacing:.06em}
+  @media (max-width:980px){
+    .info{left:16px;top:80px;width:230px;padding:12px}
+    .side{right:16px;width:150px}
+    #confirm{right:16px;bottom:26px}
+    .hint{display:none}
+  }
+</style>
+</head>
+<body>
+<div id="stars"></div>
+<canvas id="c"></canvas>
+
+<header>
+  <span class="glyph">✦</span><span class="t">星系选择</span><span class="s">AUDIFICE</span>
+  <button id="mic">开启麦克风</button>
+</header>
+
+<section class="info">
+  <canvas id="thumb" width="600" height="300"></canvas>
+  <div class="fld"><label>初始地貌</label><b id="f-terrain">—</b></div>
+  <div class="fld"><label>初始建筑</label><b id="f-building">—</b>
+    <span class="tag" id="f-tag">随声音生长</span></div>
+  <p class="desc" id="f-desc">—</p>
+</section>
+
+<div class="side" id="orbits"></div>
+<button id="confirm">确认选择</button>
+<div class="hint">选择星系后，点击确定继续。</div>
+
+<script type="importmap">
+{ "imports": { "three": "./three/three.module.min.js", "three/addons/": "./three/addons/" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+/* ==========================================================
+   声 · 画 · 星系选择  —— 矮胖小星球 + 三层地层 + 顶部巨树
+   ========================================================== */
+const R = 1.3, YS = 0.87;          // 半径 / Y轴压扁系数
+const cv = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(36, innerWidth / innerHeight, 0.1, 300);
+camera.position.set(0, 0.45, 7.1);     // 拉远：星球约占屏宽 35%
+camera.lookAt(0.55, 0.06, 0);
+
+/* ---------- 光（暖、低对比） ---------- */
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const sun = new THREE.DirectionalLight(0xfff2d6, 2.0);
+sun.position.set(4.2, 4.6, 4.8);
+scene.add(sun);
+const rim = new THREE.DirectionalLight(0x66e0ff, 1.15);
+rim.position.set(-5.5, -1.5, -4.0);
+scene.add(rim);
+
+/* ---------- 星空背景 ---------- */
+(function () {
+  const host = document.getElementById('stars');
+  for (let i = 0; i < 80; i++) {
+    const s = document.createElement('i');
+    s.style.left = (Math.random() * 100).toFixed(2) + '%';
+    s.style.top = (Math.random() * 100).toFixed(2) + '%';
+    s.style.animationDelay = (Math.random() * 4).toFixed(2) + 's';
+    host.appendChild(s);
+  }
+})();
+
+/* ---------- 矮胖星球几何：Y 压扁 + 顶部草丘 ---------- */
+function makeOrbGeometry() {
+  const g = new THREE.SphereGeometry(R, 72, 44);
+  const pos = g.attributes.position;
+  const v = new THREE.Vector3(), vn = new THREE.Vector3();
+  const mounds = [
+    [new THREE.Vector3(-0.30, 0.88, 0.35).normalize(), 0.20, 0.050],
+    [new THREE.Vector3(0.36, 0.80, 0.40).normalize(), 0.24, 0.045]
+  ];
+
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    vn.copy(v).normalize();
+    const dy = vn.y;
+    v.y *= YS;
+    const top = Math.max(0, (dy - 0.90) / 0.10);
+    v.y += top * top * 0.055;                  // 正上方小草丘
+    for (const [md, ms, mh] of mounds) {       // 几个低多边形小土丘
+      const c = vn.dot(md);
+      if (c > ms) { const t = (c - ms) / (1 - ms); v.addScaledVector(vn, t * t * (3 - 2 * t) * mh); }
+    }
+    v.multiplyScalar(1 + 0.004 * Math.sin(v.x * 9 + v.z * 7));
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+const ORB_GEO = makeOrbGeometry();
+
+/* ---------- 贴图（噪波/波浪分三层，不是横条纹） ---------- */
+function makeTexture(kind) {
+  const W = 1024, H = 512;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+
+  if (kind === 'nature') {
+    /* 三层：黄绿草皮 / 低饱和赤陶 / 深蓝灰底壳 —— 波浪边界 + 柔和阴影过渡 */
+    const b1 = x => H * (0.565 + 0.028 * Math.sin(x * 0.0125) + 0.016 * Math.sin(x * 0.031 + 1.3) + 0.007 * Math.sin(x * 0.074 + 2.1));
+    const b2 = x => H * (0.715 + 0.022 * Math.sin(x * 0.0090 + 2.1) + 0.013 * Math.sin(x * 0.026 + 0.4) + 0.006 * Math.sin(x * 0.061 + 4.2));
+
+    g.fillStyle = '#8fae4e'; g.fillRect(0, 0, W, H);
+
+    /* 草皮：大块低多边形色块（浅黄绿 / 深绿），没有细碎麻点 */
+    const grassTones = ['#9bb65a', '#86a348', '#7e9a43', '#a3bc62', '#93ad52', '#9db75d'];
+    for (let i = 0; i < 26; i++) {
+      const cx = Math.random() * W, cy = Math.random() * H * 0.52;
+      const rad = 70 + Math.random() * 90;
+      const rg = g.createRadialGradient(cx, cy, 4, cx, cy, rad);
+      rg.addColorStop(0, grassTones[i % grassTones.length]);
+      rg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.globalAlpha = 0.40;
+      g.fillStyle = rg;
+      g.beginPath(); g.ellipse(cx, cy, rad, rad * 0.62, 0, 0, 6.3); g.fill();
+    }
+    g.globalAlpha = 1;
+
+    /* 陶土层：低饱和赤陶 / 赭石 */
+    g.beginPath(); g.moveTo(0, H);
+    for (let x = 0; x <= W; x += 2) g.lineTo(x, b1(x));
+    g.lineTo(W, H); g.closePath(); g.fillStyle = '#96684f'; g.fill();
+    for (let i = 0; i < 16; i++) {
+      g.globalAlpha = .30; g.fillStyle = i % 2 ? '#72523c' : '#8d6a50';
+      g.beginPath();
+      g.ellipse(Math.random() * W, H * 0.62 + Math.random() * H * 0.06, 34 + Math.random() * 60, 12 + Math.random() * 20, 0, 0, 6.3);
+      g.fill();
+    }
+    g.globalAlpha = 1;
+
+    /* 底壳：深蓝灰 */
+    g.beginPath(); g.moveTo(0, H);
+    for (let x = 0; x <= W; x += 2) g.lineTo(x, b2(x));
+    g.lineTo(W, H); g.closePath(); g.fillStyle = '#253445'; g.fill();
+
+    /* 两条边界：模糊的柔和阴影过渡 */
+    g.save();
+    g.filter = 'blur(6px)';
+    g.lineWidth = 13; g.strokeStyle = 'rgba(40,30,14,.34)';
+    g.beginPath(); for (let x = 0; x <= W; x += 2) { if (x) g.lineTo(x, b1(x)); else g.moveTo(x, b1(x)); } g.stroke();
+    g.strokeStyle = 'rgba(8,14,24,.42)';
+    g.beginPath(); for (let x = 0; x <= W; x += 2) { if (x) g.lineTo(x, b2(x)); else g.moveTo(x, b2(x)); } g.stroke();
+    g.restore();
+
+  } else {
+    g.fillStyle = '#22334b'; g.fillRect(0, 0, W, H);
+    for (let i = 0; i < 240; i++) {
+      g.fillStyle = `hsla(${212 + Math.random() * 20},30%,${26 + Math.random() * 14}%,.4)`;
+      g.beginPath(); g.ellipse(Math.random() * W, Math.random() * H, 10 + Math.random() * 40, 6 + Math.random() * 20, Math.random() * 3, 0, 7); g.fill();
+    }
+    g.strokeStyle = 'rgba(140,190,230,.28)'; g.lineWidth = 1.4;
+    for (let x = 0; x < W; x += 42) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); }
+    for (let yy = 0; yy < H; yy += 42) { g.beginPath(); g.moveTo(0, yy); g.lineTo(W, yy); g.stroke(); }
+    g.fillStyle = 'rgba(245,210,130,.85)';
+    for (let i = 0; i < 380; i++) { g.beginPath(); g.arc(Math.random() * W, Math.random() * H, 1 + Math.random() * 1.6, 0, 7); g.fill(); }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  return { tex, canvas: c };
+}
+
+/* ---------- 两颗星球 ---------- */
+const globe = new THREE.Group();
+globe.position.x = 0.55;
+ globe.position.y = -0.42;
+scene.add(globe);
+
+const natTex = makeTexture('nature');
+const natureSphere = new THREE.Mesh(ORB_GEO, new THREE.MeshStandardMaterial({ map: natTex.tex, roughness: .95, metalness: 0 }));
+globe.add(natureSphere);
+
+const cityTex = makeTexture('city');
+const cityGrp = new THREE.Group(); cityGrp.visible = false;
+const citySphere = new THREE.Mesh(ORB_GEO, new THREE.MeshStandardMaterial({ map: cityTex.tex, roughness: .8, metalness: .15 }));
+cityGrp.add(citySphere);
+globe.add(cityGrp);
+
+const rc = new THREE.Raycaster();
+function surfacePoint(dir) {
+  rc.set(new THREE.Vector3(0, 0, 0), dir.clone().normalize());
+  const hits = rc.intersectObject(natureSphere);
+  return hits.length ? hits[0].point.clone() : dir.clone().multiplyScalar(R);
+}
+
+/* ==========================================================
+   直接读取 Quaternius Stylized Nature 建模文件的几何体 / 材质，
+   用 InstancedMesh 实例化到球面（align-to-normal，贴地、底面对齐）。
+   统一比例：树高 = 星球直径(2.6) 的 8%~18% → 0.21 ~ 0.47
+   ========================================================== */
+const gltfLoader = new GLTFLoader();
+gltfLoader.setMeshoptDecoder(MeshoptDecoder);   // Quaternius 的 glb 用了 EXT_meshopt_compression
+const QN = 'assets/quaternius/stylized-nature/models/';
+const DIAM = R * 2;
+
+const forest = new THREE.Group();
+globe.add(forest);
+
+const _fUp = new THREE.Vector3(0, 1, 0);
+const _fQ = new THREE.Quaternion(), _fM = new THREE.Matrix4(), _fM2 = new THREE.Matrix4(), _fS = new THREE.Vector3();
+
+function randGrassDir() {
+  let d;
+  do { d = new THREE.Vector3(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1); }
+  while (d.lengthSq() < 0.02 || (d.normalize(), d.y < -0.15));
+  return d;
+}
+
+function capDirs(n, center, spread) {
+  const c = center.clone().normalize();
+  const ref = Math.abs(c.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  const u = new THREE.Vector3().crossVectors(c, ref).normalize();
+  const v = new THREE.Vector3().crossVectors(c, u).normalize();
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const rr = Math.sqrt(Math.random()) * spread;
+    out.push(c.clone().multiplyScalar(Math.cos(rr))
+      .addScaledVector(u, Math.sin(rr) * Math.cos(a))
+      .addScaledVector(v, Math.sin(rr) * Math.sin(a)).normalize());
+  }
+  return out;
+}
+
+function scatter(n, lo, hi) {
+  const out = [];
+  for (let i = 0; i < n; i++) out.push({ dir: randGrassDir(), height: lo + Math.random() * (hi - lo) });
+  return out;
+}
+
+/* 读一个 glb 的 mesh → 每个 mesh 建一个 InstancedMesh，矩阵 = 贴合球面的放置 × mesh 自身 matrixWorld */
+function addField(file, spots) {
+  if (!spots.length) return;
+  return gltfLoader.loadAsync(QN + file).then(g => {
+    const root = g.scene;
+    root.updateMatrixWorld(true);
+    const bb = new THREE.Box3().setFromObject(root);
+    const rawH = Math.max(0.001, bb.max.y - bb.min.y);
+    root.position.y -= bb.min.y;             // 底面归到 0（贴地）
+    root.updateMatrixWorld(true);
+
+    const parts = [];
+    root.traverse(o => { if (o.isMesh) parts.push(o); });
+
+    for (const o of parts) {
+      const im = new THREE.InstancedMesh(o.geometry, o.material, spots.length);
+      im.frustumCulled = false;
+      for (let i = 0; i < spots.length; i++) {
+        const sp = spots[i];
+        const pt = surfacePoint(sp.dir);
+        _fQ.setFromUnitVectors(_fUp, sp.dir);
+        _fS.setScalar(sp.height / rawH);
+        pt.addScaledVector(sp.dir, -sp.height * 0.02);   // 根部微埋入 2%
+        _fM.compose(pt, _fQ, _fS);
+        _fM2.multiplyMatrices(_fM, o.matrixWorld);
+        im.setMatrixAt(i, _fM2);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      forest.add(im);
+    }
+  }).catch(e => console.warn('[glb] ' + file + ' 加载失败', e && e.message));
+}
+
+/* ---------- 树：直接用 Quaternius GLB 网格（Box3 归一化，不重新捏） ---------- */
+/* ---------- 顶部主树丛：主树 + 中大型 + 小苗（flatShading 低多边形） ---------- */
+const treeGroup = new THREE.Group();
+globe.add(treeGroup);
+
+const barkMat = new THREE.MeshStandardMaterial({ color: 0x6b4a30, roughness: 1 });
+const leafMats = [0x35502e, 0x3d5a34, 0x47673b, 0x2f4829, 0x405f38].map(c =>
+  new THREE.MeshStandardMaterial({ color: c, roughness: .95, flatShading: true }));
+
+function makeTree(dir, size, seed) {
+  const p = surfacePoint(dir);
+  const g = new THREE.Group();
+  g.position.copy(p);
+  g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+
+  const trunkH = 0.20 * size, trunkR = 0.045 * size, bury = 0.13 * size;
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(trunkR * 0.80, trunkR, trunkH, 8), barkMat);
+  trunk.position.y = trunkH * 0.5 - bury;
+  g.add(trunk);
+
+  const canopy = new THREE.Group();
+  canopy.position.y = trunkH - bury + 0.08 * size;
+  const blobs = 20;
+  for (let i = 0; i < blobs; i++) {
+    const t = i / blobs;
+    const a = t * Math.PI * 2 * 2.618 + seed;
+    const rr = Math.sqrt(t) * 0.30 * size;
+    const bx = Math.cos(a) * rr, bz = Math.sin(a) * rr;
+    const by = (0.24 - t * 0.14) * size + Math.sin(i * 1.7 + seed) * 0.035 * size;
+    const rad = (i < 4 ? 0.28 : 0.17 + 0.07 * Math.abs(Math.sin(i * 1.3 + seed))) * size;
+    const m = new THREE.Mesh(new THREE.IcosahedronGeometry(rad, 1), leafMats[i % leafMats.length]);
+    m.position.set(bx, by, bz);
+    m.scale.set(1, 0.76, 1);
+    m.rotation.set(seed * 0.3 + i, i * 1.3, i * 0.7);
+    canopy.add(m);
+  }
+  g.add(canopy);
+  return g;
+}
+
+const treeDirs = [
+  new THREE.Vector3(-0.01, 0.985, 0.17).normalize(),
+  new THREE.Vector3(0.085, 0.968, 0.24).normalize(),
+  new THREE.Vector3(-0.085, 0.958, 0.27).normalize(),
+  new THREE.Vector3(0.13, 0.948, 0.30).normalize(),
+  new THREE.Vector3(0.02, 0.965, 0.27).normalize()
+];
+[[0.96, 0.3], [0.52, 1.9], [0.42, 3.1], [0.38, 4.3], [0.34, 5.2]].forEach(([sz, sd], i) => {
+  treeGroup.add(makeTree(treeDirs[i], sz, sd));
+});
+
+
+
+
+/* ==========================================================
+   低多边形自然装饰（flatShading）：松树 / 阔叶树 / 灌木 /
+   草簇 / 彩色小花 / 碎石 / 岩石小峰
+   全部沿球面法线贴合
+   ========================================================== */
+const decor = new THREE.Group();
+globe.add(decor);
+
+const _dUp = new THREE.Vector3(0, 1, 0);
+const _dQ = new THREE.Quaternion(), _dM = new THREE.Matrix4(), _dS = new THREE.Vector3();
+
+function grassDir() {
+  let d;
+  do { d = new THREE.Vector3(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1); }
+  while (d.lengthSq() < 0.02 || (d.normalize(), d.y < -0.17));
+  return d;
+}
+
+
+
+
+
+
+/* 深绿圆锥松树 */
+(() => {
+  const N = 28;
+  const coneGeo = new THREE.ConeGeometry(0.45, 1, 6); coneGeo.translate(0, 0.5, 0);
+  const cones = new THREE.InstancedMesh(coneGeo, new THREE.MeshStandardMaterial({ roughness: .95, flatShading: true }), N);
+  const trunkGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 5); trunkGeo.translate(0, 0.5, 0);
+  const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x5a4330, roughness: 1 }), N);
+  const cols = [0x2f5d4a, 0x356652, 0x2b5443, 0x3a6b53].map(c => new THREE.Color(c));
+  for (let i = 0; i < N; i++) {
+    const d = grassDir(), p = surfacePoint(d), h = 0.14 + Math.random() * 0.22;
+    _dQ.setFromUnitVectors(_dUp, d);
+    _dM.compose(p, _dQ, _dS.set(0.03, h * 0.30, 0.03)); trunks.setMatrixAt(i, _dM);
+    _dM.compose(p.clone().addScaledVector(d, h * 0.12), _dQ, _dS.set(h * 0.50, h, h * 0.50));
+    cones.setMatrixAt(i, _dM); cones.setColorAt(i, cols[i % 4]);
+  }
+  cones.frustumCulled = trunks.frustumCulled = false;
+  decor.add(cones, trunks);
+})();
+
+/* 块状多面体阔叶树 */
+(() => {
+  const N = 30;
+  const blobs = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.5, 0),
+    new THREE.MeshStandardMaterial({ roughness: .95, flatShading: true }), N);
+  const trunkGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 5); trunkGeo.translate(0, 0.5, 0);
+  const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x5a4330, roughness: 1 }), N);
+  const cols = [0x3f6b46, 0x497552, 0x365e40, 0x446f4b].map(c => new THREE.Color(c));
+  for (let i = 0; i < N; i++) {
+    const d = grassDir(), p = surfacePoint(d);
+    const h = 0.14 + Math.random() * 0.16, th = 0.07 + Math.random() * 0.08;
+    _dQ.setFromUnitVectors(_dUp, d);
+    _dM.compose(p, _dQ, _dS.set(0.03, th, 0.03)); trunks.setMatrixAt(i, _dM);
+    _dM.compose(p.clone().addScaledVector(d, th + h * 0.30), _dQ, _dS.set(h, h * 0.9, h));
+    blobs.setMatrixAt(i, _dM); blobs.setColorAt(i, cols[i % 4]);
+  }
+  blobs.frustumCulled = trunks.frustumCulled = false;
+  decor.add(blobs, trunks);
+})();
+
+/* 矮灌木 */
+(() => {
+  const N = 46;
+  const im = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.5, 0),
+    new THREE.MeshStandardMaterial({ roughness: .95, flatShading: true }), N);
+  const cols = [0x35583c, 0x3d6242, 0x2e5037].map(c => new THREE.Color(c));
+  for (let i = 0; i < N; i++) {
+    const d = grassDir(), p = surfacePoint(d), s = 0.06 + Math.random() * 0.08;
+    _dQ.setFromUnitVectors(_dUp, d);
+    _dM.compose(p.clone().addScaledVector(d, s * 0.35), _dQ, _dS.set(s, s * 0.8, s));
+    im.setMatrixAt(i, _dM); im.setColorAt(i, cols[i % 3]);
+  }
+  im.frustumCulled = false; decor.add(im);
+})();
+
+/* 低多边形小草簇（密铺草皮） */
+(() => {
+  const N = 900;
+  const geo = new THREE.ConeGeometry(0.5, 1, 4); geo.translate(0, 0.5, 0);
+  const im = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ roughness: .95, flatShading: true }), N);
+  const cols = [0x5f7f3f, 0x6b8c46, 0x557236, 0x71904a, 0x688640].map(c => new THREE.Color(c));
+  for (let i = 0; i < N; i++) {
+    const d = grassDir(), p = surfacePoint(d), h = 0.035 + Math.random() * 0.05;
+    _dQ.setFromUnitVectors(_dUp, d);
+    _dM.compose(p, _dQ, _dS.set(h * 0.35, h, h * 0.35));
+    im.setMatrixAt(i, _dM); im.setColorAt(i, cols[i % 5]);
+  }
+  im.frustumCulled = false; decor.add(im);
+})();
+
+/* 彩色小花（紫 / 红 / 蓝 / 黄） */
+(() => {
+  const N = 120;
+  const stemGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 4); stemGeo.translate(0, 0.5, 0);
+  const stems = new THREE.InstancedMesh(stemGeo, new THREE.MeshStandardMaterial({ color: 0x4f6b3a, roughness: 1 }), N);
+  const heads = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.5, 0),
+    new THREE.MeshStandardMaterial({ roughness: .9, flatShading: true }), N);
+  const cols = [0x9b6bd6, 0xd25b57, 0x5b7fd6, 0xdfc257].map(c => new THREE.Color(c));
+  for (let i = 0; i < N; i++) {
+    const d = grassDir(), p = surfacePoint(d);
+    const sh = 0.025 + Math.random() * 0.035, hs = 0.012 + Math.random() * 0.014;
+    _dQ.setFromUnitVectors(_dUp, d);
+    _dM.compose(p, _dQ, _dS.set(0.012, sh, 0.012)); stems.setMatrixAt(i, _dM);
+    _dM.compose(p.clone().addScaledVector(d, sh + hs * 0.5), _dQ, _dS.set(hs, hs * 0.7, hs));
+    heads.setMatrixAt(i, _dM); heads.setColorAt(i, cols[i % 4]);
+  }
+  stems.frustumCulled = heads.frustumCulled = false;
+  decor.add(stems, heads);
+})();
+
+/* 小碎石 */
+(() => {
+  const N = 80;
+  const im = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.5, 0),
+    new THREE.MeshStandardMaterial({ roughness: .95, flatShading: true }), N);
+  const cols = [0x8a8375, 0x777268, 0x9a9281].map(c => new THREE.Color(c));
+  for (let i = 0; i < N; i++) {
+    const d = grassDir(), p = surfacePoint(d), s = 0.012 + Math.random() * 0.022;
+    _dQ.setFromUnitVectors(_dUp, d);
+    _dM.compose(p.clone().addScaledVector(d, s * 0.3), _dQ, _dS.set(s, s * 0.7, s));
+    im.setMatrixAt(i, _dM); im.setColorAt(i, cols[i % 3]);
+  }
+  im.frustumCulled = false; decor.add(im);
+})();
+
+/* 灰褐色岩石 */
+(() => {
+  const N = 14;
+  const im = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.5, 0),
+    new THREE.MeshStandardMaterial({ roughness: .95, flatShading: true }), N);
+  const cols = [0x7d7568, 0x6e6a60, 0x8a8175].map(c => new THREE.Color(c));
+  for (let i = 0; i < N; i++) {
+    const d = grassDir(), p = surfacePoint(d), s = 0.07 + Math.random() * 0.11;
+    _dQ.setFromUnitVectors(_dUp, d);
+    _dM.compose(p.clone().addScaledVector(d, s * 0.25), _dQ, _dS.set(s, s * (0.8 + Math.random() * 0.5), s));
+    im.setMatrixAt(i, _dM); im.setColorAt(i, cols[i % 3]);
+  }
+  im.frustumCulled = false; decor.add(im);
+})();
+
+/* 低多边形小山峰 */
+(() => {
+  const N = 5;
+  const geo = new THREE.ConeGeometry(0.5, 1, 5); geo.translate(0, 0.5, 0);
+  const im = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ roughness: .95, flatShading: true }), N);
+  const cols = [0x7d7568, 0x8a8175, 0x6e6a60].map(c => new THREE.Color(c));
+  for (let i = 0; i < N; i++) {
+    const d = grassDir(), p = surfacePoint(d), h = 0.14 + Math.random() * 0.12;
+    _dQ.setFromUnitVectors(_dUp, d);
+    _dM.compose(p, _dQ, _dS.set(h * 0.8, h, h * 0.8));
+    im.setMatrixAt(i, _dM); im.setColorAt(i, cols[i % 3]);
+  }
+  im.frustumCulled = false; decor.add(im);
+})();
+
+/* ---------- 漂浮碎石、星点簇、小卫星 ---------- */
+const debris = new THREE.Group();
+scene.add(debris);
+const dbg = new THREE.IcosahedronGeometry(1, 0);
+const dbm = new THREE.MeshStandardMaterial({ color: 0xc8a15f, roughness: .92, flatShading: true, emissive: 0x3a2c10, emissiveIntensity: .4 });
+const DB_N = 26;
+for (let i = 0; i < DB_N; i++) {
+  const m = new THREE.Mesh(dbg, dbm);
+  const d = new THREE.Vector3(Math.random() - .5, Math.random() - .5, Math.random() - .5).normalize();
+  const r = 1.9 + Math.random() * 1.6;
+  m.position.copy(d.multiplyScalar(r));
+  m.position.x += 0.55;
+  m.scale.setScalar(0.014 + Math.random() * 0.032);
+  m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+  m.userData.sp = 0.05 + Math.random() * 0.14;
+  debris.add(m);
+}
+for (let i = 0; i < 5; i++) {                    // 几块更大的黄褐色碎石
+  const m = new THREE.Mesh(dbg, dbm);
+  const a = Math.random() * Math.PI * 2;
+  m.position.set(Math.cos(a) * (2.7 + Math.random() * 1.2) + 0.55, (Math.random() - .5) * 1.8, Math.sin(a) * 1.4 - 0.6);
+  m.scale.set(0.05 + Math.random() * 0.04, 0.04 + Math.random() * 0.02, 0.05 + Math.random() * 0.04);
+  m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+  m.userData.sp = 0.03;
+  debris.add(m);
+}
+
+/* 星点簇：五团，在星球周围远处 */
+const starGroup = new THREE.Group();
+scene.add(starGroup);
+(function () {
+  const pts = [];
+  const centers = [[-4.6, 2.6, -7], [4.4, 3.0, -8], [-5.6, -2.4, -6], [2.6, -3.2, -7], [0.6, 4.4, -9]];
+  for (const c of centers) {
+    for (let i = 0; i < 46; i++) {
+      pts.push(c[0] + (Math.random() - .5) * 1.9, c[1] + (Math.random() - .5) * 1.3, c[2] + (Math.random() - .5) * 1.4);
+    }
+  }
+  const sg = new THREE.BufferGeometry();
+  sg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  starGroup.add(new THREE.Points(sg, new THREE.PointsMaterial({
+    color: 0xf0dcae, size: 0.055, transparent: true, opacity: .85,
+    depthWrite: false, sizeAttenuation: true, blending: THREE.AdditiveBlending })));
+})();
+
+/* 小卫星：两颗，绕星球慢转 */
+const orbits = new THREE.Group();
+orbits.position.x = 0.55; orbits.position.y = -0.42;
+scene.add(orbits);
+const moonMatA = new THREE.MeshStandardMaterial({ color: 0xb9ad93, roughness: .95, flatShading: true });
+const moon1 = new THREE.Mesh(new THREE.IcosahedronGeometry(0.15, 1), moonMatA);
+moon1.position.set(2.35, 1.05, -0.4); moon1.scale.set(1, 0.92, 0.95);
+orbits.add(moon1);
+const moon2 = new THREE.Mesh(new THREE.IcosahedronGeometry(0.085, 1),
+  new THREE.MeshStandardMaterial({ color: 0x8794a8, roughness: .95, flatShading: true }));
+moon2.position.set(-2.15, -0.85, 0.2);
+orbits.add(moon2);
+
+/* ---------- 城市风的霓虹楼群（简化） ---------- */
+const NEON_N = 46;
+const neon = new THREE.InstancedMesh(
+  new THREE.BoxGeometry(1, 1, 1),
+  new THREE.MeshStandardMaterial({ color: 0x2b425c, roughness: .5, metalness: .2, emissive: 0x1c8fb0, emissiveIntensity: .5 }),
+  NEON_N);
+neon.frustumCulled = false;
+cityGrp.add(neon);
+const neonSpots = [];
+for (let i = 0; i < NEON_N; i++) {
+  const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, s = Math.sqrt(1 - u * u);
+  neonSpots.push({ d: new THREE.Vector3(s * Math.cos(a), Math.max(-0.4, u), s * Math.sin(a)).normalize(),
+                    h: 0.05 + Math.pow(Math.random(), 2) * 0.20, w: 0.028 + Math.random() * 0.03, ph: Math.random() * 6.28 });
+}
+const _m4 = new THREE.Matrix4(), _pp = new THREE.Vector3(), _qq = new THREE.Quaternion(), _ss = new THREE.Vector3();
+const UPV = new THREE.Vector3(0, 1, 0);
+
+function updateNeon(t) {
+  for (let i = 0; i < NEON_N; i++) {
+    const s = neonSpots[i];
+    const h = s.h * (0.55 + 0.85 * FEAT.loud + 0.2 * Math.abs(Math.sin(t * .9 + s.ph)));
+    _pp.set(s.d.x * R, s.d.y * R * YS, s.d.z * R);
+    _qq.setFromUnitVectors(UPV, s.d);
+    _m4.compose(_pp, _qq, _ss.set(s.w, h, s.w));
+    neon.setMatrixAt(i, _m4);
+  }
+  neon.instanceMatrix.needsUpdate = true;
+  neon.material.emissiveIntensity = 0.25 + 0.55 * FEAT.loud;
+}
+
+/* ---------- 音频特征 ---------- */
+const FEAT = { loud: .5, pitch: .5, flux: 0, cent: .5 };
+let analyser = null, freqArr = null, micOn = false, audioCtx = null;
+
+function demoAudio(t) {
+  FEAT.loud = 0.5 + 0.28 * Math.sin(t * 0.9) + 0.1 * Math.sin(t * 2.3);
+  FEAT.pitch = 0.5 + 0.3 * Math.sin(t * 0.37 + 1.1);
+  FEAT.flux = Math.pow(Math.max(0, Math.sin(t * 1.6)), 2);
+  FEAT.cent = 0.5 + 0.28 * Math.sin(t * 0.31 + 2.0);
+}
+
+function readMic() {
+  analyser.getByteFrequencyData(freqArr);
+  let s = 0, w = 0, ms = 0;
+  for (let i = 1; i < freqArr.length; i++) { const m = freqArr[i] / 255; s += m * m; ms += m; w += m * i; }
+  const rms = Math.sqrt(s / freqArr.length), cent = ms > 1e-6 ? w / ms / (freqArr.length / 2) : .3;
+  FEAT.loud += (Math.min(1, rms * 1.8) - FEAT.loud) * .25;
+  FEAT.pitch += (Math.min(1, cent * 1.4) - FEAT.pitch) * .15;
+  FEAT.flux += (Math.min(1, rms) - FEAT.flux) * .4;
+  FEAT.cent = cent;
+}
+
+document.getElementById('mic').addEventListener('click', async e => {
+  const b = e.currentTarget;
+  if (micOn) { micOn = false; analyser = null; b.classList.remove('on'); b.textContent = '开启麦克风'; return; }
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') await audioCtx.resume();
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const src = audioCtx.createMediaStreamSource(stream);
+    analyser = audioCtx.createAnalyser(); analyser.fftSize = 2048;
+    freqArr = new Uint8Array(analyser.frequencyBinCount);
+    src.connect(analyser);
+    micOn = true; b.classList.add('on'); b.textContent = '麦克风已开';
+  } catch (err) { b.textContent = '麦克风不可用'; }
+});
+
+/* ---------- 行星数据 + UI ---------- */
+const PLANETS = [
+  { id: 'nature', name: '青绿平原', sub: '禾夏星系 · 自然风',
+    terrain: '厚草皮 · 陶土 · 底壳', building: '一主两小 · 深绿树冠', tag: '随声音生长',
+    desc: '暖黄绿草皮覆盖 <em>厚土</em>，下面露出<em>红棕陶土</em>与<em>深蓝灰底壳</em>。顶部小丘上聚着<em>一主两小</em>三棵树，树冠叠成一团<em>深绿</em>云朵。' },
+];
+
+const orbitsEl = document.getElementById('orbits');
+PLANETS.forEach((p, i) => {
+  const el = document.createElement('div');
+  el.className = 'orb ' + p.id; el.dataset.id = p.id;
+  el.innerHTML = `<span class="dot"></span><span class="txt"><b>${p.name}</b><span>${p.sub}</span></span>`;
+  el.addEventListener('click', () => select(p.id));
+  orbitsEl.appendChild(el);
+});
+
+let activeId = 'nature';
+
+function drawThumb(p) {
+  const c = document.getElementById('thumb'), g = c.getContext('2d');
+  const W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+
+  if (p.id === 'nature') {
+    const bg = g.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#1c2c46'); bg.addColorStop(1, '#101a2c');
+    g.fillStyle = bg; g.fillRect(0, 0, W, H);
+    g.fillStyle = 'rgba(240,220,170,.8)';
+    for (let i = 0; i < 46; i++) { g.beginPath(); g.arc(Math.random() * W, Math.random() * H, .8 + Math.random() * 1.4, 0, 7); g.fill(); }
+
+    const cx = W * 0.5, cy = H * 0.64, r = H * 0.37;
+    g.save();
+    g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.clip();
+    g.fillStyle = '#a8d84a'; g.fillRect(cx - r, cy - r, r * 2, r * 2);
+    for (let i = 0; i < 9; i++) {
+      g.globalAlpha = .4; g.fillStyle = i % 2 ? '#8cc43f' : '#5f9a30';
+      g.beginPath(); g.ellipse(cx + (Math.random() - .5) * r * 1.2, cy - r * .35 + Math.random() * r * .5, r * .24, r * .13, Math.random(), 0, 7); g.fill();
+    }
+    g.globalAlpha = 1;
+    const y1 = cy + r * 0.18;
+    g.beginPath(); g.moveTo(cx - r, cy + r);
+    for (let x = cx - r; x <= cx + r; x += 4) g.lineTo(x, y1 + Math.sin(x * 0.05) * r * 0.05);
+    g.lineTo(cx + r, cy + r); g.closePath(); g.fillStyle = '#c67645'; g.fill();
+    const y2 = cy + r * 0.60;
+    g.beginPath(); g.moveTo(cx - r, cy + r);
+    for (let x = cx - r; x <= cx + r; x += 4) g.lineTo(x, y2 + Math.sin(x * 0.04 + 1) * r * 0.04);
+    g.lineTo(cx + r, cy + r); g.closePath(); g.fillStyle = '#253445'; g.fill();
+    g.restore();
+
+    const hl = g.createRadialGradient(cx - r * .3, cy - r * .45, 2, cx, cy, r * 1.2);
+    hl.addColorStop(0, 'rgba(255,245,210,.18)'); hl.addColorStop(.6, 'rgba(0,0,0,0)'); hl.addColorStop(1, 'rgba(0,0,0,.25)');
+    g.fillStyle = hl; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.fill();
+
+    function miniTree(x, y, s) {
+      g.fillStyle = '#5c4430'; g.fillRect(x - 3 * s, y - 10 * s, 6 * s, 12 * s);
+      const leaves = ['#5fb83c', '#4aa834', '#2e7d32', '#3b9a36'];
+      const offs = [[0, -22, 11], [-9, -17, 8], [9, -18, 8], [0, -30, 9], [-5, -27, 6], [6, -27, 6]];
+      offs.forEach((o, i) => {
+        g.fillStyle = leaves[i % 4];
+        g.beginPath(); g.ellipse(x + o[0] * s, y + o[1] * s, o[2] * s, o[2] * 0.78 * s, 0, 0, 7); g.fill();
+      });
+    }
+    miniTree(cx - 8, cy - r * 0.86, 1.0);
+    miniTree(cx + 16, cy - r * 0.80, 0.62);
+
+    g.fillStyle = '#c9b48a'; g.beginPath(); g.arc(cx + r * 1.18, cy - r * .55, r * .09, 0, 7); g.fill();
+  } else {
+    const src = cityTex.canvas;
+    g.drawImage(src, 0, 0, src.width, src.height * .70, 0, 0, W, H);
+    const grd = g.createRadialGradient(W * .42, H * .32, 8, W * .5, H * .55, W * .62);
+    grd.addColorStop(0, 'rgba(255,255,255,.10)'); grd.addColorStop(.55, 'rgba(0,0,0,0)'); grd.addColorStop(1, 'rgba(0,0,0,.30)');
+    g.fillStyle = grd; g.fillRect(0, 0, W, H);
+  }
+}
+
+function select(id) {
+  const p = PLANETS.find(x => x.id === id); if (!p) return;
+  activeId = id;
+  natureSphere.visible = treeGroup.visible = decor.visible = forest.visible = (id === 'nature');
+  cityGrp.visible = (id === 'city');
+  document.getElementById('f-terrain').textContent = p.terrain;
+  document.getElementById('f-building').textContent = p.building;
+  document.getElementById('f-tag').textContent = p.tag;
+  document.getElementById('f-desc').innerHTML = p.desc;
+  document.querySelectorAll('.orb').forEach(el => el.classList.toggle('act', el.dataset.id === id));
+  drawThumb(p);
+}
+select('nature');
+
+/* ---------- 确认 → 主程序 ---------- */
+document.getElementById('confirm').addEventListener('click', () => {
+  document.body.style.transition = 'opacity .45s ease'; document.body.style.opacity = '0';
+  setTimeout(() => { location.href = 'arch-three.html?mode=' + activeId; }, 420);
+});
+
+/* ---------- 动画 ---------- */
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const clock = new THREE.Clock();
+let T = 0;
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  T += dt;
+  if (micOn && analyser) readMic(); else demoAudio(T);
+
+  globe.rotation.y += dt * 0.05;
+  debris.rotation.y -= dt * 0.03;
+  debris.rotation.x += dt * 0.008;
+  for (const m of debris.children) m.rotation.x += dt * m.userData.sp;
+  orbits.rotation.y += dt * 0.06;
+  moon1.rotation.y += dt * 0.25;
+
+
+  if (activeId === 'city') updateNeon(T);
+
+  // 相机缓入
+  camera.position.z += ((innerWidth / innerHeight > 1.2 ? 7.1 : 8.4) - camera.position.z) * Math.min(1, dt * 2);
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
