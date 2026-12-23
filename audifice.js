@@ -2234,35 +2234,49 @@
       const NIGHT_HOLO_Y = 11.6;          // 全息体悬浮高度（城市上空）
       const NIGHT_HOLO_W = 2.35;          // 每栋 pen 全息体的目标宽度
       const NIGHT_HOLO_SPREAD = 1.55;     // 与 pen 槽位同比例铺开
+      // 每栋 pen 的色相偏移（加到 uHue=0.50 上）：青 → 蓝 → 紫 → 粉 → 品红 → 玫红 → 红 → 橙 → 金
+      const NIGHT_HOLO_HUES = [0.0, 0.075, 0.15, 0.225, 0.30, 0.375, 0.45, 0.525, 0.60];
       const HOLO = { group: null, wires: null, mat: null, beam: null, beamMat: null, ring: null, logged: false };
 
+      // 全息线框：逐顶点色相(aHoloHue) → HSV 光谱色，再叠空间/时间起伏 → 青蓝紫粉金流动
       function makeHoloWireMat() {
         return new THREE.ShaderMaterial({
           uniforms: {
             uTime: { value: 0 }, uOp: { value: 0 },
-            uColA: { value: new THREE.Color().setRGB(0.32, 0.83, 1.0) },
-            uColB: { value: new THREE.Color().setRGB(1.0, 0.32, 0.82) },
+            uHue: { value: 0.50 }, uSat: { value: 0.68 },
           },
           vertexShader: [
             'varying vec3 vHW;',
+            'attribute float aHoloHue;',
+            'varying float vHHue;',
             'void main() {',
             '  vec4 wp = modelMatrix * vec4(position, 1.0);',
             '  vHW = wp.xyz;',
+            '  vHHue = aHoloHue;',
             '  gl_Position = projectionMatrix * viewMatrix * wp;',
             '}',
           ].join('\n'),
           fragmentShader: [
             'uniform float uTime;',
             'uniform float uOp;',
-            'uniform vec3 uColA;',
-            'uniform vec3 uColB;',
+            'uniform float uHue;',
+            'uniform float uSat;',
             'varying vec3 vHW;',
+            'varying float vHHue;',
+            'vec3 hsv2rgb(vec3 c) {',
+            '  vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);',
+            '  vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);',
+            '  return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);',
+            '}',
             'void main() {',
             '  float band = 0.5 + 0.5 * sin(vHW.y * 1.55 - uTime * 2.3);',
             '  float scan = smoothstep(0.45, 1.0, band);',
             '  float flick = 0.82 + 0.15 * sin(uTime * 26.0);',
-            '  float mixh = 0.5 + 0.5 * sin(vHW.x * 0.6 + vHW.z * 0.4 + uTime * 0.5);',
-            '  vec3 col = mix(uColA, uColB, mixh * 0.5);',
+            '  float hue = uHue + vHHue',
+            '    + 0.055 * sin(vHW.x * 0.55 + vHW.y * 0.35 + uTime * 0.33)',
+            '    + 0.045 * sin(vHW.z * 0.80 - uTime * 0.47);',
+            '  vec3 col = hsv2rgb(vec3(fract(hue), uSat, 1.0));',
+            '  col = mix(col, vec3(1.0), scan * 0.22);',
             '  gl_FragColor = vec4(col * (0.72 + 0.6 * scan), uOp * (0.34 + 0.66 * scan) * flick);',
             '}',
           ].join('\n'),
@@ -2272,7 +2286,7 @@
 
       function makeHoloBeamMat() {
         return new THREE.ShaderMaterial({
-          uniforms: { uTime: { value: 0 }, uOp: { value: 0 }, uCol: { value: new THREE.Color().setRGB(0.25, 0.8, 1.0) } },
+          uniforms: { uTime: { value: 0 }, uOp: { value: 0 }, uHue: { value: 0.50 }, uSat: { value: 0.62 } },
           vertexShader: [
             'varying vec2 vUv;',
             'void main() {',
@@ -2283,13 +2297,22 @@
           fragmentShader: [
             'uniform float uTime;',
             'uniform float uOp;',
-            'uniform vec3 uCol;',
+            'uniform float uHue;',
+            'uniform float uSat;',
             'varying vec2 vUv;',
+            'vec3 hsv2rgb(vec3 c) {',
+            '  vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);',
+            '  vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);',
+            '  return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);',
+            '}',
             'void main() {',
             '  float streak = 0.55 + 0.45 * sin(vUv.x * 42.0 + uTime * 1.3);',
             '  float fade = smoothstep(0.0, 0.10, vUv.y) * smoothstep(1.0, 0.82, vUv.y);',
             '  float up = 0.30 + 0.70 * (1.0 - vUv.y);',
-            '  gl_FragColor = vec4(uCol, uOp * (0.06 + 0.16 * streak) * fade * up);',
+            '  float hue = uHue + 0.09 * sin(vUv.x * 12.566 + uTime * 0.42) + 0.20 * (1.0 - vUv.y)',
+            '    + 0.05 * sin(vUv.x * 31.4 - uTime * 0.7);',
+            '  vec3 col = hsv2rgb(vec3(fract(hue), uSat, 1.0));',
+            '  gl_FragColor = vec4(col, uOp * (0.06 + 0.16 * streak) * fade * up);',
             '}',
           ].join('\n'),
           transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
@@ -2324,14 +2347,16 @@
         g.add(HOLO.wires);
 
         // 上升的扫描环
-        const rp = [];
+        const rp = [], rh = [];
         const RN = 80, RR = 3.3;
         for (let i = 0; i < RN; i++) {
           const a0 = i / RN * Math.PI * 2, a1 = (i + 1) / RN * Math.PI * 2;
           rp.push(Math.cos(a0) * RR, 0, Math.sin(a0) * RR, Math.cos(a1) * RR, 0, Math.sin(a1) * RR);
+          rh.push(a0 / (Math.PI * 2) * 0.60, a1 / (Math.PI * 2) * 0.60);
         }
         const rg = new THREE.BufferGeometry();
         rg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(rp), 3));
+        rg.setAttribute('aHoloHue', new THREE.BufferAttribute(new Float32Array(rh), 1));
         HOLO.ring = new THREE.LineSegments(rg, HOLO.mat);
         HOLO.ring.frustumCulled = false;
         HOLO.ring.renderOrder = 6;
@@ -2352,7 +2377,7 @@
       // 把当前所有 pen 的棱边放大合并成城市上空的全息线框（每加载一栋 pen 刷新一次）
       function rebuildNightHoloWires() {
         ensureNightHolo();
-        const pts = [];
+        const pts = [], hues = [];
         let nPen = 0;
         for (let i = 0; i < PEN.length; i++) {
           const p = PEN[i];
@@ -2366,28 +2391,36 @@
           const w = Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z, 0.001);
           const s = NIGHT_HOLO_W / w;
           const ox = p.slot.x * NIGHT_HOLO_SPREAD, oz = p.slot.z * NIGHT_HOLO_SPREAD;
+          const hueBase = NIGHT_HOLO_HUES[i % NIGHT_HOLO_HUES.length];
+          const yh = Math.max(0.001, bb.max.y - bb.min.y);
           for (let k = 0; k < pa.count; k++) {
+            const yy = (pa.getY(k) - bb.min.y) / yh;
             pts.push(pa.getX(k) * s + ox, (pa.getY(k) - bb.min.y) * s, pa.getZ(k) * s + oz);
+            hues.push(hueBase + yy * 0.05);
           }
           nPen++;
         }
-        // 底部全息环 + 刻度 + 内圈虚线
+        // 底部全息环 + 刻度 + 内圈虚线（色相随角度走完半圈 → 彩虹环）
         const y0 = -0.02, r0 = 4.9, N = 96;
         for (let i = 0; i < N; i++) {
           const a0 = i / N * Math.PI * 2, a1 = (i + 1) / N * Math.PI * 2;
           pts.push(Math.cos(a0) * r0, y0, Math.sin(a0) * r0, Math.cos(a1) * r0, y0, Math.sin(a1) * r0);
+          hues.push(a0 / (Math.PI * 2) * 0.60, a1 / (Math.PI * 2) * 0.60);
         }
         for (let i = 0; i < 48; i++) {
           const a = i / 48 * Math.PI * 2;
           pts.push(Math.cos(a) * (r0 + 0.16), y0, Math.sin(a) * (r0 + 0.16),
             Math.cos(a) * (r0 + (i % 4 === 0 ? 0.55 : 0.30)), y0, Math.sin(a) * (r0 + (i % 4 === 0 ? 0.55 : 0.30)));
+          hues.push(a / (Math.PI * 2) * 0.60, a / (Math.PI * 2) * 0.60);
         }
         for (let i = 0; i < 64; i += 2) {
           const a = i / 64 * Math.PI * 2, b = a + 0.055;
           pts.push(Math.cos(a) * 3.4, y0, Math.sin(a) * 3.4, Math.cos(b) * 3.4, y0, Math.sin(b) * 3.4);
+          hues.push(a / (Math.PI * 2) * 0.60, b / (Math.PI * 2) * 0.60);
         }
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pts.length ? pts : [0, 0, 0]), 3));
+        geo.setAttribute('aHoloHue', new THREE.BufferAttribute(new Float32Array(hues.length ? hues : [0]), 1));
         HOLO.wires.geometry.dispose();
         HOLO.wires.geometry = geo;
         HOLO.nPen = nPen;
@@ -8018,6 +8051,8 @@
             if (HOLO.beamMat) {
               HOLO.beamMat.uniforms.uTime.value = tt;
               HOLO.beamMat.uniforms.uOp.value = holoOp * 0.9;
+              HOLO.beamMat.uniforms.uHue.value = HOLO.mat.uniforms.uHue.value;
+              HOLO.beamMat.uniforms.uSat.value = HOLO.mat.uniforms.uSat.value;
             }
             if (HOLO.ring) HOLO.ring.position.y = 1.5 + Math.sin(tt * 0.9) * 1.45;
           } else {
@@ -8682,7 +8717,6 @@
         console.warn('[选择页] 背景预建失败：', e && e.message);
       }
 
-      // 先跑渲染循环，选择页期间画面为空但不报错
       requestAnimationFrame(drawScene);
 
     })();
