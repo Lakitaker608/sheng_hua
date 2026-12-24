@@ -4849,13 +4849,6 @@
           renderer.render(scene, camera);
         }
 
-        // 本帧渲染完再切换开始页背景，方便抓帧淡入淡出
-        if (snapPending) {
-          const nextMode = snapPending;
-          snapPending = null;
-          commitPreviewSwap(nextMode);
-        }
-
         // 统计
         acc += dtRaw; frames++;
         if (acc > 0.4) {
@@ -8115,8 +8108,7 @@
         applyNightEnv();
       }
 
-      function setMode(m, opts) {
-        const keepPicker = !!(opts && opts.keepPicker);
+      function setMode(m) {
         mode = m;
         const isCity = (m === 'city');
         const isNature = (m === 'nature');
@@ -8195,12 +8187,8 @@
           sun.shadow.camera.updateProjectionMatrix();
         }
 
-        if (!keepPicker) {
-          const mp = document.getElementById('modepick');
-          if (mp) mp.classList.add('hide');
-          const bm = document.getElementById('b-mode');
-          if (bm) bm.textContent = isCity ? '切换：自然风' : '切换：城市风';
-        }
+        const bm = document.getElementById('b-mode');
+        if (bm) bm.textContent = '返回入口';
       }
 
       /* 按钮 */
@@ -8364,12 +8352,16 @@
       });
 
 
-      // 重绘
-      document.getElementById('b-night').addEventListener('click', e => {
-        nightOn = !nightOn;
+      // 夜景开关（按钮与 URL 入口共用）
+      function applyNightState(on) {
+        nightOn = !!on;
         penArch = null;
-        e.currentTarget.classList.toggle('on', nightOn);
+        const bn = document.getElementById('b-night');
+        if (bn) bn.classList.toggle('on', nightOn);
         console.info('[夜景] ' + (nightOn ? '开' : '关') + '（仅城市风生效）');
+      }
+      document.getElementById('b-night').addEventListener('click', () => {
+        applyNightState(!nightOn);
       });
 
       document.getElementById('b-build').addEventListener('click', () => {
@@ -8451,68 +8443,6 @@
         if (m !== 'city' && m !== 'nature') return;
         setMode(m);
       }
-
-      // 开始页背景：默认城市风，光标移到卡片上预览对应模式
-      let previewMode = 'city';
-
-      // 交叉淡化用，硬切会突兀
-      let snapCv = null, snapCtx = null, snapPending = null;
-
-      function ensureSnapLayer() {
-        if (snapCv || typeof document.createElement !== 'function' || !document.body) return snapCv;
-        snapCv = document.createElement('canvas');
-        snapCv.id = 'snap';
-        snapCv.style.cssText =
-          'position:fixed;inset:0;width:100vw;height:100vh;' +
-          'pointer-events:none;z-index:1;opacity:0;transition:opacity .46s ease';
-        document.body.appendChild(snapCv);
-        snapCtx = snapCv.getContext('2d');
-        return snapCv;
-      }
-
-      // 本帧渲染完后切换，下一帧再淡出
-      function commitPreviewSwap(m) {
-        try {
-          const cv = ensureSnapLayer();
-          if (!cv || !snapCtx || !cvs || !cvs.width) throw new Error('no snap layer');
-          snapCv.width = cvs.width;
-          snapCv.height = cvs.height;
-          snapCtx.drawImage(cvs, 0, 0);        // 抓当前帧作为遮罩
-          cv.style.transition = 'none';
-          cv.style.opacity = '1';              // 立刻盖住
-          void cv.offsetWidth;                 // 强制样式刷新
-          setMode(m, { keepPicker: true });    // 底下换成新场景
-          cv.style.transition = 'opacity .46s ease';
-          requestAnimationFrame(() => {
-            requestAnimationFrame(() => { cv.style.opacity = '0'; });  // 下一帧再开始淡出
-          });
-        } catch (e) {
-          // 抓帧失败就退回直接切换
-          try { setMode(m, { keepPicker: true }); } catch (e2) { /* 忽略 */ }
-        }
-      }
-
-      function previewTo(m) {
-        if (m !== 'city' && m !== 'nature') return;
-        if (previewMode === m) return;
-        const mp = document.getElementById('modepick');
-        if (!mp || mp.classList.contains('hide')) return;   // 已经进入场景就不再预览
-        previewMode = m;
-        // 不在当前帧直接切，交给渲染后的交叉淡化
-        snapPending = m;
-      }
-
-      document.querySelectorAll('.mp-card').forEach(btn => {
-        btn.addEventListener('click', () => enterMode(btn.dataset.mode));
-        btn.addEventListener('pointerenter', () => previewTo(btn.dataset.mode));
-      });
-
-      // 光标离开卡片区就回到城市风
-      const mpModesEl = document.querySelector('.mp-modes');
-      if (mpModesEl) {
-        mpModesEl.addEventListener('pointerleave', () => previewTo('city'));
-      }
-
 
       /* ================= 演示参数面板 ================= */
       (function initDemo() {
@@ -8690,32 +8620,25 @@
         };
       })();
 
-      window.addEventListener('keydown', e => {
-        const mp = document.getElementById('modepick');
-        if (!mp || mp.classList.contains('hide')) return;
-        if (e.key === '1') enterMode('city');
-        else if (e.key === '2') enterMode('nature');
-      });
-
-      // 返回选择页，当前画面留着当虚化底图
+      // 返回入口页（index.html：三张唱片卡）
       document.getElementById('b-mode').addEventListener('click', () => {
-        const mp = document.getElementById('modepick');
-        if (mp) mp.classList.remove('hide');
-        mode = null;
-        // 背景先统一成城市风
-        previewMode = 'city';
-        try { setMode('city', { keepPicker: true }); } catch (e) { /* 忽略 */ }
+        location.href = 'index.html';
       });
 
-      try {
-        // 预建两种场景，悬停切换时不用等模型加载
-        previewMode = 'nature';
-        setMode('nature', { keepPicker: true });
-        previewMode = 'city';
-        setMode('city', { keepPicker: true });
-      } catch (e) {
-        console.warn('[选择页] 背景预建失败：', e && e.message);
-      }
+      // ---- URL 入口：?mode=city-day | city-night | nature（入口页 index.html 三张唱片卡）----
+      // 旧的双卡选择页已移除：没有 mode 参数时默认进入城市白昼
+      (function enterFromUrl() {
+        const raw = new URLSearchParams(location.search).get('mode');
+        const v = (raw || 'city-day').toLowerCase().replace(/_/g, '-');
+        let m = 'city', night = false;
+        if (v === 'nature') m = 'nature';
+        else if (v === 'city-night' || v === 'night') { m = 'city'; night = true; }
+        else if (v === 'city' || v === 'city-day' || v === 'day') m = 'city';
+        else { console.warn('[入口] 未知 mode：' + raw + '，按 city-day 进入'); m = 'city'; }
+        if (night) applyNightState(true);
+        enterMode(m);
+        console.info('[入口] mode=' + v);
+      })();
 
       requestAnimationFrame(drawScene);
 
