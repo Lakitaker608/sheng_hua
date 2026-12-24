@@ -5291,9 +5291,9 @@
                  fade it further toward its own luminance and a snowy-air blue glaze. */
               float _wm = clamp( uMute, 0.0, 1.0 );
               float _wl = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
-              vec3 _calm = mix( diffuseColor.rgb, vec3( _wl ), 0.34 + 0.54 * _wm );
-              vec3 _snowAir = vec3( 0.66, 0.73, 0.81 );
-              diffuseColor.rgb = mix( _calm, _snowAir, _wm * 0.52 );
+              vec3 _calm = mix( diffuseColor.rgb, vec3( _wl ), 0.24 + 0.44 * _wm );
+              vec3 _snowAir = vec3( 0.58, 0.66, 0.75 );
+              diffuseColor.rgb = mix( _calm, _snowAir, _wm * 0.20 );
               float _line = uSnowTop + 0.10 - clamp( uSnow, 0.0, 1.0 ) * ( uSnowH + 0.10 );
               float _cover = smoothstep( _line - 0.08, _line + 0.08, vSnowY );
               _cover *= smoothstep( 0.30, 0.65, vSnowNy );
