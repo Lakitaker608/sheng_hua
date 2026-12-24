@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#fafaf7" />
+  <meta name="description" content="声 · 画 · 三维：三张会生长的唱片，三种可以走进去的声音风景。" />
+  <title>声 · 画 · 三维</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png" />
+  <link rel="apple-touch-icon" href="favicon-180.png" />
+  <link rel="stylesheet" href="entry.css" />
+</head>
+
+<body class="entry">
+  <div class="frame" aria-hidden="true"></div>
+
+  <div class="page">
+    <header class="masthead">
+      <a class="brand" href="./" aria-label="声 · 画 · 三维，回到入口">
+        <img class="brand-seal" src="favicon.svg" width="36" height="36" alt="" />
+        <span class="brand-words">
+          <span class="brand-cn">声 · 画 · 三维</span>
+          <span class="brand-en">Sonic Landscapes</span>
+        </span>
+      </a>
+      <p class="masthead-note">
+        <span class="note-cn">聆听练习</span>
+        <span class="note-rule" aria-hidden="true"></span>
+        <span>Vol. 01</span>
+      </p>
+    </header>
+
+    <h1 class="sr-only">声 · 画 · 三维 — 三种声音风景</h1>
+
+    <main class="stage" id="stage" role="region" aria-roledescription="唱片轮播" aria-label="三种声音风景">
+      <div class="track">
+
+        <!-- 01 · 城市风 / 白昼 -->
+        <a class="disc-link is-active" data-slide="0" href="arch-three.html?mode=city-day"
+          draggable="false" data-record-state="loading"
+          aria-label="进入城市风 · 白昼：白昼之城">
+          <div class="disc-copy">
+            <p class="disc-kicker">
+              <span class="disc-no">01</span>
+              <span class="disc-rule" aria-hidden="true"></span>
+              <span class="disc-cat">城市风 · 白昼</span>
+              <span class="disc-en">City / Daylight</span>
+            </p>
+            <h2 class="disc-title">白昼之城</h2>
+            <p class="disc-alt">A city waking in daylight</p>
+            <p class="disc-desc">晴光落满楼宇与街道，车流、树影与远方的天际线，在一圈圈的纹路里缓缓醒来。</p>
+            <ul class="disc-tags" aria-label="关键词">
+              <li>日光</li>
+              <li>街景</li>
+              <li>微缩城市</li>
+            </ul>
+            <span class="disc-cta">
+              <span class="cta-text">走进这片风景</span>
+              <span class="cta-arrow" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35"
+                  stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15" /><path d="M13 6l6 6-6 6" /></svg>
+              </span>
+            </span>
+          </div>
+          <div class="disc-art">
+            <canvas class="disc-canvas" aria-label="城市风白昼的立体唱片机">城市风白昼的立体唱片机</canvas>
+            <p class="disc-fallback" role="status">这张唱片机未能启动，仍可点击进入风景。</p>
+          </div>
+        </a>
+
+        <!-- 02 · 城市风 / 夜景 -->
+        <a class="disc-link is-after" data-slide="1" href="arch-three.html?mode=city-night"
+          draggable="false" data-record-state="loading" tabindex="-1" aria-hidden="true" inert
+          aria-label="进入城市风 · 夜景：霓虹之夜">
+          <div class="disc-copy">
+            <p class="disc-kicker">
+              <span class="disc-no">02</span>
+              <span class="disc-rule" aria-hidden="true"></span>
+              <span class="disc-cat">城市风 · 夜景</span>
+              <span class="disc-en">City / After Dark</span>
+            </p>
+            <h2 class="disc-title">霓虹之夜</h2>
+            <p class="disc-alt">A city electric after dark</p>
+            <p class="disc-desc">夜色沉下来，霓虹沿着街巷次第亮起。唱针转过一圈，灯火便漫成一座不夜城。</p>
+            <ul class="disc-tags" aria-label="关键词">
+              <li>霓虹</li>
+              <li>夜色</li>
+              <li>灯火</li>
+            </ul>
+            <span class="disc-cta">
+              <span class="cta-text">走进这片风景</span>
+              <span class="cta-arrow" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35"
+                  stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15" /><path d="M13 6l6 6-6 6" /></svg>
+              </span>
+            </span>
+          </div>
+          <div class="disc-art">
+            <canvas class="disc-canvas" aria-label="城市风夜景的立体唱片机">城市风夜景的立体唱片机</canvas>
+            <p class="disc-fallback" role="status">这张唱片机未能启动，仍可点击进入风景。</p>
+          </div>
+        </a>
+
+        <!-- 03 · 自然风 -->
+        <a class="disc-link is-after" data-slide="2" href="arch-three.html?mode=nature"
+          draggable="false" data-record-state="loading" tabindex="-1" aria-hidden="true" inert
+          aria-label="进入自然风：万物生长">
+          <div class="disc-copy">
+            <p class="disc-kicker">
+              <span class="disc-no">03</span>
+              <span class="disc-rule" aria-hidden="true"></span>
+              <span class="disc-cat">自然风 · 原野</span>
+              <span class="disc-en">Nature / In Bloom</span>
+            </p>
+            <h2 class="disc-title">万物生长</h2>
+            <p class="disc-alt">A wild world in bloom</p>
+            <p class="disc-desc">唱针落下，树木、花草与风从唱片上悄悄长出，一座会呼吸的原野在耳边缓缓展开。</p>
+            <ul class="disc-tags" aria-label="关键词">
+              <li>林野</li>
+              <li>繁花</li>
+              <li>微风</li>
+            </ul>
+            <span class="disc-cta">
+              <span class="cta-text">走进这片风景</span>
+              <span class="cta-arrow" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35"
+                  stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15" /><path d="M13 6l6 6-6 6" /></svg>
+              </span>
+            </span>
+          </div>
+          <div class="disc-art">
+            <canvas class="disc-canvas" aria-label="自然风的立体唱片机">自然风的立体唱片机</canvas>
+            <p class="disc-fallback" role="status">这张唱片机未能启动，仍可点击进入风景。</p>
+          </div>
+        </a>
+
+      </div>
+
+      <div class="record-loading" id="record-loading" aria-hidden="true">
+        <span class="loader-disc"></span>
+        <span class="loader-text">正在调校唱针…</span>
+      </div>
+    </main>
+
+    <footer class="colophon">
+      <nav class="pager" aria-label="选择唱片">
+        <button type="button" class="pager-item is-active" data-go="0" aria-current="true"
+          aria-label="第 1 张，共 3 张：白昼之城">
+          <span class="pager-index">01</span><span class="pager-label">白昼</span>
+        </button>
+        <button type="button" class="pager-item" data-go="1"
+          aria-label="第 2 张，共 3 张：霓虹之夜">
+          <span class="pager-index">02</span><span class="pager-label">霓虹</span>
+        </button>
+        <button type="button" class="pager-item" data-go="2"
+          aria-label="第 3 张，共 3 张：万物生长">
+          <span class="pager-index">03</span><span class="pager-label">原野</span>
+        </button>
+      </nav>
+
+      <p class="hints" aria-hidden="true">
+        <span class="hint">
+          <kbd>↑</kbd><kbd>↓</kbd>
+          <span>滚轮 / 拖动 / 方向键切换</span>
+        </span>
+        <span class="hint-sep" aria-hidden="true"></span>
+        <span class="hint">
+          <kbd>↵</kbd>
+          <span>进入风景</span>
+        </span>
+      </p>
+
+      <div class="nav-arrows">
+        <button type="button" class="nav-arrow nav-prev" aria-label="上一张唱片">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 12H5" /><path d="M11 6l-6 6 6 6" />
+          </svg>
+        </button>
+        <button type="button" class="nav-arrow nav-next" aria-label="下一张唱片">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 12h15" /><path d="M13 6l6 6-6 6" />
+          </svg>
+        </button>
+      </div>
+    </footer>
+  </div>
+
+  <p id="sr-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+
+  <noscript>
+    <style>.record-loading{display:none !important}</style>
+    <p class="noscript-note">启用 JavaScript 后，才能看到会转动的唱片机。</p>
+  </noscript>
+
+  <script type="importmap">
+{
+  "imports": {
+    "three": "./three/three.module.min.js",
+    "three/addons/": "./three/addons/"
+  }
+}
+  </script>
+
+  <script type="module" src="./entry-records.js"></script>
+  <script src="./entry-ui.js"></script>
+</body>
+
+</html>

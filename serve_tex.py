@@ -18,7 +18,8 @@ import sys
 import webbrowser
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ENTRY = next((f for f in ("arch-three.html", "arch-webgl.html")
+# 根地址优先进入入口页（唱片轮播）；入口页缺失时才回退到三维主页面。
+ENTRY = next((f for f in ("index.html", "arch-three.html", "arch-webgl.html")
               if os.path.isfile(os.path.join(HERE, f))), "arch-webgl.html")
 
 MIME_EXTRA = {

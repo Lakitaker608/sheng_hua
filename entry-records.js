@@ -3,7 +3,8 @@
    - 转盘、唱臂、沟槽黑胶来自原 player.js / pickup.js
    - 唱片上的微缩世界来自 world.js（自然风）与 city-world.js（白昼 / 夜景）
    - revealAt 仍按唱针扫过唱盘的方式让世界沿着唱片长出来
-   三张唱片各用一个小 canvas（各自 scene + camera + renderer），页面其它地方仍是日式极简排版。 */
+   三张唱片各自准备一个小 canvas（scene + camera + renderer）；入口页一次只展示一张，
+   只有当前展示的那张才逐帧渲染。 */
 import { T, PI, group, mesh, material, cyl, box } from './vinyl/geometry.js';
 import { pickup } from './vinyl/pickup.js';
 import { buildWorld as buildNatureWorld } from './vinyl/world.js';
@@ -92,7 +93,8 @@ async function makeRecord(def, idx) {
   if (!canvas) return null;
 
   const renderer = new T.WebGLRenderer({ canvas, antialias: true });
-  renderer.setPixelRatio(Math.min(1, window.devicePixelRatio || 1));
+  // 入口页的唱片是大画幅：允许 1.5x 像素比（上限）让唱臂和沟槽保持清晰，又不至于拖慢集成显卡。
+  renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
   renderer.outputColorSpace = T.SRGBColorSpace;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = .82;
@@ -173,37 +175,72 @@ async function makeRecord(def, idx) {
   return { renderer, scene, camera, rotor, arm, animate };
 }
 
-/* ---------- 建三张（并行加载），然后一起转 ---------- */
-const records = [];
-await Promise.all(DEFS.map(async (def, i) => {
+/* ---------- 三张并行准备；只有当前展示的那张才逐帧渲染 ---------- */
+const records = new Array(DEFS.length).fill(null);
+let finished = 0;
+
+function reportState(i, state) {
+  const card = cards[i];
+  if (card) card.dataset.recordState = state;   // loading -> ready / error（入口页的载入层听这个）
+  try {
+    window.dispatchEvent(new CustomEvent('records:state', {
+      detail: { index: i, state: state, done: finished, total: DEFS.length },
+    }));
+  } catch (e) { /* 旧浏览器忽略：只影响载入层的隐藏时机 */ }
+}
+
+const building = Promise.all(DEFS.map(async (def, i) => {
   try {
     const rec = await makeRecord(def, i);
     if (rec) records[i] = rec;
-  } catch (e) { console.warn('[入口唱片] 第 ' + (i + 1) + ' 张失败：', e && e.message); }
+    finished++;
+    reportState(i, rec ? 'ready' : 'error');
+  } catch (e) {
+    finished++;
+    reportState(i, 'error');
+    console.warn('[入口唱片] 第 ' + (i + 1) + ' 张失败：', e && e.message);
+  }
 }));
-const recs = records.filter(Boolean);
+
+function activeRecord() {
+  const active = cards.findIndex(card => card.classList.contains('is-active'));
+  return active >= 0 ? records[active] : null;
+}
 
 function draw(t) {
+  const rec = activeRecord();
+  if (!rec) return;
   const angle = angleAt(t);
-  for (const rec of recs) {
-    rec.rotor.rotation.y = angle;
-    rec.arm.rotation.x = -.072 * (1 - smooth(t / cueSeconds));
-    rec.animate(t, { angle, angleAt, rest: false });
-    rec.renderer.render(rec.scene, rec.camera);
-  }
+  rec.rotor.rotation.y = angle;
+  rec.arm.rotation.x = -.072 * (1 - smooth(t / cueSeconds));
+  rec.animate(t, { angle: angle, angleAt: angleAt, rest: false });
+  rec.renderer.render(rec.scene, rec.camera);
 }
 
-if (recs.length) {
-  const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (reduce) {
-    draw(score.duration * .72);   // 不动：给一张长好的静止画面
-  } else {
-    const t0 = performance.now();
-    const tick = now => {
-      const t = (((now - t0) / 1000) * .5) % score.duration;   // 与 vinyl 的 audio.playbackRate=.5 同速
-      draw(t);
-      requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
+const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+if (reduce) {
+  // 减少动效：给当前这张一张已经长好的静止画面；换页时 UI 派发 records:show 重绘。
+  let raf = 0;
+  function paintStill() {
+    cancelAnimationFrame(raf);
+    raf = 0;
+    if (activeRecord()) {
+      draw(score.duration * .72);
+    } else if (finished < DEFS.length) {
+      raf = requestAnimationFrame(paintStill);   // 还在准备：下一帧再看
+    }
   }
+  window.addEventListener('records:show', paintStill);
+  paintStill();
+} else {
+  const t0 = performance.now();
+  const tick = now => {
+    const t = (((now - t0) / 1000) * .5) % score.duration;   // 与 vinyl 的 audio.playbackRate=.5 同速
+    draw(t);
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
+
+await building;

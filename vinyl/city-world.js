@@ -4,7 +4,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
 const BASE = new URL('../assets/', import.meta.url).href;
 
-/* 唱片上的『霓虹都市』微缩世界（仓库 Quaternius Cyberpunk GLB 模型） */
+/* 唱片上的『霓虹都市』微缩世界（城市风 · 白昼 / 夜景共用；夜景把 Kenney 摩天楼染成霓虹） */
 export async function buildWorld({rotor, score, deckY, revealAt, scene, day}){
   const DAY = !!day;
   const R = 2.42, baseY = deckY + .015;
@@ -84,7 +84,21 @@ export async function buildWorld({rotor, score, deckY, revealAt, scene, day}){
     if (targetH > .3 && !DAY && file.indexOf('cyberpunk') < 0) {
       const neon = [0x35e6ff, 0xff2bd6, 0xffb347, 0x7a5cff];
       const k = Math.floor(Math.abs(x * 7 + z * 13)) % 4;
-      root.traverse(o => { if (o.isMesh && o.material && o.material.color) { o.material = o.material.clone(); o.material.color.multiplyScalar(.26); o.material.emissive = new T.Color(neon[k]); o.material.emissiveIntensity = .30; } });
+      root.traverse(o => {
+        if (!o.isMesh || !o.material || !o.material.color) return;
+        const mt = o.material.clone();
+        o.material = mt;
+        mt.color.multiplyScalar(.30);
+        mt.emissive = new T.Color(neon[k]);
+        if (mt.map) {
+          // 用自家贴图当发光贴图：窗格细节保留下来，整栋楼不会变成一块发光的纯色
+          mt.emissiveMap = mt.map;
+          mt.emissiveIntensity = .92;
+        } else {
+          mt.emissiveIntensity = .30;
+        }
+        mt.needsUpdate = true;
+      });
     }
     if (!DAY && file.indexOf('cyberpunk') >= 0) {
       // 夜景 · 赛博楼：底色压暗成暗色体块，模型自带的 glow 材质加大发光（每个 clone 用独立材质，别改到原型）
@@ -131,8 +145,24 @@ export async function buildWorld({rotor, score, deckY, revealAt, scene, day}){
   ]);
 
   /* ---- 一圈楼群（基底控制在唱片半径 2.42 内） ---- */
-  const ringFiles=Array(12).fill('cyberpunkbuildings/cyberpunk-building.glb');
-  const ringH=[1.55, 0.6, 0.58, 1.4, 0.54, 0.52, 0.5, 1.25, 0.5, 0.5, 0.48, 0.46];
+  // 原先这里引用 assets/cyberpunkbuildings/cyberpunk-building.glb，但仓库里从来没有这份素材，
+  // 导致「霓虹之夜」整张唱片构建失败（两个 preload 都 404）。改用仓库自带的 Kenney 摩天楼，
+  // 在夜间分支给它们套上霓虹发光贴图；只用细高的 skyscraper，前景（0-5）压矮，高大的放背面（6-11）。
+  const ringFiles = [
+    'kenney/commercial/building-skyscraper-a.glb',
+    'kenney/commercial/building-skyscraper-e.glb',
+    'kenney/commercial/building-skyscraper-b.glb',
+    'kenney/commercial/building-skyscraper-c.glb',
+    'kenney/commercial/building-skyscraper-a.glb',
+    'kenney/commercial/building-skyscraper-e.glb',
+    'kenney/commercial/building-skyscraper-b.glb',
+    'kenney/commercial/building-skyscraper-d.glb',
+    'kenney/commercial/building-skyscraper-a.glb',
+    'kenney/commercial/building-skyscraper-d.glb',
+    'kenney/commercial/building-skyscraper-c.glb',
+    'kenney/commercial/building-skyscraper-b.glb'
+  ];
+  const ringH = [.30, .17, .24, .18, .16, .21, .54, .86, .48, .96, .68, .56];
   const kite = new T.Group(); rotor.add(kite);
   const km = new T.MeshBasicMaterial({ color: 0xff6a3c, side: T.DoubleSide });
   const kp = new T.Mesh(new T.PlaneGeometry(.16, .16), km); kp.rotation.z = Math.PI / 4; kite.add(kp);
