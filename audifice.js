@@ -5263,12 +5263,14 @@
           uSnow: { value: 0 },
           uSnowTop: { value: (topY === undefined ? 2.2 : topY) },
           uSnowH: { value: Math.max(0.05, h === undefined ? 2.2 : h) },
+          uMute: { value: 0 },          // 冬季褪艳强度：跟 SEASON.winter 同步
         };
         mat.userData.snowUni = uni;
         mat.onBeforeCompile = (shader) => {
           shader.uniforms.uSnow = uni.uSnow;
           shader.uniforms.uSnowTop = uni.uSnowTop;
           shader.uniforms.uSnowH = uni.uSnowH;
+          shader.uniforms.uMute = uni.uMute;
           shader.vertexShader = shader.vertexShader
             .replace('#include <common>', '#include <common>\nvarying float vSnowY;\nvarying float vSnowNy;')
             .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -5282,9 +5284,16 @@
               vSnowNy = normalize( mat3( modelMatrix ) * objectNormal ).y;
             }`);
           shader.fragmentShader = shader.fragmentShader
-            .replace('#include <common>', '#include <common>\nuniform float uSnow;\nuniform float uSnowTop;\nuniform float uSnowH;\nvarying float vSnowY;\nvarying float vSnowNy;')
+            .replace('#include <common>', '#include <common>\nuniform float uSnow;\nuniform float uSnowTop;\nuniform float uSnowH;\nuniform float uMute;\nvarying float vSnowY;\nvarying float vSnowNy;')
             .replace('#include <color_fragment>', `#include <color_fragment>
             {
+              /* Calm the cottage palette year-round; in winter (uMute -> 1)
+                 fade it further toward its own luminance and a snowy-air blue glaze. */
+              float _wm = clamp( uMute, 0.0, 1.0 );
+              float _wl = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+              vec3 _calm = mix( diffuseColor.rgb, vec3( _wl ), 0.34 + 0.54 * _wm );
+              vec3 _snowAir = vec3( 0.66, 0.73, 0.81 );
+              diffuseColor.rgb = mix( _calm, _snowAir, _wm * 0.52 );
               float _line = uSnowTop + 0.10 - clamp( uSnow, 0.0, 1.0 ) * ( uSnowH + 0.10 );
               float _cover = smoothstep( _line - 0.08, _line + 0.08, vSnowY );
               _cover *= smoothstep( 0.30, 0.65, vSnowNy );
@@ -6524,7 +6533,7 @@
           const sw = SEASON.winter;
           for (let sk = 0; sk < SNOW_MATS.length; sk++) {
             const su = SNOW_MATS[sk].userData && SNOW_MATS[sk].userData.snowUni;
-            if (su) su.uSnow.value = sw;
+            if (su) { su.uSnow.value = sw; su.uMute.value = sw; }
           }
         }
 
