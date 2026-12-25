@@ -924,6 +924,26 @@
           (LIVE_TONE.bright - LIVE_TONE.weight - EMO_BIAS) * 2.2));
       }
 
+      // 欢快/激烈度 0~1：响度为主（与 HUD「激烈」阈值 .66 对齐）+ 快节奏辅助。
+      // auto 季节用它给「明亮·轻」的冬季候选打折：欢快歌不再误触下雪，清冷·轻照常入冬。
+      const CHEER_E0 = 0.40, CHEER_E1 = 0.66;
+      const CHEER_BPM0 = 112, CHEER_BPM1 = 140;
+      function cheerK() {
+        const e = Math.max(0, Math.min(1, (AVG.loud - CHEER_E0) / (CHEER_E1 - CHEER_E0)));
+        const bpm = 60 / Math.max(0.05, TEMPO.period);
+        const f = TEMPO.conf > 0.2
+          ? Math.max(0, Math.min(1, (bpm - CHEER_BPM0) / (CHEER_BPM1 - CHEER_BPM0))) : 0;
+        return Math.min(1, Math.max(0, Math.max(e, 0.8 * f)));
+      }
+      const CHEER_BLOOM = 0.80;   // cheer 阀门也挂 bloom：cheer=1 时 bloom ×(1+0.80)=×1.80（欢快 → 花更多）
+      function autoSeasonTargets() {
+        const uS = emotionU();
+        const tA = Math.max(0, Math.min(1, -uS * 1.3));
+        let tW = Math.max(0, Math.min(1, uS * 1.3));
+        tW *= (1 - cheerK());
+        return { tA, tW };
+      }
+
       // u=-1 为暗、重（琥珀），u=+1 为亮、轻（蓝紫）；|u| 控制饱和度，中心接近中性
       function emotionHS() {
         const u = emotionU();
@@ -2572,6 +2592,13 @@
       // 旱化时树冠转枯黄，只作用于叶材质
       const DRY_COLOR = new THREE.Color(0x7e682c);      // 枯黄
       const DRY_K = 0.80;                               // 最大混入比例
+      // 秋、冬两季的指标上限：都和旱化（0.64）同一个量级，避免冬季独大 / 秋季空转
+      const AUTUMN_COLOR = new THREE.Color(0xB5652A);   // 秋叶赭橙
+      const AUTUMN_K = 0.70;                            // 树冠向秋色混合的上限
+      const WINTER_VEG = 0.72;                          // 冬季植被覆白上限（原 0.85）
+      const WINTER_GROUND = 0.86;                       // 冬季雪地不透明度上限（原 0.96）
+      const WINTER_GRASS = 0.55;                        // 冬季草地提亮（原 0.75）
+      const WINTER_FALL = 0.85;                         // 冬季飘雪不透明度（原 0.92）
       // 仙人掌单独用一套旱化色，不跟草木一起变枯黄
       const CACTUS_DRY_COLOR = new THREE.Color(0x4FA85A);
       // 旱化时转枯黄的材质；树干和花朵不受影响
@@ -3254,6 +3281,7 @@
             }
             if (o.swing) { vegRecolor(p.mat); applyVegSway(p.mat, vegGeoHeight(p.geo)); vegSwayCount++; }
             parent.add(im);
+            if (o.flowerGate) FLOWER_GATE.push({ im: im, base: mats, count: count });
           }
           if (typeof o.onParts === 'function') o.onParts(parts);
           return true;
@@ -3721,6 +3749,7 @@
                   : (/^flower/.test(it.model) ? 0.55 : 0)),
               pine: /pine|cone/i.test(it.model),
               shedSeed: it.seed || 0,
+              flowerGate: /^flower/.test(it.model),
             }
           );
         }
@@ -5391,7 +5420,7 @@
         if (!snow) return;
         snowAmt += (amount - snowAmt) * (1 - Math.exp(-dt * 1.4));
         snow.visible = snowAmt > 0.02 && (mode === 'nature' || mode === 'city');
-        snow.material.opacity = snowAmt * 0.92;
+        snow.material.opacity = snowAmt * WINTER_FALL;
         if (!snow.visible) return;
         const pos = snow.geometry.attributes.position.array;
         const tsec = SEASON.time;
@@ -5559,9 +5588,10 @@
             let tW = 0;
             if (SEASON_MODE === 'winter') tW = 1;
             else if (SEASON_MODE !== 'off' && SEASON_MODE !== 'autumn') {
-              tW = Math.max(0, Math.min(1, emotionU() * 1.3));
+              tW = autoSeasonTargets().tW;
             }
             CITY_WINTER += (tW - CITY_WINTER) * (1 - Math.exp(-dt / 1.8));
+            const wDay = CITY_WINTER * Math.max(0, 1 - NIGHT.t);   // 雪只在白昼；夜城保持雨夜霓虹
 
             // 城市雨：重低音/暗音色时下雨（原 LIVE_TONE auto 保留）；四象限给下限；?cityrain= 最高优先
             const auto = (audioLive() && TONE.ready)
@@ -5571,7 +5601,8 @@
             const tgt = CITY_RAIN_FORCE >= 0 ? CITY_RAIN_FORCE : Math.max(auto, T.rain);
             CITY_WX.rain += (tgt - CITY_WX.rain) * (1 - Math.exp(-dt * 1.2));
             CITY_DAY.rain = CITY_WX.rain;
-            updateRain(dt, CITY_WX.rain * 0.85, 0.35 + 0.25 * CITY_WX.rain + CITY_DAY.wind * 0.30);
+            const cityRainVis = CITY_WX.rain * (1 - wDay);   // 白昼冬季：雨转雪
+            updateRain(dt, cityRainVis * 0.85, 0.35 + 0.25 * CITY_WX.rain + CITY_DAY.wind * 0.30);
             if (rain) {
               if (NIGHT.t > 0.05) {            // 雨夜：雨丝染一点霓虹
                 const hs = neonHSFor(0, NIGHT.time);
@@ -5584,27 +5615,26 @@
             VEG_U.time.value += dt;
             VEG_U.wind.value = 0.20 + CITY_DAY.wind * VEG_WIND_K;
             // 城市白天也会打雷（updateLightning 已放宽到 city）
-            updateLightning(dt, CITY_WX.rain);
+            updateLightning(dt, cityRainVis);
             // 雨天积水（与自然风共用同一片水洼网格）
             buildPuddles();
             if (puddles) {
-              puddles.visible = CITY_WX.rain > 0.02;
-              if (puddles.material) puddles.material.opacity = CITY_WX.rain * 0.70;
+              puddles.visible = cityRainVis > 0.02;
+              if (puddles.material) puddles.material.opacity = cityRainVis * 0.70;
             }
             // ---- 白昼城市覆雪：只在白昼（夜城霓虹保持原样）----
             SEASON.time += dt;                       // 飘雪相位用
-            const wDay = CITY_WINTER * Math.max(0, 1 - NIGHT.t);
             CITY_SNOW_U.value = wDay;
             buildSnow();
-            updateSnow(dt, wDay, CITY_DAY.wind);
+            updateSnow(dt, wDay * (0.45 + 0.55 * CITY_WX.rain), CITY_DAY.wind);
             buildCitySnowGround();
             if (citySnowGround) {
-              const op = Math.min(1, wDay * 1.15);
+              const op = Math.min(1, wDay);
               citySnowGround.visible = op > 0.01;
-              citySnowGround.material.opacity = op * 0.96;
+              citySnowGround.material.opacity = op * WINTER_GROUND;
             }
             // 城市行道树/公园树冠雪白（与自然风同一颜色逻辑；雪停时 copy 回 __vegTint）
-            const snowTint = Math.min(0.85, wDay * 0.85);
+            const snowTint = Math.min(WINTER_VEG, wDay * WINTER_VEG);
             for (let vi = 0; vi < VEG_TINT_MATS.length; vi++) {
               const mm = VEG_TINT_MATS[vi];
               if (!mm || !mm.color || !mm.__vegTint) continue;
@@ -5655,35 +5685,35 @@
         if (SEASON_MODE === 'autumn') { tA = 1; }
         else if (SEASON_MODE === 'winter') { tW = 1; }
         else if (SEASON_MODE !== 'off') {
-          const uS = emotionU();
-          tA = Math.max(0, Math.min(1, -uS * 1.3));
-          tW = Math.max(0, Math.min(1, uS * 1.3));
+          const st = autoSeasonTargets();
+          tA = st.tA; tW = st.tW;
         }
         const kS = 1 - Math.exp(-dt / 1.8);
         SEASON.autumn += (tA - SEASON.autumn) * kS;
         SEASON.winter += (tW - SEASON.winter) * kS;
 
         buildSnow();
-        updateSnow(dt, SEASON.winter, WX.wind);
+        // 冬季降水：雨转雪。飘雪量 = 季节强度 ×（常雪 0.45 + 雨势 0.55）
+        updateSnow(dt, wxClamp(SEASON.winter * (0.45 + 0.55 * WX.rain)), WX.wind);
 
         // 雪地贴图渐入
         if (snowGround) {
-          const op = Math.min(1, SEASON.winter * 1.15);
+          const op = Math.min(1, SEASON.winter);
           snowGround.visible = op > 0.01;
-          snowGround.material.opacity = op * 0.96;
+          snowGround.material.opacity = op * WINTER_GROUND;
         }
 
         // 植被颜色统一由 updateBiome 写入，避免雪白和旱黄互相覆盖
 
-        // 雨越大地面越湿
-        WX.wet += (WX.rain - WX.wet) * (1 - Math.exp(-dt / 2.2));
+        // 雨越大地面越湿（冬季降水是雪，不再把地面打湿）
+        WX.wet += (WX.rain * (1 - SEASON.winter) - WX.wet) * (1 - Math.exp(-dt / 2.2));
         const gm = ensureGrassMat();
         if (gm) {
           if (gm.roughness !== undefined) gm.roughness = 1 - 0.62 * WX.wet;
           if (gm.metalness !== undefined) gm.metalness = 0.0;
           if (gm.color && gm.color.setRGB) {
             // 湿了变暗，下雪变亮，两者叠加
-            const sw = SEASON.winter * 0.75;
+            const sw = SEASON.winter * WINTER_GRASS;
             gm.color.setRGB(
               (1 - 0.20 * WX.wet) * (1 + 0.55 * sw),
               (1 - 0.18 * WX.wet) * (1 + 0.57 * sw),
@@ -5696,7 +5726,7 @@
           if (puddles.material) puddles.material.opacity = WX.wet * 0.78 * (1 - 0.6 * aridP);
         }
 
-        updateRain(dt, WX.rain, WX.wind);
+        updateRain(dt, WX.rain * (1 - SEASON.winter), WX.wind);
         updateLightning(dt, WX.rain);
 
         // 植被摆动：平时轻，暴雨时明显
@@ -5727,7 +5757,8 @@
       function biomeTargets() {
         const b = TONE.bright, t = TONE.tonal, w = TONE.weight;
         const arid = Math.max(0, Math.min(1, 0.65 * w + 0.45 * (1 - b) - 0.30));
-        const bloom = Math.max(0, Math.min(1, 0.60 * b + 0.55 * t - 0.22));
+        const cheer = cheerK();                       // 0~1，欢快 / 激烈 / 快
+        const bloom = Math.max(0, Math.min(1, 0.60 * b + 0.55 * t - 0.22)) * (1 + CHEER_BLOOM * cheer);
         return { arid, bloom };
       }
 
@@ -5884,6 +5915,9 @@
       const _bp = new THREE.Vector3();
       // 旱化间苗：instanceModel 建的树和草实例，按阈值隐藏
       const ARID_SHED = [];
+      // 静态野花（NATURE_VEG 里 flower_* 的实例）：冬季藏花、秋季收 40%，和动态花期同一梯度
+      const FLOWER_GATE = [];
+      let flowerShowLast = -1;
       // 非实例化的公园松树
       const PINE_OBJS = [];
       // 针叶树旱化：arid × dryveg 线性增加，超过阈值直接全清
@@ -6543,22 +6577,24 @@
           vegDryT += dt;
           if (vegDryT > 2.0 || VEG_DRY_MATS.length === 0) { vegDryT = 0; collectDryMats(); }
           const dryK = Math.min(1, aridEff * DRY_K * DRY_VEG);
-          const wK = Math.min(1, SEASON.winter * 0.85);
+          const autumnK = Math.min(1, SEASON.autumn * AUTUMN_K);
+          const wK = Math.min(1, SEASON.winter * WINTER_VEG);
           const list = VEG_DRY_MATS.length ? VEG_DRY_MATS : VEG_TINT_MATS;
           for (let vi = 0; vi < list.length; vi++) {
             const mm = list[vi];
             if (!mm || !mm.color || !mm.__vegTint) continue;
             mm.color.copy(mm.__vegTint);
             if (dryK > 0.002) mm.color.lerp(mm.__cactus ? CACTUS_DRY_COLOR : DRY_COLOR, dryK);
+            if (autumnK > 0.002) mm.color.lerp(AUTUMN_COLOR, autumnK);
             if (wK > 0.002) mm.color.lerp(SNOW_WHITE, wK);
           }
-          // 有贴图的装饰树（村庄 tree-large / tree-small）：同一 dryK / winter 走 shader 枯化 + 覆雪
+          // 有贴图的装饰树（村庄 tree-large / tree-small）：同一 dryK / autumn / winter 走 shader 枯化或染秋 + 覆雪
           for (let ti = 0; ti < TREE_SEASON_MATS.length; ti++) {
             const tu = TREE_SEASON_MATS[ti] && TREE_SEASON_MATS[ti].userData && TREE_SEASON_MATS[ti].userData.seasonUni;
-            if (tu) { tu.uDry.value = dryK; tu.uSnow.value = SEASON.winter; }
+            if (tu) { tu.uDry.value = Math.max(dryK, autumnK * 0.85); tu.uSnow.value = SEASON.winter; }
           }
           // 给 restoreVegTint 判断是否需要还原
-          SEASON.applied = Math.max(dryK, wK);
+          SEASON.applied = Math.max(dryK, wK, autumnK);
           vegTintDirty = true;
           if (!vegDryLogged && dryK > 0.02) {
             vegDryLogged = true;
@@ -6571,7 +6607,8 @@
         // 冬季：花期精确归零（?bloom= / ?vedbg= 强制也会归零）；枯草（arid）保留，仙人掌不出现
         const bloomW = Math.max(0, 1 - SEASON.winter);
         const bloomWet = BIOME_WX ? (1 + 0.15 * wetK) : 1;
-        const bloomAmt = Math.min(1, BIO.bloom * bloomW * bloomWet) * (1 - 0.65 * BIO.arid);
+        const autumnBloom = 1 - 0.60 * SEASON.autumn;      // 秋季花期收 60%，和冬季归零同一梯度
+        const bloomAmt = Math.min(1, BIO.bloom * bloomW * bloomWet) * (1 - 0.65 * BIO.arid) * autumnBloom;
         const winterK = Math.max(0, 1 - SEASON.winter);
         for (let si = 0; si < SCATTERS.length; si++) {
           const sd = SCATTERS[si];
@@ -6591,6 +6628,28 @@
         updateAnimals(dt, bloomAmt);
         // 旱化间苗
         updateAridShed(BIO.arid, DRY_VEG);
+
+        // 静态野花（NATURE_VEG 的 flower_*）也跟季节走：冬季藏花、秋季收 40%
+        if (FLOWER_GATE.length) {
+          const fshow = Math.max(0, 1 - SEASON.winter) * (1 - 0.60 * SEASON.autumn);
+          if (Math.abs(fshow - flowerShowLast) > 0.01) {
+            flowerShowLast = fshow;
+            const _fm = new THREE.Matrix4(), _fv = new THREE.Vector3(fshow, fshow, fshow);
+            for (let fi = 0; fi < FLOWER_GATE.length; fi++) {
+              const fg = FLOWER_GATE[fi];
+              let sh = null;
+              for (let si2 = 0; si2 < ARID_SHED.length; si2++) {
+                if (ARID_SHED[si2].im === fg.im) { sh = ARID_SHED[si2]; break; }
+              }
+              for (let i = 0; i < fg.count; i++) {
+                if (sh && sh.hid[i]) _fm.makeScale(0, 0, 0);
+                else _fm.copy(fg.base[i]).scale(_fv);
+                fg.im.setMatrixAt(i, _fm);
+              }
+              fg.im.instanceMatrix.needsUpdate = true;
+            }
+          }
+        }
       }
 
       // 城市夜景：建筑自发光和霓虹随情绪变化
@@ -8540,7 +8599,7 @@
           if (!st) return;
           const u = emotionU();
           let t = 'BIO bloom ' + (BIO.bloom || 0).toFixed(2) + ' · arid ' + (BIO.arid || 0).toFixed(2) +
-            ' · 冬 ' + (SEASON.winter || 0).toFixed(2) + ' · 情绪 u ' + u.toFixed(2);
+            ' · 秋 ' + (SEASON.autumn || 0).toFixed(2) + ' · 冬 ' + (SEASON.winter || 0).toFixed(2) + ' · 情绪 u ' + u.toFixed(2) + ' · 欢快 ' + cheerK().toFixed(2);
           if (mode !== 'nature') t += '\n自然风群系参数需切到自然风才可见';
           else if (SEASON.winter > 0.02 && BLOOM_FORCE >= 0) t += '\n冬季 bloom 恒为 0（雪季）';
           t += '\n天气·城市 ' + CITY_DAY.kind + ' · 雨 ' + ((CITY_WX.rain || 0) * 100 | 0) +
@@ -8586,8 +8645,8 @@
         // 一键预设
         const onPreset = (id, fn) => { const b = el(id); if (b) b.addEventListener('click', () => { fn(); changed(); }); };
         onPreset('d-preset-spring', () => { BLOOM_FORCE = 1; ARID_FORCE = 0; SEASON_MODE = 'off'; });
-        onPreset('d-preset-autumn', () => { SEASON_MODE = 'autumn'; });
-        onPreset('d-preset-winter', () => { SEASON_MODE = 'winter'; });
+        onPreset('d-preset-autumn', () => { SEASON_MODE = 'autumn'; BLOOM_FORCE = -1; ARID_FORCE = -1; });
+        onPreset('d-preset-winter', () => { SEASON_MODE = 'winter'; BLOOM_FORCE = -1; ARID_FORCE = -1; });
         onPreset('d-preset-citywinter', () => { SEASON_MODE = 'winter'; CITY_WX_FORCE = 'clear'; });
         onPreset('d-preset-arid', () => { ARID_FORCE = 1; BLOOM_FORCE = 0; SEASON_MODE = 'off'; });
         onPreset('d-preset-reset', () => {
@@ -8622,6 +8681,7 @@
             ' season=' + SEASON_MODE +
             ' | BIO bloom=' + (BIO.bloom || 0).toFixed(2) + ' arid=' + (BIO.arid || 0).toFixed(2) +
             ' winter=' + (SEASON.winter || 0).toFixed(2) + ' autumn=' + (SEASON.autumn || 0).toFixed(2) +
+            ' cheer=' + cheerK().toFixed(2) +
             ' | PENG=' + PENG + ' BAR_FX=' + BAR_FX + ' NIGHT_GND=' + NIGHT_GND +
             ' NEON_PULSE=' + NEON_PULSE + ' | DRY_VEG=' + DRY_VEG + ' BIOME_WX=' + BIOME_WX +
             ' CITY_RAIN_FORCE=' + CITY_RAIN_FORCE + ' CITY_WX_FORCE=' + CITY_WX_FORCE +
