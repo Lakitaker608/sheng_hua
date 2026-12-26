@@ -882,6 +882,7 @@
         traverseDayCity(o => {
           if (o.isMesh && o.userData && o.userData.baseMat) o.material = o.userData.baseMat;
         });
+        for (const p of NATURE_PENS) if (p) p.tinted = false;
       }
 
       function updateTone(dt) {
@@ -921,26 +922,6 @@
       function emotionU() {
         return Math.max(-1, Math.min(1,
           (LIVE_TONE.bright - LIVE_TONE.weight - EMO_BIAS) * 2.2));
-      }
-
-      // 欢快/激烈度 0~1：响度为主（与 HUD「激烈」阈值 .66 对齐）+ 快节奏辅助。
-      // auto 季节用它给「明亮·轻」的冬季候选打折：欢快歌不再误触下雪，清冷·轻照常入冬。
-      const CHEER_E0 = 0.40, CHEER_E1 = 0.66;
-      const CHEER_BPM0 = 112, CHEER_BPM1 = 140;
-      function cheerK() {
-        const e = Math.max(0, Math.min(1, (AVG.loud - CHEER_E0) / (CHEER_E1 - CHEER_E0)));
-        const bpm = 60 / Math.max(0.05, TEMPO.period);
-        const f = TEMPO.conf > 0.2
-          ? Math.max(0, Math.min(1, (bpm - CHEER_BPM0) / (CHEER_BPM1 - CHEER_BPM0))) : 0;
-        return Math.min(1, Math.max(0, Math.max(e, 0.8 * f)));
-      }
-      const CHEER_BLOOM = 0.80;   // cheer 阀门也挂 bloom：cheer=1 时 bloom ×(1+0.80)=×1.80（欢快 → 花更多）
-      function autoSeasonTargets() {
-        const uS = emotionU();
-        const tA = Math.max(0, Math.min(1, -uS * 1.3));
-        let tW = Math.max(0, Math.min(1, uS * 1.3));
-        tW *= (1 - cheerK());
-        return { tA, tW };
       }
 
       // u=-1 为暗、重（琥珀），u=+1 为亮、轻（蓝紫）；|u| 控制饱和度，中心接近中性
@@ -1014,6 +995,55 @@
           ENV_ROAD_MATS.push(m);
         });
         return ENV_ROAD_MATS;
+      }
+
+      /* ==== 城市白昼 · 情绪天空（只影响白昼城市，由 LIVE_TONE 驱动） ==== */
+      const SKY_MOOD = {
+        topCalm: new THREE.Color(0x4a9fe6), horCalm: new THREE.Color(0xdcf3f4),
+        topSad: new THREE.Color(0x586c80), horSad: new THREE.Color(0xa3b2bd),
+        topJoy: new THREE.Color(0xf3b25a), horJoy: new THREE.Color(0xffb59c),
+        sunWarm: new THREE.Color(0xffd08a), sunCool: new THREE.Color(0xb9c8d6),
+        _top: new THREE.Color(), _hor: new THREE.Color()
+      };
+      const skyMoodDome = (function () {
+        const geo = new THREE.SphereGeometry(180, 32, 20);
+        const n = geo.attributes.position.count;
+        geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+        const mat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false, toneMapped: false });
+        const m = new THREE.Mesh(geo, mat);
+        m.frustumCulled = false; m.renderOrder = -1000; m.visible = false;
+        m.name = 'emotion-sky';
+        scene.add(m);
+        return m;
+      })();
+      const _skyY = (function () {
+        const pa = skyMoodDome.geometry.attributes.position, a = new Float32Array(pa.count);
+        for (let i = 0; i < pa.count; i++) a[i] = pa.getY(i) / 180;
+        return a;
+      })();
+      function applyEmotionSky() {
+        if (mode !== 'city' || NIGHT.t > .5) { skyMoodDome.visible = false; return; }
+        skyMoodDome.visible = true;
+        const u = emotionU();
+        const sad = Math.max(0, -u), joy = Math.max(0, u);
+        const top = SKY_MOOD._top.copy(SKY_MOOD.topCalm).lerp(SKY_MOOD.topSad, sad).lerp(SKY_MOOD.topJoy, joy);
+        const hor = SKY_MOOD._hor.copy(SKY_MOOD.horCalm).lerp(SKY_MOOD.horSad, sad).lerp(SKY_MOOD.horJoy, joy);
+        const attr = skyMoodDome.geometry.attributes.color;
+        for (let i = 0; i < attr.count; i++) {
+          const y = _skyY[i];
+          if (y >= 0) { const k = Math.pow(y, .55); attr.setXYZ(i, hor.r + (top.r - hor.r) * k, hor.g + (top.g - hor.g) * k, hor.b + (top.b - hor.b) * k); }
+          else { attr.setXYZ(i, hor.r * .82, hor.g * .82, hor.b * .82); }
+        }
+        attr.needsUpdate = true;
+        if (scene.fog) {
+          scene.fog.near *= (1 - .55 * sad);
+          scene.fog.far *= (1 - .45 * sad);
+          scene.fog.color.lerp(SKY_MOOD.horSad, sad * .45);
+        }
+        if (sun) {
+          sun.color.lerp(SKY_MOOD.sunCool, sad * .55).lerp(SKY_MOOD.sunWarm, joy * .55);
+          sun.intensity *= (1 - .35 * sad) * (1 + .10 * joy);
+        }
       }
 
       function applyEnvTone() {
@@ -1478,6 +1508,7 @@
       const LAYER_MAX = 40;          // 单栋最多层数（防止极高楼层数爆炸）
 
       const CITY_CELL_HALF = 0.78;
+      const NATURE_CELL_HALF = 0.72;
 
       // 水平裁剪面，按层显示几何（保留 y 以下部分）
       function attachLayerClip(m, outMats) {
@@ -1728,7 +1759,7 @@
       // 调试：__nature() 输出当前参数、被拒绝的参数和植被改色统计
       function auditVegColor() {
         let total = 0, missing = 0, metallic = 0, rough = 0;
-        const groups = [natureGroup, natureBgGroup];
+        const groups = [natureGroup, natureBgGroup, naturePenGroup];
         for (let gi = 0; gi < groups.length; gi++) {
           const g = groups[gi];
           if (!g || !g.traverse) continue;
@@ -1797,11 +1828,19 @@
         for (let i = 0; i < PINE_OBJS.length; i++) {
           if (PINE_OBJS[i].obj && PINE_OBJS[i].obj.visible) pv++;
         }
+        const pens = [];
+        for (let i = 0; i < NATURE_PENS.length; i++) {
+          const p = NATURE_PENS[i];
+          if (p && p.pine) {
+            pens.push(i + ':vis=' + p.wrap.visible + ':thr=' + p.pineThr.toFixed(2));
+          }
+        }
         console.info('[pine] arid=' + BIO.arid.toFixed(2) + ' dryveg=' + DRY_VEG.toFixed(2) +
           ' cut=' + pineCutValue(BIO.arid, DRY_VEG).toFixed(2) +
           ' shedEntries=' + sh + ' pineEntries=' + shp +
           ' pineInst=' + totP + ' hidden=' + hidP +
-          ' clonePines=' + PINE_OBJS.length + ' cloneVisible=' + pv);
+          ' clonePines=' + PINE_OBJS.length + ' cloneVisible=' + pv +
+          ' penPines=[' + pens.join(' ') + ']');
       }
       globalThis.__pine = __pine;
 
@@ -2440,6 +2479,10 @@
         }
       }
 
+      // 自然风绘制区整体放大 24%，?penbig 可调
+      const NATURE_PEN_BOOST = PEN_BOOST; // ?penbig 默认 1.24
+      // 绘制区的房屋额外放大 1.5 倍
+      const NATURE_HOUSE_SCALE = 1.5;
 
       function rebuildPens() {
         const bH = easeBar(buildT, 0.10, 0.52);
@@ -2471,11 +2514,13 @@
           const h0 = slot.h * kQ * qH * SH.h * (0.35 + 0.65 * bH);
           const w0 = slot.w * kQ * qW * SH.w;
 
-          const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, w0 / 2, CITY_CELL_HALF);
-          const sxzT = Math.max(0.001, (w0 * fit.hFactor) / p.rawW);
+          // 自然风整体等比放大；fitToCanvas 会再缩回画布内
+          const penBoost = (mode === 'nature') ? NATURE_PEN_BOOST : 1;
+          const fit = fitToCanvas(slot.x * kPos, slot.z * kPos, (w0 * penBoost) / 2, CITY_CELL_HALF);
+          const sxzT = Math.max(0.001, (w0 * penBoost * fit.hFactor) / p.rawW);
 
           const syT = p.nightPen ? sxzT
-            : Math.max(0.001, (h0 * fit.vBoost) / p.rawH);
+            : Math.max(0.001, (h0 * penBoost * fit.vBoost) / p.rawH);
           // 尺寸渐变都从这里过渡
           smoothPenScale(p, sxzT, syT, drawDt);
           const sxz = p.sxzCur;
@@ -2576,13 +2621,6 @@
       // 旱化时树冠转枯黄，只作用于叶材质
       const DRY_COLOR = new THREE.Color(0x7e682c);      // 枯黄
       const DRY_K = 0.80;                               // 最大混入比例
-      // 秋、冬两季的指标上限：都和旱化（0.64）同一个量级，避免冬季独大 / 秋季空转
-      const AUTUMN_COLOR = new THREE.Color(0xB5652A);   // 秋叶赭橙
-      const AUTUMN_K = 0.70;                            // 树冠向秋色混合的上限
-      const WINTER_VEG = 0.72;                          // 冬季植被覆白上限（原 0.85）
-      const WINTER_GROUND = 0.86;                       // 冬季雪地不透明度上限（原 0.96）
-      const WINTER_GRASS = 0.55;                        // 冬季草地提亮（原 0.75）
-      const WINTER_FALL = 0.85;                         // 冬季飘雪不透明度（原 0.92）
       // 仙人掌单独用一套旱化色，不跟草木一起变枯黄
       const CACTUS_DRY_COLOR = new THREE.Color(0x4FA85A);
       // 旱化时转枯黄的材质；树干和花朵不受影响
@@ -3170,12 +3208,45 @@
 
       let drawDt = 0.016;
 
+      const naturePenGroup = new THREE.Group();
+      naturePenGroup.visible = false;
+      root.add(naturePenGroup);
 
       // 自然风远景
       const natureBgGroup = new THREE.Group();
       natureBgGroup.visible = false;
       root.add(natureBgGroup);
 
+      const NATURE_PEN_TREES = [
+        'tree_default', 'tree_oak', 'tree_tall', 'tree_fat', 'tree_thin',
+        'tree_detailed', 'tree_blocks', 'tree_cone', 'tree_simple',
+        // 红叶树变体
+        'tree_oak_fall', 'tree_tall_fall',
+      ];
+      // 绘制区用的郊区房舍
+      const NATURE_PEN_HOUSES = [
+        'building-type-a', 'building-type-c', 'building-type-e', 'building-type-g',
+        'building-type-h', 'building-type-i', 'building-type-l', 'building-type-o',
+        'building-type-p', 'building-type-q', 'building-type-r', 'building-type-u',
+      ];
+      // base 是期望世界高度，房子约 0.58、树约 1.75
+      const NATURE_PEN_SLOTS = [
+        // 后排三栋房
+        { x: -1.49, z: -1.37, s: 1.00, base: 0.58, kind: 'house', seed: 1.1 },
+        { x: 0.00, z: -1.37, s: 1.06, base: 0.58, kind: 'house', seed: 6.1 },
+        { x: 1.49, z: -1.37, s: 1.00, base: 0.58, kind: 'house', seed: 2.3 },
+        // 前排四棵树
+        { x: -1.43, z: 1.01, s: 1.05, base: 2.05, kind: 'tree', seed: 3.7 },
+        { x: 1.43, z: 1.07, s: 1.00, base: 2.05, kind: 'tree', seed: 4.9 },
+        { x: 0.00, z: 0.18, s: 0.95, base: 2.00, kind: 'tree', seed: 7.3 },
+        { x: -0.54, z: 1.46, s: 0.82, base: 1.90, kind: 'tree', seed: 8.9 },
+        // 响度更高时才出现的补位树
+        { x: 1.62, z: 1.52, s: 0.88, base: 1.90, kind: 'tree', seed: 10.1 },
+        { x: -1.82, z: 0.34, s: 0.84, base: 1.85, kind: 'tree', seed: 11.3 },
+        { x: 1.82, z: 0.34, s: 0.84, base: 1.85, kind: 'tree', seed: 12.5 },
+        { x: 0.62, z: 1.62, s: 0.76, base: 1.78, kind: 'tree', seed: 13.7 },
+      ];
+      const NATURE_PENS = [];
       let natureReady = false;
 
       // Nature Kit 的树有多个 primitive，GLTFLoader 会拆成多个 Mesh，按材质分别实例化
@@ -3232,7 +3303,6 @@
             }
             if (o.swing) { vegRecolor(p.mat); applyVegSway(p.mat, vegGeoHeight(p.geo)); vegSwayCount++; }
             parent.add(im);
-            if (o.flowerGate) FLOWER_GATE.push({ im: im, base: mats, count: count });
           }
           if (typeof o.onParts === 'function') o.onParts(parts);
           return true;
@@ -3246,6 +3316,43 @@
 
 
 
+        // 绘制槽位：郊区房舍和树
+        loadColormaps().then(() => NATURE_PEN_SLOTS.forEach((slot, i) => {
+          const isHouse = (slot.kind === 'house');
+          const pool = isHouse ? NATURE_PEN_HOUSES : NATURE_PEN_TREES;
+          const name = pool[(i * 3 + Math.floor(h1(slot.seed * 2.1) * 4)) % pool.length];
+          loader.loadAsync((isHouse ? KN_SUB : KN_NAT) + name + '.glb').then(g => {
+            const m = g.scene;
+            const bb = new THREE.Box3().setFromObject(m);
+            const rawH = Math.max(0.01, bb.max.y - bb.min.y);
+            const rawW = Math.max(0.01, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
+            m.position.y = -bb.min.y;
+            // 住宅用配色变体，树保持原色
+            const variant = isHouse ? COLORMAPS.sub[i % 3] : null;
+            if (variant) {
+              m.traverse(o => {
+                if (o.isMesh && o.material && o.material.map) {
+                  o.material = o.material.clone();
+                  o.material.map = variant;
+                }
+              });
+            }
+            m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+            const mats = [];
+            const clipPlane = attachLayerClip(m, mats);
+            // 绘制区房屋：注入冬季屋顶积雪 shader（雪线顶部每帧由 rebuildNaturePens 更新）
+            if (isHouse) { for (let mi = 0; mi < mats.length; mi++) addSnowShader(mats[mi], rawH, rawH); }
+            // 树随风摆动，房屋不摆；要放在 attachLayerClip 之后，因为它会克隆材质
+            if (!isHouse) m.traverse(o => { if (o.isMesh) { vegRecolor(o.material); vegSwayMesh(o); } });
+            const wrap = new THREE.Group();
+            wrap.position.set(slot.x, 0, slot.z);
+            wrap.add(m);
+            naturePenGroup.add(wrap);
+            NATURE_PENS[i] = { wrap, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false,
+              pine: !isHouse && /pine|cone/i.test(name), pineThr: h1(i * 1.9 + 0.4) };
+          }).catch(e => console.warn('[自然] ' + name, e && e.message));
+        }));
+
         // 远景：森林、山峰和近景点缀
         buildNatureBackdrop(loader);
 
@@ -3255,7 +3362,7 @@
         // 郊区村庄
         buildSuburbanVillages(loader);
 
-        console.info('[自然] 草地材质就绪（中央 pen 绘制区已移除，改为全场生长）');
+        console.info('[自然] 草地材质 + ' + NATURE_PEN_SLOTS.length + ' 个绘制槽位');
       }
 
       // 自然风远景：三圈森林、两圈山峰和近景点缀，全部实例化或克隆
@@ -3341,16 +3448,6 @@
       const VILLAGE_HOUSE_U = [-4.5, -1.5, 1.5, 4.5];                 // 房屋位置
       const VILLAGE_FENCE_U = [-3.0, 0, 3.0];                          // 围栏位置
       const VILLAGE_TREE_UV = [[-6.8, 2.0], [-6.8, -2.0], [6.8, 2.0], [6.8, -2.0]];
-
-      // 郊区村庄避让区：植被与音频树的随机散布共用
-      function inVillageZone(x, z) {
-        for (let vi = 0; vi < VILLAGES.length; vi++) {
-          const V = VILLAGES[vi];
-          const vx = V.R * Math.sin(V.a), vz = V.R * Math.cos(V.a);
-          if (Math.sqrt((x - vx) * (x - vx) + (z - vz) * (z - vz)) < 12.75) return true;
-        }
-        return false;
-      }
 
       function buildSuburbanVillages(loader) {
         const Y = new THREE.Vector3(0, 1, 0);
@@ -3546,7 +3643,15 @@
 
       function natureVegetation(loader) {
         const Y = new THREE.Vector3(0, 1, 0);
-        // 郊区村庄在半径 13~34，植被要避开（inVillageZone 提到模块级，音频树共用）
+        // 郊区村庄在半径 13~34，植被要避开
+        const inVillageZone = (x, z) => {
+          for (let vi = 0; vi < VILLAGES.length; vi++) {
+            const V = VILLAGES[vi];
+            const vx = V.R * Math.sin(V.a), vz = V.R * Math.cos(V.a);
+            if (Math.sqrt((x - vx) * (x - vx) + (z - vz) * (z - vz)) < 12.75) return true;
+          }
+          return false;
+        };
         // 森林布局：几片不规则的树丛，中间留空地
         const makeForestPoints = (count, seed, rMin, rMax, patchR, perGrove) => {
           const pts = [];
@@ -3665,7 +3770,6 @@
                   : (/^flower/.test(it.model) ? 0.55 : 0)),
               pine: /pine|cone/i.test(it.model),
               shedSeed: it.seed || 0,
-              flowerGate: /^flower/.test(it.model),
             }
           );
         }
@@ -3977,6 +4081,120 @@
         });
 
         natureBgGroup.visible = (mode === 'nature');
+      }
+
+      function rebuildNaturePens() {
+        const bH = easeBar(buildT, 0.10, 0.52);
+        const k0 = avgScale();
+
+        const N = (audioLive() && TONE.ready) ? targetDrawCount('nature') : 0;
+
+        const L = DRAW_LAYERS;
+        // 尺寸连续，避免整档跳变
+        const kQ = k0;
+        const kPos = Math.round((0.80 + 0.30 * k0) * L) / L;
+        const denom = Math.max(1, NATURE_PEN_SLOTS.length - 1);
+
+
+        const qH = 0.72 + 0.50 * AVG.pitch;
+
+        for (let i = 0; i < NATURE_PENS.length; i++) {
+          const p = NATURE_PENS[i];
+          if (!p) continue;
+          const sl = p.slot;
+
+          const t0 = 0.06 + i * (0.52 / denom);
+          const want = (i < N && buildT >= t0) ? 1 : 0;
+
+          // 先算整栋目标尺寸
+          const houseMul = (sl.kind === 'house') ? NATURE_HOUSE_SCALE : 1;
+          const h0 = sl.base * houseMul * sl.s * kQ * qH * (0.35 + 0.65 * bH);
+          const sy0 = Math.max(0.001, h0 / p.rawH);
+          const halfW = (p.rawW || 1) * sy0 * 0.5;
+
+          const fit = fitToCanvas(sl.x * kPos, sl.z * kPos, halfW, NATURE_CELL_HALF);
+          const syT = Math.max(0.001, sy0 * fit.vBoost);
+          const sxzT = Math.max(0.001, sy0 * fit.hFactor);
+          // 尺寸渐变兜底
+          smoothPenScale(p, sxzT, syT, drawDt);
+          const sy = p.syCur;
+          const sxz = p.sxzCur;
+          const topY = p.rawH * sy;
+
+          // 房屋冬季积雪：雪线顶部与高度跟随当前世界尺寸（pen 缩放随音频变化）
+          if (sl.kind === 'house' && p.mats) {
+            for (let mi = 0; mi < p.mats.length; mi++) {
+              const su = p.mats[mi].userData && p.mats[mi].userData.snowUni;
+              if (su) { su.uSnowTop.value = topY; su.uSnowH.value = Math.max(0.05, topY); }
+            }
+          }
+
+          // 按层高把整栋分成若干层，再等分厚度，避免顶层偏薄
+          const nLay = Math.max(1, Math.min(LAYER_MAX, Math.round(topY / LAYER_H)));
+          const thick = topY / nLay;                        // 实际每层厚度（≈ LAYER_H）
+          const rate = Math.min(1, drawDt / (LAYER_SEC * nLay));
+          p.build = Math.max(0, Math.min(1, p.build + (want ? rate : -rate)));
+
+          const layers = Math.floor(p.build * nLay + 1e-6);
+          p.wrap.visible = layers > 0;
+          if (!p.wrap.visible) { p.clipPlane.constant = -1; continue; }
+
+          p.wrap.position.set(fit.x, 0, fit.z);
+          p.wrap.scale.set(sxz, sy, sxz);
+
+          // 针叶树：旱化时按 pineCutValue 清除
+          if (p.pine && pineCutValue(BIO.arid, DRY_VEG) > p.pineThr) {
+            p.wrap.visible = false;
+            p.clipPlane.constant = -1;
+            continue;
+          }
+
+          // 树冠随情绪变色，再叠一点自发光
+          if (p.mats) {
+            const ec = emotionColor();
+            const glowK = MOOD_GLOW * 0.7 * (0.015 + 0.05 * AVG.loud);
+            const isTree = !!(sl && sl.kind === 'tree');
+            const uL = isTree ? Math.abs(emotionU()) : 0;
+            const leafCol = isTree ? leafEmotionColor() : null;
+            // 情绪越极端，树冠越偏向秋色或青绿
+            const leafMix = isTree
+              ? Math.max(0, Math.min(0.75, LEAF_BLEND * (0.30 + 0.50 * uL)))
+              : 0;
+            for (const mm of p.mats) {
+              const nm = mm.name || '';
+              // 树冠是 leafs* 材质，树干不动
+              const isCrown = isTree && /^leaf/i.test(nm);
+              if (isCrown) {
+                if (!mm.__penBase && mm.color && mm.color.clone) mm.__penBase = mm.color.clone();
+                if (mm.__penBase) {
+                  mm.color.copy(mm.__penBase).lerp(leafCol, leafMix);
+                  // 旱化在雪白之前叠加
+                  const dryP = Math.min(1, (BIO.arid || 0) * DRY_K * DRY_VEG);
+                  if (dryP > 0.005) mm.color.lerp(DRY_COLOR, dryP);
+                  // 冬季再压一层雪白
+                  if (SEASON.winter > 0.005) {
+                    mm.color.lerp(SNOW_WHITE, Math.min(0.85, SEASON.winter * 0.80));
+                  }
+                }
+              } else if (PEN_COLOR_MODE === 'unified' && mm.color) {
+                mm.color.copy(ec);
+              }
+              if (mm.map && mm.emissiveMap !== mm.map) {
+                mm.emissiveMap = mm.map;
+                mm.needsUpdate = true;
+              }
+              if (mm.emissive) mm.emissive.copy(ec);
+              if (mm.emissiveIntensity !== undefined) {
+                // 树冠不做均匀自发光
+                mm.emissiveIntensity = isCrown ? 0 : glowK;
+              }
+            }
+          }
+
+          p.clipPlane.constant = layers * thick + 0.002;
+
+          p.wrap.rotation.y = i * 0.9;
+        }
       }
 
       // 工业设施放在厂房旁，约一半厂房有
@@ -4404,12 +4622,15 @@
           updateTempo(drawDt);               // 节拍：地面与夜景灯光共用同一相位
           buildPens();                       // 基调变了就换一套原型
           rebuildPens();
+        } else if (mode === 'nature') {
+          rebuildNaturePens();
         }
         applyCityTone();          // 基调落定时的一次性上色（无音频时生效）
         updateLiveTone(drawDt);   // 有音频时每帧实时上色（覆盖上面）
         updateRipples(drawDt);
         updateNight(drawDt);
         applyEnvTone();
+        applyEmotionSky();
         applyGroundDrive(drawDt);      // 地面：情绪色偏 + 亮度呼吸 + 夜景网格
         updateCars(drawDt);            // 车流：沿道路循环行驶 + 夜间车灯
         updateNatureWeather(drawDt);   // 自然风：基调驱动天气/环境
@@ -4670,12 +4891,20 @@
 
         // 太阳跟随目标，保证阴影覆盖
         sun.target.position.set(0, 1.0, 0);
-        sun.position.set(-6.2, 8.0, 6.6);
+        const _emoU = emotionU();
+        sun.position.set(-6.2 - 1.2 * Math.max(0, -_emoU), 8.0 - 3.2 * Math.max(0, -_emoU) + 1.0 * Math.max(0, _emoU), 6.6);
 
         if (ssaoOn && composer && !ssaoSuspended) {
           composer.render();
         } else {
           renderer.render(scene, camera);
+        }
+
+        // 本帧渲染完再切换开始页背景，方便抓帧淡入淡出
+        if (snapPending) {
+          const nextMode = snapPending;
+          snapPending = null;
+          commitPreviewSwap(nextMode);
         }
 
         // 统计
@@ -5092,14 +5321,12 @@
           uSnow: { value: 0 },
           uSnowTop: { value: (topY === undefined ? 2.2 : topY) },
           uSnowH: { value: Math.max(0.05, h === undefined ? 2.2 : h) },
-          uMute: { value: 0 },          // 冬季褪艳强度：跟 SEASON.winter 同步
         };
         mat.userData.snowUni = uni;
         mat.onBeforeCompile = (shader) => {
           shader.uniforms.uSnow = uni.uSnow;
           shader.uniforms.uSnowTop = uni.uSnowTop;
           shader.uniforms.uSnowH = uni.uSnowH;
-          shader.uniforms.uMute = uni.uMute;
           shader.vertexShader = shader.vertexShader
             .replace('#include <common>', '#include <common>\nvarying float vSnowY;\nvarying float vSnowNy;')
             .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -5113,16 +5340,9 @@
               vSnowNy = normalize( mat3( modelMatrix ) * objectNormal ).y;
             }`);
           shader.fragmentShader = shader.fragmentShader
-            .replace('#include <common>', '#include <common>\nuniform float uSnow;\nuniform float uSnowTop;\nuniform float uSnowH;\nuniform float uMute;\nvarying float vSnowY;\nvarying float vSnowNy;')
+            .replace('#include <common>', '#include <common>\nuniform float uSnow;\nuniform float uSnowTop;\nuniform float uSnowH;\nvarying float vSnowY;\nvarying float vSnowNy;')
             .replace('#include <color_fragment>', `#include <color_fragment>
             {
-              /* Calm the cottage palette year-round; in winter (uMute -> 1)
-                 fade it further toward its own luminance and a snowy-air blue glaze. */
-              float _wm = clamp( uMute, 0.0, 1.0 );
-              float _wl = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
-              vec3 _calm = mix( diffuseColor.rgb, vec3( _wl ), 0.24 + 0.44 * _wm );
-              vec3 _snowAir = vec3( 0.58, 0.66, 0.75 );
-              diffuseColor.rgb = mix( _calm, _snowAir, _wm * 0.20 );
               float _line = uSnowTop + 0.10 - clamp( uSnow, 0.0, 1.0 ) * ( uSnowH + 0.10 );
               float _cover = smoothstep( _line - 0.08, _line + 0.08, vSnowY );
               _cover *= smoothstep( 0.30, 0.65, vSnowNy );
@@ -5220,7 +5440,7 @@
         if (!snow) return;
         snowAmt += (amount - snowAmt) * (1 - Math.exp(-dt * 1.4));
         snow.visible = snowAmt > 0.02 && (mode === 'nature' || mode === 'city');
-        snow.material.opacity = snowAmt * WINTER_FALL;
+        snow.material.opacity = snowAmt * 0.92;
         if (!snow.visible) return;
         const pos = snow.geometry.attributes.position.array;
         const tsec = SEASON.time;
@@ -5388,10 +5608,9 @@
             let tW = 0;
             if (SEASON_MODE === 'winter') tW = 1;
             else if (SEASON_MODE !== 'off' && SEASON_MODE !== 'autumn') {
-              tW = autoSeasonTargets().tW;
+              tW = Math.max(0, Math.min(1, emotionU() * 1.3));
             }
             CITY_WINTER += (tW - CITY_WINTER) * (1 - Math.exp(-dt / 1.8));
-            const wDay = CITY_WINTER * Math.max(0, 1 - NIGHT.t);   // 雪只在白昼；夜城保持雨夜霓虹
 
             // 城市雨：重低音/暗音色时下雨（原 LIVE_TONE auto 保留）；四象限给下限；?cityrain= 最高优先
             const auto = (audioLive() && TONE.ready)
@@ -5401,8 +5620,7 @@
             const tgt = CITY_RAIN_FORCE >= 0 ? CITY_RAIN_FORCE : Math.max(auto, T.rain);
             CITY_WX.rain += (tgt - CITY_WX.rain) * (1 - Math.exp(-dt * 1.2));
             CITY_DAY.rain = CITY_WX.rain;
-            const cityRainVis = CITY_WX.rain * (1 - wDay);   // 白昼冬季：雨转雪
-            updateRain(dt, cityRainVis * 0.85, 0.35 + 0.25 * CITY_WX.rain + CITY_DAY.wind * 0.30);
+            updateRain(dt, CITY_WX.rain * 0.85, 0.35 + 0.25 * CITY_WX.rain + CITY_DAY.wind * 0.30);
             if (rain) {
               if (NIGHT.t > 0.05) {            // 雨夜：雨丝染一点霓虹
                 const hs = neonHSFor(0, NIGHT.time);
@@ -5415,26 +5633,27 @@
             VEG_U.time.value += dt;
             VEG_U.wind.value = 0.20 + CITY_DAY.wind * VEG_WIND_K;
             // 城市白天也会打雷（updateLightning 已放宽到 city）
-            updateLightning(dt, cityRainVis);
+            updateLightning(dt, CITY_WX.rain);
             // 雨天积水（与自然风共用同一片水洼网格）
             buildPuddles();
             if (puddles) {
-              puddles.visible = cityRainVis > 0.02;
-              if (puddles.material) puddles.material.opacity = cityRainVis * 0.70;
+              puddles.visible = CITY_WX.rain > 0.02;
+              if (puddles.material) puddles.material.opacity = CITY_WX.rain * 0.70;
             }
             // ---- 白昼城市覆雪：只在白昼（夜城霓虹保持原样）----
             SEASON.time += dt;                       // 飘雪相位用
+            const wDay = CITY_WINTER * Math.max(0, 1 - NIGHT.t);
             CITY_SNOW_U.value = wDay;
             buildSnow();
-            updateSnow(dt, wDay * (0.45 + 0.55 * CITY_WX.rain), CITY_DAY.wind);
+            updateSnow(dt, wDay, CITY_DAY.wind);
             buildCitySnowGround();
             if (citySnowGround) {
-              const op = Math.min(1, wDay);
+              const op = Math.min(1, wDay * 1.15);
               citySnowGround.visible = op > 0.01;
-              citySnowGround.material.opacity = op * WINTER_GROUND;
+              citySnowGround.material.opacity = op * 0.96;
             }
             // 城市行道树/公园树冠雪白（与自然风同一颜色逻辑；雪停时 copy 回 __vegTint）
-            const snowTint = Math.min(WINTER_VEG, wDay * WINTER_VEG);
+            const snowTint = Math.min(0.85, wDay * 0.85);
             for (let vi = 0; vi < VEG_TINT_MATS.length; vi++) {
               const mm = VEG_TINT_MATS[vi];
               if (!mm || !mm.color || !mm.__vegTint) continue;
@@ -5485,35 +5704,35 @@
         if (SEASON_MODE === 'autumn') { tA = 1; }
         else if (SEASON_MODE === 'winter') { tW = 1; }
         else if (SEASON_MODE !== 'off') {
-          const st = autoSeasonTargets();
-          tA = st.tA; tW = st.tW;
+          const uS = emotionU();
+          tA = Math.max(0, Math.min(1, -uS * 1.3));
+          tW = Math.max(0, Math.min(1, uS * 1.3));
         }
         const kS = 1 - Math.exp(-dt / 1.8);
         SEASON.autumn += (tA - SEASON.autumn) * kS;
         SEASON.winter += (tW - SEASON.winter) * kS;
 
         buildSnow();
-        // 冬季降水：雨转雪。飘雪量 = 季节强度 ×（常雪 0.45 + 雨势 0.55）
-        updateSnow(dt, wxClamp(SEASON.winter * (0.45 + 0.55 * WX.rain)), WX.wind);
+        updateSnow(dt, SEASON.winter, WX.wind);
 
         // 雪地贴图渐入
         if (snowGround) {
-          const op = Math.min(1, SEASON.winter);
+          const op = Math.min(1, SEASON.winter * 1.15);
           snowGround.visible = op > 0.01;
-          snowGround.material.opacity = op * WINTER_GROUND;
+          snowGround.material.opacity = op * 0.96;
         }
 
         // 植被颜色统一由 updateBiome 写入，避免雪白和旱黄互相覆盖
 
-        // 雨越大地面越湿（冬季降水是雪，不再把地面打湿）
-        WX.wet += (WX.rain * (1 - SEASON.winter) - WX.wet) * (1 - Math.exp(-dt / 2.2));
+        // 雨越大地面越湿
+        WX.wet += (WX.rain - WX.wet) * (1 - Math.exp(-dt / 2.2));
         const gm = ensureGrassMat();
         if (gm) {
           if (gm.roughness !== undefined) gm.roughness = 1 - 0.62 * WX.wet;
           if (gm.metalness !== undefined) gm.metalness = 0.0;
           if (gm.color && gm.color.setRGB) {
             // 湿了变暗，下雪变亮，两者叠加
-            const sw = SEASON.winter * WINTER_GRASS;
+            const sw = SEASON.winter * 0.75;
             gm.color.setRGB(
               (1 - 0.20 * WX.wet) * (1 + 0.55 * sw),
               (1 - 0.18 * WX.wet) * (1 + 0.57 * sw),
@@ -5526,7 +5745,7 @@
           if (puddles.material) puddles.material.opacity = WX.wet * 0.78 * (1 - 0.6 * aridP);
         }
 
-        updateRain(dt, WX.rain * (1 - SEASON.winter), WX.wind);
+        updateRain(dt, WX.rain, WX.wind);
         updateLightning(dt, WX.rain);
 
         // 植被摆动：平时轻，暴雨时明显
@@ -5557,8 +5776,7 @@
       function biomeTargets() {
         const b = TONE.bright, t = TONE.tonal, w = TONE.weight;
         const arid = Math.max(0, Math.min(1, 0.65 * w + 0.45 * (1 - b) - 0.30));
-        const cheer = cheerK();                       // 0~1，欢快 / 激烈 / 快
-        const bloom = Math.max(0, Math.min(1, 0.60 * b + 0.55 * t - 0.22)) * (1 + CHEER_BLOOM * cheer);
+        const bloom = Math.max(0, Math.min(1, 0.60 * b + 0.55 * t - 0.22));
         return { arid, bloom };
       }
 
@@ -5630,10 +5848,6 @@
 
       // 散生对象：花和仙人掌
       const SCATTERS = [];
-      // 音频驱动树：grow:'audio'，不走 bloom；AVG.loud 决定生长量，阈值沿半径排成向外流动的生长波
-      const AUDIO_TREE_MODELS = ['tree_default', 'tree_oak', 'tree_tall', 'tree_fat', 'tree_thin',
-        'tree_detailed', 'tree_blocks', 'tree_cone', 'tree_simple', 'tree_oak_fall', 'tree_tall_fall'];
-      let audioTreeAmt = 0;
 
       function buildScatter(loader, cfg) {
         const d = {
@@ -5675,14 +5889,6 @@
             const a = h1(c * 1.37 + cfg.seed) * Math.PI * 2;
             const r = cfg.minR + Math.sqrt(h1(c * 2.71 + cfg.seed)) * (cfg.maxR - cfg.minR);
             cx = Math.cos(a) * r; cz = Math.sin(a) * r;
-            if (cfg.avoid) {
-              // 避开村庄：换角度再试（确定性）
-              for (let tr = 1; tr <= 7 && cfg.avoid(cx, cz); tr++) {
-                const a2 = a + tr * 0.8976;
-                const r2 = cfg.minR + Math.sqrt((h1(c * 2.71 + cfg.seed) + tr * 0.137) % 1) * (cfg.maxR - cfg.minR);
-                cx = Math.cos(a2) * r2; cz = Math.sin(a2) * r2;
-              }
-            }
           }
           for (let k = 0; k < cluster; k++) {
             const s0 = cfg.scale[0] + h1(idx * 7.7 + cfg.seed) * (cfg.scale[1] - cfg.scale[0]);
@@ -5699,15 +5905,6 @@
             d.scl.push(s0);
             d.thr.push(h1(idx * 9.1 + cfg.seed));
             idx++;
-          }
-        }
-        // 生长波：阈值沿半径重排（中心先长、外圈后长），音频驱动的树从中心向外流动
-        if (cfg.wave === 'radial') {
-          const span = Math.max(0.001, cfg.maxR - cfg.minR);
-          for (let i = 0; i < d.thr.length; i++) {
-            const rr = Math.sqrt(d.pos[i].x * d.pos[i].x + d.pos[i].z * d.pos[i].z);
-            const rn = Math.max(0, Math.min(1, (rr - cfg.minR) / span));
-            d.thr[i] = Math.min(1, rn * 0.78 + d.thr[i] * 0.22);
           }
         }
         d.cluster = cluster;
@@ -5736,9 +5933,6 @@
       const _bp = new THREE.Vector3();
       // 旱化间苗：instanceModel 建的树和草实例，按阈值隐藏
       const ARID_SHED = [];
-      // 静态野花（NATURE_VEG 里 flower_* 的实例）：冬季藏花、秋季收 40%，和动态花期同一梯度
-      const FLOWER_GATE = [];
-      let flowerShowLast = -1;
       // 非实例化的公园松树
       const PINE_OBJS = [];
       // 针叶树旱化：arid × dryveg 线性增加，超过阈值直接全清
@@ -5871,17 +6065,9 @@
             });
           }
         }
-        // 全场随机散布的音频树（约 99 棵）：不挂 bloom，由响度单独驱动
-        for (let ai = 0; ai < AUDIO_TREE_MODELS.length; ai++) {
-          buildScatter(loader, {
-            model: AUDIO_TREE_MODELS[ai], n: 9, seed: 37.1 + ai * 2.77,
-            minR: 2.6, maxR: 44.0, y: 0.012, scale: [0.9, 1.7],
-            parent: grassGroup, grow: 'audio', avoid: inVillageZone, wave: 'radial',
-          });
-        }
         buildFauna();
         buildAnimals();
-        console.info('[生态] 近景花 240 株 + 远景 3 圈草花同丛 + 仙人掌 136 株 + 音频树 ' + (AUDIO_TREE_MODELS.length * 9) + ' 棵');
+        console.info('[生态] 近景花 240 株 + 远景 3 圈草花同丛 + 仙人掌 136 株');
       }
 
       /* 小生物（纯几何/Points，不需要外部模型）：蝴蝶随花期、萤火虫随暗场 */
@@ -6396,7 +6582,7 @@
           const sw = SEASON.winter;
           for (let sk = 0; sk < SNOW_MATS.length; sk++) {
             const su = SNOW_MATS[sk].userData && SNOW_MATS[sk].userData.snowUni;
-            if (su) { su.uSnow.value = sw; su.uMute.value = sw; }
+            if (su) su.uSnow.value = sw;
           }
         }
 
@@ -6406,24 +6592,22 @@
           vegDryT += dt;
           if (vegDryT > 2.0 || VEG_DRY_MATS.length === 0) { vegDryT = 0; collectDryMats(); }
           const dryK = Math.min(1, aridEff * DRY_K * DRY_VEG);
-          const autumnK = Math.min(1, SEASON.autumn * AUTUMN_K);
-          const wK = Math.min(1, SEASON.winter * WINTER_VEG);
+          const wK = Math.min(1, SEASON.winter * 0.85);
           const list = VEG_DRY_MATS.length ? VEG_DRY_MATS : VEG_TINT_MATS;
           for (let vi = 0; vi < list.length; vi++) {
             const mm = list[vi];
             if (!mm || !mm.color || !mm.__vegTint) continue;
             mm.color.copy(mm.__vegTint);
             if (dryK > 0.002) mm.color.lerp(mm.__cactus ? CACTUS_DRY_COLOR : DRY_COLOR, dryK);
-            if (autumnK > 0.002) mm.color.lerp(AUTUMN_COLOR, autumnK);
             if (wK > 0.002) mm.color.lerp(SNOW_WHITE, wK);
           }
-          // 有贴图的装饰树（村庄 tree-large / tree-small）：同一 dryK / autumn / winter 走 shader 枯化或染秋 + 覆雪
+          // 有贴图的装饰树（村庄 tree-large / tree-small）：同一 dryK / winter 走 shader 枯化 + 覆雪
           for (let ti = 0; ti < TREE_SEASON_MATS.length; ti++) {
             const tu = TREE_SEASON_MATS[ti] && TREE_SEASON_MATS[ti].userData && TREE_SEASON_MATS[ti].userData.seasonUni;
-            if (tu) { tu.uDry.value = Math.max(dryK, autumnK * 0.85); tu.uSnow.value = SEASON.winter; }
+            if (tu) { tu.uDry.value = dryK; tu.uSnow.value = SEASON.winter; }
           }
           // 给 restoreVegTint 判断是否需要还原
-          SEASON.applied = Math.max(dryK, wK, autumnK);
+          SEASON.applied = Math.max(dryK, wK);
           vegTintDirty = true;
           if (!vegDryLogged && dryK > 0.02) {
             vegDryLogged = true;
@@ -6436,15 +6620,8 @@
         // 冬季：花期精确归零（?bloom= / ?vedbg= 强制也会归零）；枯草（arid）保留，仙人掌不出现
         const bloomW = Math.max(0, 1 - SEASON.winter);
         const bloomWet = BIOME_WX ? (1 + 0.15 * wetK) : 1;
-        const autumnBloom = 1 - 0.60 * SEASON.autumn;      // 秋季花期收 60%，和冬季归零同一梯度
-        const bloomAmt = Math.min(1, BIO.bloom * bloomW * bloomWet) * (1 - 0.65 * BIO.arid) * autumnBloom;
+        const bloomAmt = Math.min(1, BIO.bloom * bloomW * bloomWet) * (1 - 0.65 * BIO.arid);
         const winterK = Math.max(0, 1 - SEASON.winter);
-        // 音频驱动树：响度 → 生长量（0~1），与 bloom 无关；响度起落 → 森林向外流动/退去
-        {
-          const aWant = Math.max(0, Math.min(1, (AVG.loud - 0.18) / 0.55));
-          const aS = aWant * aWant * (3 - 2 * aWant);
-          audioTreeAmt += (aS - audioTreeAmt) * (1 - Math.exp(-dt / 0.8));
-        }
         for (let si = 0; si < SCATTERS.length; si++) {
           const sd = SCATTERS[si];
           if (!sd) continue;
@@ -6452,8 +6629,6 @@
           if (sd.grow === 'arid') {
             const isCactus = sd.cfg && /^cactus/i.test(sd.cfg.model || '');
             amt = BIO.arid * (isCactus ? winterK : 1);
-          } else if (sd.grow === 'audio') {
-            amt = audioTreeAmt;
           } else {
             amt = bloomAmt;
           }
@@ -6465,28 +6640,6 @@
         updateAnimals(dt, bloomAmt);
         // 旱化间苗
         updateAridShed(BIO.arid, DRY_VEG);
-
-        // 静态野花（NATURE_VEG 的 flower_*）也跟季节走：冬季藏花、秋季收 40%
-        if (FLOWER_GATE.length) {
-          const fshow = Math.max(0, 1 - SEASON.winter) * (1 - 0.60 * SEASON.autumn);
-          if (Math.abs(fshow - flowerShowLast) > 0.01) {
-            flowerShowLast = fshow;
-            const _fm = new THREE.Matrix4(), _fv = new THREE.Vector3(fshow, fshow, fshow);
-            for (let fi = 0; fi < FLOWER_GATE.length; fi++) {
-              const fg = FLOWER_GATE[fi];
-              let sh = null;
-              for (let si2 = 0; si2 < ARID_SHED.length; si2++) {
-                if (ARID_SHED[si2].im === fg.im) { sh = ARID_SHED[si2]; break; }
-              }
-              for (let i = 0; i < fg.count; i++) {
-                if (sh && sh.hid[i]) _fm.makeScale(0, 0, 0);
-                else _fm.copy(fg.base[i]).scale(_fv);
-                fg.im.setMatrixAt(i, _fm);
-              }
-              fg.im.instanceMatrix.needsUpdate = true;
-            }
-          }
-        }
       }
 
       // 城市夜景：建筑自发光和霓虹随情绪变化
@@ -8013,7 +8166,8 @@
         applyNightEnv();
       }
 
-      function setMode(m) {
+      function setMode(m, opts) {
+        const keepPicker = !!(opts && opts.keepPicker);
         mode = m;
         const isCity = (m === 'city');
         const isNature = (m === 'nature');
@@ -8040,6 +8194,7 @@
 
         // 自然风
         grassGroup.visible = isNature;
+        naturePenGroup.visible = isNature;
         natureBgGroup.visible = isNature;
 
 
@@ -8091,8 +8246,12 @@
           sun.shadow.camera.updateProjectionMatrix();
         }
 
-        const bm = document.getElementById('b-mode');
-        if (bm) bm.textContent = '返回入口';
+        if (!keepPicker) {
+          const mp = document.getElementById('modepick');
+          if (mp) mp.classList.add('hide');
+          const bm = document.getElementById('b-mode');
+          if (bm) bm.textContent = isCity ? '切换：自然风' : '切换：城市风';
+        }
       }
 
       /* 按钮 */
@@ -8256,16 +8415,12 @@
       });
 
 
-      // 夜景开关（按钮与 URL 入口共用）
-      function applyNightState(on) {
-        nightOn = !!on;
+      // 重绘
+      document.getElementById('b-night').addEventListener('click', e => {
+        nightOn = !nightOn;
         penArch = null;
-        const bn = document.getElementById('b-night');
-        if (bn) bn.classList.toggle('on', nightOn);
+        e.currentTarget.classList.toggle('on', nightOn);
         console.info('[夜景] ' + (nightOn ? '开' : '关') + '（仅城市风生效）');
-      }
-      document.getElementById('b-night').addEventListener('click', () => {
-        applyNightState(!nightOn);
       });
 
       document.getElementById('b-build').addEventListener('click', () => {
@@ -8347,6 +8502,68 @@
         if (m !== 'city' && m !== 'nature') return;
         setMode(m);
       }
+
+      // 开始页背景：默认城市风，光标移到卡片上预览对应模式
+      let previewMode = 'city';
+
+      // 交叉淡化用，硬切会突兀
+      let snapCv = null, snapCtx = null, snapPending = null;
+
+      function ensureSnapLayer() {
+        if (snapCv || typeof document.createElement !== 'function' || !document.body) return snapCv;
+        snapCv = document.createElement('canvas');
+        snapCv.id = 'snap';
+        snapCv.style.cssText =
+          'position:fixed;inset:0;width:100vw;height:100vh;' +
+          'pointer-events:none;z-index:1;opacity:0;transition:opacity .46s ease';
+        document.body.appendChild(snapCv);
+        snapCtx = snapCv.getContext('2d');
+        return snapCv;
+      }
+
+      // 本帧渲染完后切换，下一帧再淡出
+      function commitPreviewSwap(m) {
+        try {
+          const cv = ensureSnapLayer();
+          if (!cv || !snapCtx || !cvs || !cvs.width) throw new Error('no snap layer');
+          snapCv.width = cvs.width;
+          snapCv.height = cvs.height;
+          snapCtx.drawImage(cvs, 0, 0);        // 抓当前帧作为遮罩
+          cv.style.transition = 'none';
+          cv.style.opacity = '1';              // 立刻盖住
+          void cv.offsetWidth;                 // 强制样式刷新
+          setMode(m, { keepPicker: true });    // 底下换成新场景
+          cv.style.transition = 'opacity .46s ease';
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => { cv.style.opacity = '0'; });  // 下一帧再开始淡出
+          });
+        } catch (e) {
+          // 抓帧失败就退回直接切换
+          try { setMode(m, { keepPicker: true }); } catch (e2) { /* 忽略 */ }
+        }
+      }
+
+      function previewTo(m) {
+        if (m !== 'city' && m !== 'nature') return;
+        if (previewMode === m) return;
+        const mp = document.getElementById('modepick');
+        if (!mp || mp.classList.contains('hide')) return;   // 已经进入场景就不再预览
+        previewMode = m;
+        // 不在当前帧直接切，交给渲染后的交叉淡化
+        snapPending = m;
+      }
+
+      document.querySelectorAll('.mp-card').forEach(btn => {
+        btn.addEventListener('click', () => enterMode(btn.dataset.mode));
+        btn.addEventListener('pointerenter', () => previewTo(btn.dataset.mode));
+      });
+
+      // 光标离开卡片区就回到城市风
+      const mpModesEl = document.querySelector('.mp-modes');
+      if (mpModesEl) {
+        mpModesEl.addEventListener('pointerleave', () => previewTo('city'));
+      }
+
 
       /* ================= 演示参数面板 ================= */
       (function initDemo() {
@@ -8435,7 +8652,7 @@
           if (!st) return;
           const u = emotionU();
           let t = 'BIO bloom ' + (BIO.bloom || 0).toFixed(2) + ' · arid ' + (BIO.arid || 0).toFixed(2) +
-            ' · 秋 ' + (SEASON.autumn || 0).toFixed(2) + ' · 冬 ' + (SEASON.winter || 0).toFixed(2) + ' · 情绪 u ' + u.toFixed(2) + ' · 欢快 ' + cheerK().toFixed(2);
+            ' · 冬 ' + (SEASON.winter || 0).toFixed(2) + ' · 情绪 u ' + u.toFixed(2);
           if (mode !== 'nature') t += '\n自然风群系参数需切到自然风才可见';
           else if (SEASON.winter > 0.02 && BLOOM_FORCE >= 0) t += '\n冬季 bloom 恒为 0（雪季）';
           t += '\n天气·城市 ' + CITY_DAY.kind + ' · 雨 ' + ((CITY_WX.rain || 0) * 100 | 0) +
@@ -8481,8 +8698,8 @@
         // 一键预设
         const onPreset = (id, fn) => { const b = el(id); if (b) b.addEventListener('click', () => { fn(); changed(); }); };
         onPreset('d-preset-spring', () => { BLOOM_FORCE = 1; ARID_FORCE = 0; SEASON_MODE = 'off'; });
-        onPreset('d-preset-autumn', () => { SEASON_MODE = 'autumn'; BLOOM_FORCE = -1; ARID_FORCE = -1; });
-        onPreset('d-preset-winter', () => { SEASON_MODE = 'winter'; BLOOM_FORCE = -1; ARID_FORCE = -1; });
+        onPreset('d-preset-autumn', () => { SEASON_MODE = 'autumn'; });
+        onPreset('d-preset-winter', () => { SEASON_MODE = 'winter'; });
         onPreset('d-preset-citywinter', () => { SEASON_MODE = 'winter'; CITY_WX_FORCE = 'clear'; });
         onPreset('d-preset-arid', () => { ARID_FORCE = 1; BLOOM_FORCE = 0; SEASON_MODE = 'off'; });
         onPreset('d-preset-reset', () => {
@@ -8517,7 +8734,6 @@
             ' season=' + SEASON_MODE +
             ' | BIO bloom=' + (BIO.bloom || 0).toFixed(2) + ' arid=' + (BIO.arid || 0).toFixed(2) +
             ' winter=' + (SEASON.winter || 0).toFixed(2) + ' autumn=' + (SEASON.autumn || 0).toFixed(2) +
-            ' cheer=' + cheerK().toFixed(2) +
             ' | PENG=' + PENG + ' BAR_FX=' + BAR_FX + ' NIGHT_GND=' + NIGHT_GND +
             ' NEON_PULSE=' + NEON_PULSE + ' | DRY_VEG=' + DRY_VEG + ' BIOME_WX=' + BIOME_WX +
             ' CITY_RAIN_FORCE=' + CITY_RAIN_FORCE + ' CITY_WX_FORCE=' + CITY_WX_FORCE +
@@ -8525,24 +8741,43 @@
         };
       })();
 
-      // 返回入口页（index.html：三张唱片卡）
-      document.getElementById('b-mode').addEventListener('click', () => {
-        location.href = 'index.html';
+      window.addEventListener('keydown', e => {
+        const mp = document.getElementById('modepick');
+        if (!mp || mp.classList.contains('hide')) return;
+        if (e.key === '1') enterMode('city');
+        else if (e.key === '2') enterMode('nature');
       });
 
-      // ---- URL 入口：?mode=city-day | city-night | nature（入口页 index.html 三张唱片卡）----
-      // 旧的双卡选择页已移除：没有 mode 参数时默认进入城市白昼
-      (function enterFromUrl() {
-        const raw = new URLSearchParams(location.search).get('mode');
-        const v = (raw || 'city-day').toLowerCase().replace(/_/g, '-');
-        let m = 'city', night = false;
-        if (v === 'nature') m = 'nature';
-        else if (v === 'city-night' || v === 'night') { m = 'city'; night = true; }
-        else if (v === 'city' || v === 'city-day' || v === 'day') m = 'city';
-        else { console.warn('[入口] 未知 mode：' + raw + '，按 city-day 进入'); m = 'city'; }
-        if (night) applyNightState(true);
-        enterMode(m);
-        console.info('[入口] mode=' + v);
+      // 返回选择页，当前画面留着当虚化底图
+      document.getElementById('b-mode').addEventListener('click', () => {
+        const mp = document.getElementById('modepick');
+        if (mp) mp.classList.remove('hide');
+        mode = null;
+        // 背景先统一成城市风
+        previewMode = 'city';
+        try { setMode('city', { keepPicker: true }); } catch (e) { /* 忽略 */ }
+      });
+
+      try {
+        // 预建两种场景，悬停切换时不用等模型加载
+        previewMode = 'nature';
+        setMode('nature', { keepPicker: true });
+        previewMode = 'city';
+        setMode('city', { keepPicker: true });
+      } catch (e) {
+        console.warn('[选择页] 背景预建失败：', e && e.message);
+      }
+
+      // 支持 ?mode=city|nature 直接进入（供星系选择页「确认选择」跳转）
+      (function () {
+        var mm = new URLSearchParams(location.search).get('mode');
+        if (mm === 'city' || mm === 'nature') {
+          try {
+            enterMode(mm);
+            var mp = document.getElementById('modepick');
+            if (mp) mp.classList.add('hide');
+          } catch (e) { console.warn('[mode] 直入失败：', e && e.message); }
+        }
       })();
 
       requestAnimationFrame(drawScene);
