@@ -9,6 +9,7 @@ import { T, PI, group, mesh, material, cyl, box } from './vinyl/geometry.js';
 import { pickup } from './vinyl/pickup.js';
 import { buildWorld as buildNatureWorld } from './vinyl/world.js';
 import { buildWorld as buildCityWorld } from './vinyl/city-world.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const score = await fetch('./vinyl/score.json').then(r => r.json());
 const cards = Array.from(document.querySelectorAll('.disc-link'));
@@ -34,6 +35,241 @@ function angleAt(t) {
   return .06 - travel - cruise * Math.max(0, elapsed - opening);
 }
 const smooth = x => T.MathUtils.smootherstep(x, 0, 1);
+
+/* ---------- 霓虹夜：Quaternius cyberpunk 屋顶 / 街景 / 机器人配件 ----------
+   只给夜景唱片加：屋顶天线、电视塔、招牌、空调、路灯、哨兵和飞警。
+   原色是 Quaternius 的灰 + 橙；nightTint 把钢件压冷压暗，橙色件 / 眼睛 / 屏幕
+   换成夜景的四色霓虹（青 / 品红 / 蓝紫 / 琥珀）并带自发光。 */
+const CYBER_DIR = new URL('./assets/quaternius/cyberpunk/', import.meta.url).href;
+const cyberLoader = new GLTFLoader();
+const cyberCache = new Map();
+function cyberGLB(name) {
+  let p = cyberCache.get(name);
+  if (!p) { p = cyberLoader.loadAsync(CYBER_DIR + encodeURIComponent(name)); cyberCache.set(name, p); }
+  return p;
+}
+const NIGHT_ACCENTS = [0x35e6ff, 0xff2bd6, 0x7a5cff, 0xffb347];
+
+function nightTint(root, accentHex, glows) {
+  const accent = new T.Color(accentHex);
+  const steel = new T.Color(0x1d2a44);
+  root.traverse(o => {
+    if (!o.isMesh || !o.material) return;
+    const arr = Array.isArray(o.material) ? o.material : [o.material];
+    const out = arr.map(src => {
+      const mt = src.clone();
+      const nm = (mt.name || '').toLowerCase();
+      let glow = 0;
+      if (/sign/.test(nm)) {
+        // 招牌贴图整张当发光贴图，保留原图里的字与色块
+        if (mt.map) {
+          mt.emissiveMap = mt.map; mt.emissive = new T.Color(0xffffff);
+          mt.emissiveIntensity = 1.25; glow = 1.25;
+          mt.color.setHex(0xffffff);
+        } else {
+          // 没有贴图的招牌面（TV Tower / Ac Stacked 上的招牌件）：用霓虹色自发光
+          mt.color.copy(accent); mt.emissive = accent.clone();
+          mt.emissiveIntensity = 1.05; glow = 1.05;
+        }
+        mt.side = T.DoubleSide;
+      } else if (nm === 'light') {
+        mt.color.setHex(0xcdf7ff); mt.emissive = new T.Color(0xa9eeff);
+        mt.emissiveIntensity = 2.0; glow = 2.0;
+      } else if (nm === 'screen') {
+        mt.color.copy(accent); mt.emissive = accent.clone();
+        mt.emissiveIntensity = 1.4; glow = 1.4;
+      } else if (nm === 'eye' || nm === 'red' || nm === 'material') {
+        mt.color.setHex(0xff2bd6); mt.emissive = new T.Color(0xff2bd6);
+        mt.emissiveIntensity = 1.6; glow = 1.6;
+      } else if (nm === 'lightgreen') {
+        mt.color.setHex(0x35e6ff); mt.emissive = new T.Color(0x35e6ff);
+        mt.emissiveIntensity = 1.4; glow = 1.4;
+      } else if (nm === 'orange' || nm === 'main' || nm === 'material.001') {
+        mt.color.copy(accent); mt.emissive = accent.clone();
+        mt.emissiveIntensity = 1.15; glow = 1.15;
+      } else {
+        mt.color.lerp(steel, .50).multiplyScalar(.82);
+        if (mt.emissive) { mt.emissive.copy(accent); mt.emissiveIntensity = .055; }
+      }
+      if (glow > 0) glows.push({ m: mt, base: glow, ph: glows.length * .83 });
+      mt.needsUpdate = true;
+      return mt;
+    });
+    o.material = Array.isArray(o.material) ? out : out[0];
+  });
+}
+
+function nightBBox(root) { root.updateMatrixWorld(true); return new T.Box3().setFromObject(root); }
+
+/* 把道具缩到目标高度（axis='w' 时按水平最大边），底面落到 0，水平居中 */
+function nightFit(root, target, axis) {
+  root.position.set(0, 0, 0);
+  let bb = nightBBox(root);
+  const ext = axis === 'w'
+    ? Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z)
+    : (bb.max.y - bb.min.y);
+  root.scale.multiplyScalar(target / Math.max(1e-4, ext));
+  bb = nightBBox(root);
+  root.position.x -= (bb.min.x + bb.max.x) / 2;
+  root.position.z -= (bb.min.z + bb.max.z) / 2;
+  root.position.y -= bb.min.y;
+  return root;
+}
+
+async function dressNeonNight(rotor, revealAt) {
+  const baseY = .489;   // 与 city-world 的 deckY(.474) + .015 同高
+  const RING_H = [.30, .17, .24, .18, .16, .21, .54, .86, .48, .96, .68, .56];  // 与 city-world.js ringH 同
+  const ringAt = i => {
+    const a = i / 12 * Math.PI * 2 + Math.PI / 12;
+    const rr = (i % 2 === 0) ? 1.25 : 1.70;
+    return { x: Math.cos(a) * rr, z: Math.sin(a) * rr, a };
+  };
+  const props = [], glows = [], mixers = [];
+  const jobs = [];
+  const accent = i => NIGHT_ACCENTS[i % NIGHT_ACCENTS.length];
+  const fail = tag => e => console.warn('[霓虹夜] ' + tag, e && e.message);
+
+  function mount(root, x, z, y, del, rotY) {
+    const g = new T.Group();
+    g.position.set(x, y, z); g.rotation.y = rotY || 0;
+    g.add(root); rotor.add(g);
+    props.push({ g, x, z, del });
+    return g;
+  }
+
+  function addRoof(file, i, target) {
+    jobs.push((async () => {
+      const gltf = await cyberGLB(file);
+      const root = gltf.scene.clone(true);
+      nightTint(root, accent(i), glows);
+      nightFit(root, target, 'h');
+      const r = ringAt(i);
+      mount(root, r.x, r.z, baseY + RING_H[i], i * .05 + .04, -r.a);
+    })().catch(fail(file)));
+  }
+
+  function addSign(nodeName, i, target) {
+    jobs.push((async () => {
+      const gltf = await cyberGLB('Cyberpunk Signs.glb');
+      const src = gltf.scene.getObjectByName(nodeName);
+      if (!src) throw new Error('missing ' + nodeName);
+      const root = src.clone(true);
+      root.position.set(0, 0, 0);
+      nightTint(root, accent(i + 1), glows);
+      nightFit(root, target, 'h');
+      const r = ringAt(i);
+      mount(root, r.x, r.z, baseY + RING_H[i], i * .05 + .05, -r.a);
+    })().catch(fail(nodeName)));
+  }
+
+  /* 屋顶：高楼的电视塔 / 天线，低楼的空调与招牌 */
+  addRoof('TV Tower.glb', 9, .48);
+  addRoof('Antenna.glb', 7, .34);
+  addRoof('Antenna.glb', 10, .28);
+  addRoof('Antenna.glb', 8, .24);
+  addRoof('Antenna-OuHQCigiUR.glb', 2, .20);
+  addRoof('Air Conditioner.glb', 3, .085);
+  addRoof('Ac Stacked.glb', 1, .10);
+  addRoof('TV.glb', 0, .15);
+  addSign('Sign_Corner_3', 6, .26);
+  addSign('Sign_Corner_1', 11, .22);
+  addSign('Sign_Corner_Small1', 5, .14);
+  addSign('Sign_Corner_Small2', 4, .13);
+
+  /* 外圈路灯：两种灯型交替，沿唱片边缘一圈 */
+  for (let i = 0; i < 8; i++) {
+    const li = i;
+    jobs.push((async () => {
+      const a = li / 8 * Math.PI * 2 + Math.PI / 8;
+      const file = li % 2 === 0 ? 'Streetlight.glb' : 'Streetlight-Wp6Eh4r9VX.glb';
+      const gltf = await cyberGLB(file);
+      const root = gltf.scene.clone(true);
+      nightTint(root, accent(li + 2), glows);
+      nightFit(root, li % 2 === 0 ? .30 : .26, 'h');
+      mount(root, Math.cos(a) * 2.10, Math.sin(a) * 2.10, baseY, .15 + li * .02, -a + Math.PI / 2);
+    })().catch(fail('路灯' + li)));
+  }
+
+  /* 地面小灯：一圈小方灯，补外缘的呼吸点 */
+  for (let i = 0; i < 6; i++) {
+    const li = i;
+    jobs.push((async () => {
+      const a = li / 6 * Math.PI * 2 + Math.PI / 3;
+      const gltf = await cyberGLB('Light Square.glb');
+      const root = gltf.scene.clone(true);
+      nightTint(root, accent(li), glows);
+      nightFit(root, .085, 'h');
+      mount(root, Math.cos(a) * 1.92, Math.sin(a) * 1.92, baseY, .12 + li * .02, -a);
+    })().catch(fail('地灯' + li)));
+  }
+
+  /* 广场哨兵：Robot Enemy Large，站在中央霓虹格上（带 Idle 骨骼动画） */
+  jobs.push((async () => {
+    const gltf = await cyberGLB('Robot Enemy Large.glb');
+    const root = gltf.scene;
+    nightTint(root, 0x35e6ff, glows);
+    const bb = nightBBox(root);
+    const s = .21 / Math.max(.001, bb.max.y - bb.min.y);
+    const holder = new T.Group();
+    holder.add(root); holder.scale.setScalar(s);
+    holder.position.set(-(bb.min.x + bb.max.x) / 2 * s, -bb.min.y * s, -(bb.min.z + bb.max.z) / 2 * s);
+    mount(holder, -.72, .62, baseY, .22, .35);
+    const clip = gltf.animations.find(a => /idle/i.test(a.name)) || gltf.animations[0];
+    if (clip) { const mixer = new T.AnimationMixer(root); mixer.clipAction(clip).play(); mixers.push(mixer); }
+  })().catch(fail('哨兵')));
+
+  /* 另一只哨兵：Robot Enemy Legs，与 Large 左右分站广场 */
+  jobs.push((async () => {
+    const gltf = await cyberGLB('Robot Enemy Legs.glb');
+    const root = gltf.scene;
+    nightTint(root, 0xff2bd6, glows);
+    const bb = nightBBox(root);
+    const s = .18 / Math.max(.001, bb.max.y - bb.min.y);
+    const holder = new T.Group();
+    holder.add(root); holder.scale.setScalar(s);
+    holder.position.set(-(bb.min.x + bb.max.x) / 2 * s, -bb.min.y * s, -(bb.min.z + bb.max.z) / 2 * s);
+    mount(holder, .72, .62, baseY, .22, -.35);
+    const clip = gltf.animations.find(a => /idle/i.test(a.name)) || gltf.animations[0];
+    if (clip) { const mixer = new T.AnimationMixer(root); mixer.clipAction(clip).play(); mixers.push(mixer); }
+  })().catch(fail('哨兵2')));
+
+  /* 飞警：Robot Enemy Flying，绕中央上空盘旋（带 Idle 骨骼动画） */
+  let flyer = null;
+  jobs.push((async () => {
+    const gltf = await cyberGLB('Robot Enemy Flying.glb');
+    const root = gltf.scene;
+    nightTint(root, 0xff2bd6, glows);
+    const bb = nightBBox(root);
+    const s = .34 / Math.max(.001, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z));
+    const holder = new T.Group();
+    holder.add(root); holder.scale.setScalar(s);
+    holder.position.set(-(bb.min.x + bb.max.x) / 2 * s, -bb.min.y * s, -(bb.min.z + bb.max.z) / 2 * s);
+    const g = new T.Group(); rotor.add(g); g.add(holder);
+    flyer = { g, r: 1.02, w: .38, ph: 1.9, y: baseY + .62 };
+    props.push({ g, x: Math.cos(flyer.ph) * flyer.r, z: Math.sin(flyer.ph) * flyer.r, del: .20 });
+    const clip = gltf.animations.find(a => /idle/i.test(a.name)) || gltf.animations[0];
+    if (clip) { const mixer = new T.AnimationMixer(root); mixer.clipAction(clip).play(); mixers.push(mixer); }
+  })().catch(fail('飞警')));
+
+  await Promise.all(jobs);
+  console.info('[霓虹夜] Quaternius 配件 ' + props.length + ' 件（屋顶/招牌/路灯/哨兵/飞警）');
+
+  return (t) => {
+    const back = T.MathUtils.smootherstep(t, score.duration - 2.4, score.duration - .15);
+    for (const p of props) {
+      const a = revealAt(p.x, p.z, t, .24, p.del) * (1 - back);
+      p.g.visible = a > .002;
+      if (p.g.visible) p.g.scale.setScalar(Math.max(.0001, Math.pow(a, .78)));
+    }
+    if (flyer) {
+      const a = t * flyer.w + flyer.ph;
+      flyer.g.position.set(Math.cos(a) * flyer.r, flyer.y + Math.sin(t * 2.1 + flyer.ph) * .05, Math.sin(a) * flyer.r);
+      flyer.g.rotation.y = -a + Math.PI / 2;
+    }
+    for (const m of mixers) m.setTime(t * .9);
+    for (const gl of glows) gl.m.emissiveIntensity = gl.base * (.88 + .14 * Math.sin(t * 2.6 + gl.ph));
+  };
+}
 
 /* ---------- 转盘：几乎照搬 vinyl/player.js（改成可多次调用） ---------- */
 function buildTurntable(scene) {
@@ -152,8 +388,12 @@ async function makeRecord(def, idx) {
       // 夜景：city-world 会把整块画布染成深夜蓝（原本是全屏页面）；这里保持入口页的纸色底：
       // 每帧在它更新完之后，把 background / fog 改回纸色，夜里靠霓虹楼群与灯来读。
       const inner = animate;
+      let props = null;
+      try { props = await dressNeonNight(rotor, revealAt); }
+      catch (e) { console.warn('[霓虹夜] 配件加载失败：', e && e.message); }
       animate = (t, opts) => {
         inner(t, opts);
+        if (props) props(t, opts);
         if (scene.background && scene.background.setHex) scene.background.setHex(0xfafaf7);
         if (scene.fog && scene.fog.color) scene.fog.color.setHex(0xfafaf7);
       };
