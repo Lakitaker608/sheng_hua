@@ -5685,6 +5685,7 @@
       const AUDIO_TREE_MODELS = ['tree_default', 'tree_oak', 'tree_tall', 'tree_fat', 'tree_thin',
         'tree_detailed', 'tree_blocks', 'tree_cone', 'tree_simple', 'tree_oak_fall', 'tree_tall_fall'];
       let audioTreeAmt = 0;
+      let flowT = 0;   // 全场流动相位（随响度加速；生长量饱和后仍持续前进）
 
       function buildScatter(loader, cfg) {
         const d = {
@@ -5830,18 +5831,21 @@
         }
       }
 
-      function updateScatter(d, amount, arid) {
+      function updateScatter(d, amount, arid, flowT) {
         if (!d.meshes.length) return;
         const on = amount > 0.02;
         for (const im of d.meshes) im.visible = on;
         if (!on) { d.lastAmt = 0; return; }
         const ar = arid || 0;
-        // 生长量或旱化程度几乎没变时跳过矩阵更新
+        const flow = (d.cfg && d.cfg.flow) || 0;
+        // 生长量或旱化程度几乎没变时跳过矩阵更新（有 flow 时每帧仍推进）
         if (d.lastAmt !== undefined &&
             Math.abs(amount - d.lastAmt) < 0.0025 &&
-            Math.abs((d.lastArid || 0) - ar) < 0.004) return;
+            Math.abs((d.lastArid || 0) - ar) < 0.004 &&
+            (!flow || Math.abs((d.lastFlow || 0) - flowT) < 0.025)) return;
         d.lastAmt = amount;
         d.lastArid = ar;
+        d.lastFlow = flowT;
         const nClu = d.cluster || 1;
         // 旱化时每簇留下的株数变少，间距摊开
         const keepClu = Math.max(1, Math.round(nClu * (1 - 0.55 * ar)));
@@ -5851,6 +5855,12 @@
           let g = (amount - thr) / 0.30;
           g = g < 0 ? 0 : (g > 1 ? 1 : g);
           if (nClu > 1 && (i % nClu) >= keepClu) g = 0; // 簇内被旱化剔除的成员
+          if (flow && g > 0) {
+            // 全场流动：两道交叉行波按位置轻轻推拉已长成的花草/树 —— 后期长满后仍在动
+            const wv = Math.sin(d.pos[i].x * .52 + d.pos[i].z * .33 - flowT) * .62
+                     + Math.sin(d.pos[i].x * .21 - d.pos[i].z * .37 + flowT * .63 + d.thr[i] * 2.0) * .38;
+            g *= 1 - flow * (.5 + .5 * wv);
+          }
           const sc = d.scl[i] * g;
           _bv.set(sc, sc, sc);
           if (d.cx && d.cx.length > i) {
@@ -5873,9 +5883,9 @@
         buildBioTextures();
         const loader = new GLTFLoader();
         // 花：三种颜色各 80 株
-        buildScatter(loader, { model: 'flower_redA', n: 80, seed: 1.7, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom' });
-        buildScatter(loader, { model: 'flower_yellowA', n: 80, seed: 3.1, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom' });
-        buildScatter(loader, { model: 'flower_purpleA', n: 80, seed: 5.3, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom' });
+        buildScatter(loader, { model: 'flower_redA', n: 80, seed: 1.7, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom', flow: .40 });
+        buildScatter(loader, { model: 'flower_yellowA', n: 80, seed: 3.1, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom', flow: .40 });
+        buildScatter(loader, { model: 'flower_purpleA', n: 80, seed: 5.3, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom', flow: .40 });
         // 仙人掌随沙化渐生，数量给足，并补一组远景
         buildScatter(loader, { model: 'cactus_short', n: 70, seed: 2.3, minR: 4.5, maxR: 22.0, y: 0.015, scale: [0.825, 1.425], parent: grassGroup, grow: 'arid' });
         buildScatter(loader, { model: 'cactus_tall', n: 40, seed: 6.1, minR: 5.0, maxR: 22.0, y: 0.015, scale: [0.825, 1.35], parent: grassGroup, grow: 'arid' });
@@ -5907,7 +5917,7 @@
             model: B.grass, n: B.gn, seed: B.seed + 0.5,
             minR: B.minR, maxR: B.maxR, centers: cs, groveR: B.groveR,
             y: 0.014, scale: B.gScale, cluster: B.gCluster, spread: 1.15,
-            parent: grassGroup, grow: 'bloom',
+            parent: grassGroup, grow: 'bloom', flow: .24,
           });
           // 再混入少量花
           const MODELS = (bi === 0)
@@ -5918,7 +5928,7 @@
               model: MODELS[ci], n: B.fn, seed: B.seed + 3.3 + ci * 1.7,
               minR: B.minR, maxR: B.maxR, centers: cs, groveR: B.groveR * 0.8,
               y: 0.020, scale: B.fScale, cluster: 2, spread: 0.85,
-              parent: grassGroup, grow: 'bloom',
+              parent: grassGroup, grow: 'bloom', flow: .36,
             });
           }
         }
@@ -5927,7 +5937,7 @@
           buildScatter(loader, {
             model: AUDIO_TREE_MODELS[ai], n: 9, seed: 37.1 + ai * 2.77,
             minR: 2.6, maxR: 44.0, y: 0.012, scale: [0.9, 1.7],
-            parent: grassGroup, grow: 'audio', avoid: inVillageZone, wave: 'radial',
+            parent: grassGroup, grow: 'audio', avoid: inVillageZone, wave: 'radial', flow: .24,
           });
         }
         buildFauna();
@@ -6317,7 +6327,7 @@
                 for (let vi = 0; vi < VILLAGES.length; vi++) {
                   const V = VILLAGES[vi];
                   const vx = V.R * Math.sin(V.a), vz = V.R * Math.cos(V.a);
-                  if (Math.hypot(x - vx, z - vz) < 13.5) { ok = false; break; }
+                  if (Math.hypot(x - vx, z - vz) < 15.5) { ok = false; break; }
                 }
                 if (ok) break;
               }
@@ -6335,15 +6345,32 @@
               const want = names[Math.floor(h1(di * 9.1 + k * 2.3) * names.length) % names.length];
               const clip = clips.find(c => c.name === want)
                 || clips.find(c => /^idle/i.test(c.name)) || clips[0];
+              let idleA = null, walkA = null;
               if (clip) {
-                const action = mixer.clipAction(clip);
-                action.play();
-                action.time = h1(di * 4.3 + k * 1.9) * (clip.duration || 1);
+                idleA = mixer.clipAction(clip);
+                idleA.play();
+                idleA.time = h1(di * 4.3 + k * 1.9) * (clip.duration || 1);
+              }
+              const walkClip = clips.find(c => /^walk$/i.test(c.name))
+                || clips.find(c => /walk/i.test(c.name));
+              if (walkClip) {
+                walkA = mixer.clipAction(walkClip);
+                walkA.play();
+                walkA.time = h1(di * 5.7 + k * 3.3) * (walkClip.duration || 1);
+                walkA.setEffectiveWeight(0);
               }
               ANIMALS.push({
                 wrap, mixer, grow: def.grow, baseScale: sc,
                 thr: 0.08 + h1(di * 17.3 + k * 6.1 + def.seed) * 0.55,
                 cur: 0, on: false, acc: 0,
+                // 流动：以原落点为圆心慢踱小圈，走走停停（Walk / Idle 权重交叉）
+                cx: x, cz: z, ang: h1(di * 19.1 + k * 4.7 + def.seed) * Math.PI * 2,
+                orbR: .9 + h1(di * 23.3 + k * 5.9 + def.seed) * 1.4,
+                orbW: (h1(di * 29.9 + k * 7.1 + def.seed) < .5 ? -1 : 1) *
+                      (.08 + h1(di * 31.7 + k * 3.7 + def.seed) * .10),
+                swPh: h1(di * 37.3 + k * 2.9 + def.seed) * Math.PI * 2,
+                swW: .20 + h1(di * 41.1 + k * 6.7 + def.seed) * .22,
+                idleA, walkA, wk: 0,
               });
             }
             animalsLoadedDefs++;
@@ -6355,9 +6382,11 @@
         });
       }
 
+      let animalT = 0;
       function updateAnimals(dt, bloomAmt) {
         if (!ANIMALS_ON || !animalsBuilt || !ANIMALS.length) return;
         const winterK = Math.max(0, 1 - SEASON.winter);
+        animalT += dt;
         const k = 1 - Math.exp(-dt / 0.6);
         for (let i = 0; i < ANIMALS.length; i++) {
           const a = ANIMALS[i];
@@ -6373,6 +6402,20 @@
           }
           if (!a.on) { a.on = true; a.wrap.visible = true; }
           a.wrap.scale.setScalar(a.baseScale * a.cur);
+          if (a.walkA) {
+            // 流动：原地生活的动物开始绕原落点踱小圈（走走停停）；响度越高走得越快
+            const wv = .5 + .5 * Math.sin(animalT * a.swW + a.swPh);
+            a.wk = wv * wv * (3 - 2 * wv);
+            a.ang += dt * a.orbW * a.wk * (.5 + Math.min(1, AVG.loud));
+            a.walkA.setEffectiveWeight(a.wk);
+            if (a.idleA) a.idleA.setEffectiveWeight(1 - a.wk);
+            a.wrap.position.x = a.cx + Math.cos(a.ang) * a.orbR;
+            a.wrap.position.z = a.cz + Math.sin(a.ang) * a.orbR;
+            if (a.wk > .05) {
+              const dir = a.orbW < 0 ? -1 : 1;
+              a.wrap.rotation.y = Math.atan2(-Math.sin(a.ang) * dir, Math.cos(a.ang) * dir);
+            }
+          }
           // 混控器限频：SSAO 开启时 20Hz，否则 30Hz（参数 dt 累积后一次推进，速度不变）
           a.acc += dt;
           const step = (ssaoOn && composer) ? 0.05 : 0.033;
@@ -6490,6 +6533,8 @@
         const autumnBloom = 1 - 0.60 * SEASON.autumn;      // 秋季花期收 60%，和冬季归零同一梯度
         const bloomAmt = Math.min(1, BIO.bloom * bloomW * bloomWet) * (1 - 0.65 * BIO.arid) * autumnBloom;
         const winterK = Math.max(0, 1 - SEASON.winter);
+        // 全场流动相位：响度越高越快；bloom / 树长满之后仍一直推进
+        flowT += dt * (.26 + .9 * Math.min(1, AVG.loud));
         // 音频驱动树：响度 → 生长量（0~1），与 bloom 无关；响度起落 → 森林向外流动/退去
         {
           const aWant = Math.max(0, Math.min(1, (AVG.loud - 0.18) / 0.55));
@@ -6508,7 +6553,7 @@
           } else {
             amt = bloomAmt;
           }
-          updateScatter(sd, amt, BIO.arid);
+          updateScatter(sd, amt, BIO.arid, flowT);
         }
         // 小生物：蝴蝶随花期（受 bloomAmt 约束，冬季自动为 0）、萤火虫随暗场
         updateFauna(dt, bloomAmt);
