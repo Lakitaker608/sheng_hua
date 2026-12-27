@@ -109,6 +109,7 @@
       const GROUND_GRID = _pickRec('groundgrid', ['on', 'off'], 'on') === 'on';
       const GROUND_BAR = Math.round(_numRec('bar', 4, 1.5, 8.5));          // 每小节拍数
       const BPMMUL = _numRec('bpmmul', 1.0, 0.19, 4.0);                    // 拍长倍率
+      const DUSK = Math.max(0, _numRec('dusk', .65, -0.01, 1.01));          // 白昼黄昏暗橙强度（0~1）
       let BAR_FX = Math.max(0, _numRec('barfx', 1.0, -0.01, 2.0));       // 夜景灯光按小节呼吸（0 关）
       let CITY_RAIN_FORCE = _numRec('cityrain', -1, -1.5, 1.001);        // 城市雨量：-1 跟随音乐
       let CITY_WX_FORCE = _pickRec('citywx', ['auto', 'clear', 'wind', 'haze', 'storm'], 'auto'); // 城市白昼天气：auto=跟随基调
@@ -923,6 +924,12 @@
           (LIVE_TONE.bright - LIVE_TONE.weight - EMO_BIAS) * 2.2));
       }
 
+      // 白昼城市情绪色（和情绪天空同向：u>0 joy → 暖，u<0 sad → 冷；只做轻染 ±10% 左右）
+      function cityMoodRGB(u) {
+        const joy = Math.max(0, u), sad = Math.max(0, -u);
+        return [1 + .10 * joy - .12 * sad, 1 + .02 * joy - .03 * sad, 1 - .10 * joy + .10 * sad];
+      }
+
       // 欢快/激烈度 0~1：响度为主（与 HUD「激烈」阈值 .66 对齐）+ 快节奏辅助。
       // auto 季节用它给「明亮·轻」的冬季候选打折：欢快歌不再误触下雪，清冷·轻照常入冬。
       const CHEER_E0 = 0.40, CHEER_E1 = 0.66;
@@ -1021,9 +1028,13 @@
         topCalm: new THREE.Color(0x4a9fe6), horCalm: new THREE.Color(0xdcf3f4),
         topSad: new THREE.Color(0x586c80), horSad: new THREE.Color(0xa3b2bd),
         topJoy: new THREE.Color(0xf3b25a), horJoy: new THREE.Color(0xffb59c),
+        duskTop: new THREE.Color(0x5a4b63), duskHor: new THREE.Color(0xc8845c),   // 暗淡橙黄昏
+        stormTop: new THREE.Color(0x46515e),                                    // 坏天气的阴云顶
         sunWarm: new THREE.Color(0xffd08a), sunCool: new THREE.Color(0xb9c8d6),
         _top: new THREE.Color(), _hor: new THREE.Color()
       };
+      const SKY_NOW = { top: new THREE.Color(), hor: new THREE.Color(), sunny: 1, dim: 1, duskK: 0, rainbowK: 0 };
+      let skyRainbowA = 0;
       const skyMoodDome = (function () {
         const geo = new THREE.SphereGeometry(180, 32, 20);
         const n = geo.attributes.position.count;
@@ -1040,13 +1051,77 @@
         for (let i = 0; i < pa.count; i++) a[i] = pa.getY(i) / 180;
         return a;
       })();
+      function makeSkyRainbowTexture() {
+        try {
+          const W = 1536, H = 512;
+          const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+          const g = cv.getContext('2d');
+          if (!g) return null;
+          // 与 sun.position 水平方向相对的那一侧：只有一道（不再均布 3 道）
+          const sunAz = Math.atan2(sun.position.z, sun.position.x);
+          const antiAz = sunAz + Math.PI;
+          const uC = ((0.5 - antiAz / (Math.PI * 2)) % 1 + 1) % 1;
+          const cx = uC * W, by = H * 1.02;
+          // 真实彩虹的色序：外红 → 橙 → 黄 → 绿 → 蓝 → 靛 → 内紫
+          const cols = ['#ff4d4d', '#ff9a2e', '#ffe14a', '#4fd66a', '#33bfff', '#4f6cff', '#8a4fff'];
+          g.lineCap = 'round';
+          for (let ci = 0; ci < cols.length; ci++) {
+            const rad = H * (.50 + (cols.length - 1 - ci) * .0175);  // 总带宽 .105H = 原来 .21H 的 1/2
+            g.strokeStyle = cols[ci];
+            for (let pass = 0; pass < 3; pass++) {
+              g.globalAlpha = pass === 0 ? .22 : .08;
+              g.lineWidth = H * (.0105 + pass * .0075);              // 线宽也减半
+              g.beginPath(); g.arc(cx, by, rad, Math.PI * 1.03, Math.PI * 1.97); g.stroke();
+            }
+          }
+          g.globalAlpha = 1;
+          const tx = new THREE.CanvasTexture(cv);
+          tx.colorSpace = THREE.SRGBColorSpace;
+          tx.minFilter = THREE.LinearFilter; tx.generateMipmaps = false;
+          return tx;
+        } catch (e) { return null; }
+      }
+      const skyRainbow = (function () {
+        const tex = makeSkyRainbowTexture();
+        if (!tex) return null;
+        // 用不透明 + alphaTest 走 opaque pass（排在楼之前），depthTest 才能让彩虹严格藏在楼后；
+        // 透明度不用 blending，靠 alphaTest 从强到弱收边来淡入淡出。
+        const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, alphaTest: .36, depthWrite: false, fog: false, toneMapped: false });
+        const m = new THREE.Mesh(new THREE.SphereGeometry(176, 48, 24), mat);
+        m.frustumCulled = false; m.renderOrder = -999; m.visible = false; m.name = 'joy-rainbow';
+        scene.add(m);
+        return m;
+      })();
+
       function applyEmotionSky() {
-        if (mode !== 'city' || NIGHT.t > .5) { skyMoodDome.visible = false; return; }
+        if (mode !== 'city' || NIGHT.t > .5) {
+          skyMoodDome.visible = false;
+          if (skyRainbow) skyRainbow.visible = false;
+          return;
+        }
         skyMoodDome.visible = true;
         const u = emotionU();
-        const sad = Math.max(0, -u), joy = Math.max(0, u);
-        const top = SKY_MOOD._top.copy(SKY_MOOD.topCalm).lerp(SKY_MOOD.topSad, sad).lerp(SKY_MOOD.topJoy, joy);
-        const hor = SKY_MOOD._hor.copy(SKY_MOOD.horCalm).lerp(SKY_MOOD.horSad, sad).lerp(SKY_MOOD.horJoy, joy);
+        const joy = Math.max(0, u);
+        const sstep = (a, b, x) => { const k = Math.max(0, Math.min(1, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+        // 天气底：sun / sky / fogCol 说话；情绪只在天气允许的范围内染色
+        const sunny = Math.max(0, Math.min(1, (CITY_DAY.sun - .26) / (.95 - .26)));
+        const overcast = 1 - sunny;
+        const dim = Math.max(.32, Math.min(1.10, CITY_DAY.sky / 2.10));
+        SKY_NOW.sunny = sunny; SKY_NOW.dim = dim;
+        const top = SKY_NOW.top.copy(SKY_MOOD.topCalm).lerp(SKY_MOOD.stormTop, overcast);
+        const hor = SKY_NOW.hor.copy(SKY_MOOD.horCalm).lerp(CITY_DAY.fogCol, .8 * overcast);
+        // dusk 参数：平静 ↔ 轻度哀伤的窗口里把天空压成暗橙；joy / 深 sad 都淡出
+        const duskWin = (1 - sstep(.05, .40, u)) * (1 - sstep(.45, .95, -u));
+        const duskK = Math.max(0, Math.min(1, DUSK * duskWin * (.15 + .85 * sunny)));
+        SKY_NOW.duskK = duskK;
+        if (duskK > .001) { top.lerp(SKY_MOOD.duskTop, duskK); hor.lerp(SKY_MOOD.duskHor, duskK); }
+        // 只有深度哀伤才转灰蓝（不再一出现负 u 就压掉 dusk）
+        const deepSad = Math.max(0, Math.min(1, (-u - .45) / .50));
+        if (deepSad > .001) {
+          const sk = deepSad * (.40 + .60 * sunny);
+          top.lerp(SKY_MOOD.topSad, sk); hor.lerp(SKY_MOOD.horSad, sk);
+        }
+        top.multiplyScalar(dim); hor.multiplyScalar(dim);
         const attr = skyMoodDome.geometry.attributes.color;
         for (let i = 0; i < attr.count; i++) {
           const y = _skyY[i];
@@ -1054,16 +1129,24 @@
           else { attr.setXYZ(i, hor.r * .82, hor.g * .82, hor.b * .82); }
         }
         attr.needsUpdate = true;
-        if (scene.fog) {
-          scene.fog.near *= (1 - .55 * sad);
-          scene.fog.far *= (1 - .45 * sad);
-          scene.fog.color.lerp(SKY_MOOD.horSad, sad * .45);
+        // joy → 彩虹贴图壳（慢慢淡入，不跟小节抖）
+        if (skyRainbow) {
+          const rbGoal = Math.max(0, Math.min(1, joy * 1.6)) * (.20 + .80 * sunny) * (1 - overcast);
+          skyRainbowA += (rbGoal - skyRainbowA) * (1 - Math.exp(-drawDt / .6));
+          if (skyRainbowA < .004) skyRainbowA = 0;
+          skyRainbow.visible = skyRainbowA > .004;
+          skyRainbow.material.alphaTest = .34 * (1 - Math.min(1, skyRainbowA)) + .02;
         }
-        if (sun) {
-          sun.color.lerp(SKY_MOOD.sunCool, sad * .55).lerp(SKY_MOOD.sunWarm, joy * .55);
-          sun.intensity *= (1 - .35 * sad) * (1 + .10 * joy);
-        }
+        SKY_NOW.rainbowK = skyRainbowA;
+        // 雾距 / 光强由 CITY_DAY 天气统一管；情绪只给阳光一点色温
+        if (sun) sun.color.lerp(SKY_MOOD.sunCool, deepSad * .30).lerp(SKY_MOOD.sunWarm, joy * .25);
       }
+      globalThis.__citysky = () => console.info('[city-sky] u=' + emotionU().toFixed(2) +
+        ' sunny=' + SKY_NOW.sunny.toFixed(2) + ' dim=' + SKY_NOW.dim.toFixed(2) +
+        ' dusk=' + DUSK.toFixed(2) + ' duskK=' + SKY_NOW.duskK.toFixed(2) +
+        ' rainbow=' + SKY_NOW.rainbowK.toFixed(2) +
+        ' top=#' + SKY_NOW.top.getHexString() + ' hor=#' + SKY_NOW.hor.getHexString() +
+        ' wx=' + CITY_DAY.kind);
 
       /* ==== 城市白昼 · 立体云（低多边形积云，InstancedMesh） ====
          近 / 远两层球团拼成积云，放世界空间里；随情绪天空和 CITY_DAY 天气染色，
@@ -1161,13 +1244,13 @@
           L.g.position.y = Math.sin(t * .23 + L.ph) * L.bob;
         }
         // 云的颜色跟情绪天空 + 天气（只轻染，主光仍来自太阳 / 半球光）
-        const u = emotionU(), joy = Math.max(0, u), sad = Math.max(0, -u);
+        const joy = Math.max(0, emotionU());
+        const sunny = SKY_NOW.sunny;
         const c = CITY_CLOUDS.mat.color;
         c.setRGB(1, 1, 1);
-        c.lerp(SKY_MOOD._hor, .12).lerp(SKY_MOOD.horJoy, .20 * joy).lerp(SKY_MOOD.topSad, .16 * sad);
-        const sunny = Math.max(0, Math.min(1, (CITY_DAY.sun - .25) / .65));
-        c.lerp(CITY_DAY.fogCol, .08).multiplyScalar(.62 + .38 * sunny);
-        CITY_CLOUDS.mat.emissive.copy(SKY_MOOD._hor).lerp(SKY_MOOD.horJoy, .25 * joy);
+        c.lerp(SKY_NOW.hor, .12).lerp(CITY_DAY.fogCol, .08).lerp(SKY_MOOD.sunWarm, .12 * joy);
+        c.multiplyScalar(.62 + .38 * sunny);
+        CITY_CLOUDS.mat.emissive.copy(SKY_NOW.hor).lerp(SKY_MOOD.sunWarm, .12 * joy);
         CITY_CLOUDS.mat.emissiveIntensity = .22 + .20 * sunny;   // 阴雨/雾霾时云更灰更暗
       }
 
@@ -1264,9 +1347,8 @@
         } catch (e) { return null; }
       }
 
-      // 地面平滑状态和冷暖目标色
-      const GROUND_SMOOTH_TAU = 0.75;                  // 色相轴平滑时间
-      const GND = { wS: 0.42, wS2: 0.42, wSlow: 0.42, wInit: false };
+      // 地面状态：冷暖轴每小节只采一次；呼吸 / 变色共用同一个小节包络
+      const GND = { barAxis: 0, barAxisCur: 0, lastPhase: 0, init: false };
       const GROUND_WARM = new THREE.Color(0xDBAF72);   // 暖色
       const GROUND_COOL = new THREE.Color(0x93B4DA);   // 冷色
       const _gndCol = new THREE.Color();
@@ -1371,31 +1453,28 @@
         if (CITY_TINT <= 0 && GROUND_FX <= 0 && wet <= 0.001) return;
         const dayK = Math.max(0, 1 - NIGHT.t);
 
-        // 一小节一次起伏：相位 0 是重音，峰更尖、谷更平
+        // 一小节一次振动：wBar 是唯一节拍包络（TEMPO.phase 一小节一循环）
         let br = 1;
         let wBar = 1;
+        // 冷暖轴也锁到小节线：每个 bar 只在相位回绕时采一次 emotionU，轴不再 0.75s 乱跳
+        if (!GND.init) {
+          GND.init = true; GND.lastPhase = TEMPO.phase;
+          GND.barAxis = Math.max(-1, Math.min(1, emotionU())); GND.barAxisCur = GND.barAxis;
+        }
+        if (GND.lastPhase > .8 && TEMPO.phase < .2) GND.barAxis = Math.max(-1, Math.min(1, emotionU()));
+        GND.lastPhase = TEMPO.phase;
+        GND.barAxisCur += (GND.barAxis - GND.barAxisCur) * (1 - Math.exp(-dt / .18));
+        const axis = GND.barAxisCur;
+        const confK = Math.max(0, Math.min(1, TEMPO.conf / .35));
         if (GROUND_FX > 0) {
           wBar = Math.pow(0.5 + 0.5 * Math.cos(TEMPO.phase * Math.PI * 2), 1.4);
-          const amp = GROUND_FX * (0.20 * dayK + 0.12 * NIGHT.t);
+          const amp = GROUND_FX * (0.20 * dayK + 0.12 * NIGHT.t) * (.55 + .45 * confK);
           br = 1 + amp * (wBar * 2 - 1);
         }
-
-        // 冷暖轴以相对慢均值的摆动为主，再混一点绝对值；色相按句子级平滑
-        const tau = GROUND_SMOOTH_TAU;
-        if (!GND.wInit) {
-          GND.wS = LIVE_TONE.weight; GND.wS2 = GND.wS;
-          GND.wSlow = GND.wS; GND.wInit = true;
-        }
-        const kW = 1 - Math.exp(-dt / tau);
-        GND.wS += (LIVE_TONE.weight - GND.wS) * kW;
-        GND.wS2 += (GND.wS - GND.wS2) * kW;
-        GND.wSlow += (GND.wS2 - GND.wSlow) * (1 - Math.exp(-dt / 4.0));
-        const axisAbs = Math.max(-1, Math.min(1, (GND.wS2 - 0.42) * 3.0));
-        const axisRel = Math.max(-1, Math.min(1, (GND.wS2 - GND.wSlow) * 10.0));
-        const axis = Math.max(-1, Math.min(1, 0.35 * axisAbs + 0.65 * axisRel));
         const kCol = Math.min(0.72, GROUND_FX * (0.60 * dayK + 0.24 * NIGHT.t));
         const tgt = (axis > 0) ? GROUND_WARM : GROUND_COOL;
-        const mix = Math.abs(axis) * kCol;
+        // 色偏与亮度共用同一个小节波：整个地面一小节只起伏一次
+        const mix = Math.abs(axis) * kCol * (0.45 + 0.55 * wBar);
 
         if (PIX.paving && PIX.paving.color) {
           const b = ensureEnvBase('paving', PIX.paving.color);
@@ -1467,7 +1546,8 @@
         cityTintVer = TONE.ver;
         cityTintN = cityGroup.children.length;
 
-        const c = toneTint();
+        const uS = audioLive() ? emotionU() : Math.max(-1, Math.min(1, (TONE.bright - TONE.weight - EMO_BIAS) * 2.2));
+        const c = cityMoodRGB(uS);
         const r = 1 + (c[0] - 1) * CITY_TINT;
         const g = 1 + (c[1] - 1) * CITY_TINT;
         const b = 1 + (c[2] - 1) * CITY_TINT;
@@ -1525,13 +1605,13 @@
         LIVE_TONE.tonal += ((1 - FEAT.flat) - LIVE_TONE.tonal) * k;
         LIVE_TONE.weight += (FEAT.low - LIVE_TONE.weight) * k;
 
-        const c = toneTint(LIVE_TONE);
+        const c = cityMoodRGB(emotionU());
         const r = 1 + (c[0] - 1) * CITY_TINT;
         const g = 1 + (c[1] - 1) * CITY_TINT;
         const b = 1 + (c[2] - 1) * CITY_TINT;
 
-        // 色盘跟随实时音色
-        updatePalette(LIVE_TONE, dt);
+        // 白昼楼栋色阶跟随同一个情绪轴
+        updatePalette(dt);
 
         // 未被辐射到的背景建筑用整体冷暖色
         for (const mm of SHARED_MAT.values()) {
@@ -2206,6 +2286,7 @@
               m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
               const mats = [];
               const clipPlane = attachLayerClip(m, mats);
+              if (!useNightPool) addCitySnowHeights(m);   // 白昼 pen 楼：同一套冬季雪顶 / 侧壁去饱和
 
               // 招牌材质要在 attachLayerClip 之后取；它会克隆材质，提前取到的引用不会生效
               const signMats = [];
@@ -2651,32 +2732,25 @@
           p.wrap.position.set(fit.x, 0, fit.z);
           p.wrap.scale.set(sxz, sy, sxz);
 
-          // 每栋分到一个色盘颜色，每帧跟随色盘
-          if (!p.palK) p.palK = (i % PAL_N) + 1;
+          // 每栋只取同一情绪色的 3 档明度（不再有多彩色相）
+          if (!p.palK || p.palK > PAL_N) p.palK = (i % PAL_N) + 1;
           const pk = p.palK - 1;
           const pcol = PAL_RGB[pk] || [1, 1, 1];
           if (p.mats && !p.nightPen) {          // 夜景 pen 由招牌面板发光
-            const ec = emotionColor();
-            const cast = emotionCast();
+            const mood = cityMoodRGB(emotionU());
             // 自发光只做轻微呼吸，强度压得很低
             const glowK = MOOD_GLOW * (0.02 + 0.09 * AVG.loud) * (1 - NIGHT.t);
             for (const mm of p.mats) {
-              if (PEN_COLOR_MODE === 'unified') {
-                if (mm.color && mm.color.setRGB) mm.color.setRGB(ec.r, ec.g, ec.b);
-              } else if (mm.color && mm.color.setRGB) {
-                // 把色盘色往自身亮度拉 22%，避免像塑料霓虹
-                const luma = 0.2126 * pcol[0] + 0.7152 * pcol[1] + 0.0722 * pcol[2];
-                const DR = pcol[0] + (luma - pcol[0]) * 0.22;
-                const DG = pcol[1] + (luma - pcol[1]) * 0.22;
-                const DB = pcol[2] + (luma - pcol[2]) * 0.22;
-                mm.color.setRGB(DR * cast[0], DG * cast[1], DB * cast[2]);
+              if (mm.color && mm.color.setRGB) {
+                if (PEN_COLOR_MODE === 'unified') mm.color.setRGB(mood[0], mood[1], mood[2]);
+                else mm.color.setRGB(pcol[0], pcol[1], pcol[2]);
               }
               // 自发光贴图跟主贴图走，保留窗线
               if (mm.map && mm.emissiveMap !== mm.map) {
                 mm.emissiveMap = mm.map;
                 mm.needsUpdate = true;
               }
-              if (mm.emissive) mm.emissive.copy(ec);
+              if (mm.emissive) mm.emissive.setRGB(mood[0], mood[1], mood[2]);
               if (mm.emissiveIntensity !== undefined) mm.emissiveIntensity = glowK;
             }
           }
@@ -4213,21 +4287,9 @@
         });
       }
 
-      // 鲜明色盘：7 个颜色，每栋绘制物取一个并向周围扩散
-      const PAL_N = 7;
-      // 饱和度倍率
-      const PAL_SAT = 0.70;
-
-      const PAL_WARM = [
-        [1.50, 0.70, 0.54], [1.52, 0.94, 0.56], [1.42, 1.14, 0.62],
-        [1.06, 1.30, 0.68], [0.80, 1.24, 0.94], [0.82, 1.04, 1.30],
-        [1.14, 0.76, 1.24],
-      ];
-      const PAL_COOL = [
-        [1.26, 0.84, 0.88], [1.32, 0.96, 0.78], [1.16, 1.12, 0.82],
-        [0.78, 1.30, 1.02], [0.66, 1.16, 1.40], [0.74, 0.92, 1.52],
-        [0.98, 0.78, 1.44],
-      ];
+      // 白昼楼栋统一情绪色：只有 1 条情绪色相（joy 暖 → sad 冷），用 3 档明度区分每栋
+      const PAL_N = 3;
+      const PAL_TIERS = [.86, 1.0, 1.14];
 
       const PAL_MESH = new Set();   // 每个 mesh 单独的颜色，用于平滑渐变
       const PAL_RGB = [];
@@ -4250,17 +4312,11 @@
         return m;
       }
 
-      function updatePalette(src, dt) {
-        const t = src || { bright: 0.5, tonal: 0.5, weight: 0.5 };
-        let warm = 0.55 * t.weight + 0.45 * (1 - t.bright);
-        warm = warm < 0 ? 0 : (warm > 1 ? 1 : warm);
-        const satMul = 1.0 + 0.85 * (1 - t.tonal);
+      function updatePalette(dt) {
+        const cm = cityMoodRGB(Math.max(-1, Math.min(1, emotionU())));
         for (let k = 0; k < PAL_N; k++) {
-          const w = PAL_WARM[k], c = PAL_COOL[k];
-          for (let ch = 0; ch < 3; ch++) {
-            const v = c[ch] + (w[ch] - c[ch]) * warm;
-            PAL_RGB[k][ch] = 1 + (v - 1) * satMul * PAL_SAT;
-          }
+          const tier = PAL_TIERS[k];
+          for (let ch = 0; ch < 3; ch++) PAL_RGB[k][ch] = 1 + (cm[ch] * tier - 1) * .68;
         }
         // 颜色向目标色平滑过渡
         const kmix = 1 - Math.exp(-(dt || 0.016) * 9.0);
@@ -4272,7 +4328,7 @@
           m.color.b += (cc[2] - m.color.b) * kmix;
         }
       }
-      updatePalette(null);
+      updatePalette(0);
 
       const RIPPLE_R = 12.0;    // 基础辐射半径
       const RIPPLE_SEC = 1.10;    // 扩到最大半径所需时间
@@ -5030,10 +5086,17 @@
             .replace('#include <common>', '#include <common>\nuniform float uCitySnow;\nvarying float vCitySnowY;\nvarying float vCitySnowNy;')
             .replace('#include <color_fragment>', `#include <color_fragment>
             {
-              float _line = 1.10 - clamp( uCitySnow, 0.0, 1.0 ) * 1.20;
-              float _cover = smoothstep( _line - 0.06, _line + 0.06, vCitySnowY );
-              _cover *= smoothstep( 0.30, 0.65, vCitySnowNy );
-              diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.86, 0.90, 0.94 ), clamp( _cover, 0.0, 1.0 ) * 0.92 );
+              float _w = clamp( uCitySnow, 0.0, 1.0 );
+              // 顶端雪帽：按归一化高度在顶部约 15~20% 内包一圈（低机位也能看到），朝上的屋面一并吃雪
+              float _line = 1.06 - _w * 0.24;
+              float _band = smoothstep( _line - 0.025, _line + 0.025, vCitySnowY );
+              float _up = smoothstep( 0.30, 0.65, vCitySnowNy );
+              float _cover = max( _band * ( 0.82 + 0.18 * _up ), _up * _w );
+              // 侧壁：冬季只轻微去饱和（-14%）
+              float _l = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+              diffuseColor.rgb = mix( diffuseColor.rgb, vec3( _l ), 0.14 * _w );
+              // 顶端：明显更白的雪层
+              diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.93, 0.955, 0.985 ), clamp( _cover, 0.0, 1.0 ) * 0.95 );
             }`);
         };
         mat.needsUpdate = true;
