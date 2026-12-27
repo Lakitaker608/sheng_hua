@@ -1065,6 +1065,112 @@
         }
       }
 
+      /* ==== 城市白昼 · 立体云（低多边形积云，InstancedMesh） ====
+         近 / 远两层球团拼成积云，放世界空间里；随情绪天空和 CITY_DAY 天气染色，
+         随 CITY_DAY.wind 绕城缓缓流动（不是屏幕贴图）。?clouds=off 可关。 */
+      const CITY_CLOUDS_ON = _pickRec('clouds', ['on', 'off'], 'on') === 'on';
+      const CITY_CLOUDS = { built: false, layers: [], t: 0, mat: null, geo: null };
+      const cityCloudGroup = new THREE.Group();
+      cityCloudGroup.name = 'city-clouds';
+      cityCloudGroup.visible = false;
+      root.add(cityCloudGroup);
+
+      function buildCityClouds() {
+        if (CITY_CLOUDS.built || !CITY_CLOUDS_ON) return;
+        CITY_CLOUDS.built = true;
+
+        const geo = new THREE.IcosahedronGeometry(1, 1);
+        { // 上白下青灰的顶点色：积云自带「受光顶 / 阴面底」
+          const pa = geo.attributes.position;
+          const ca = new Float32Array(pa.count * 3);
+          for (let i = 0; i < pa.count; i++) {
+            const yy = Math.max(0, Math.min(1, pa.getY(i) * .5 + .5));
+            const k = yy * yy * (3 - 2 * yy);
+            ca[i * 3] = .64 + .36 * k; ca[i * 3 + 1] = .70 + .30 * k; ca[i * 3 + 2] = .80 + .20 * k;
+          }
+          geo.setAttribute('color', new THREE.BufferAttribute(ca, 3));
+        }
+        const mat = new THREE.MeshStandardMaterial({
+          vertexColors: true, flatShading: true, roughness: 1, metalness: 0, fog: true,
+          emissive: new THREE.Color(0x9fc2de), emissiveIntensity: .38,   // 提亮阴面：白昼云应是柔白的
+        });
+        const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion();
+        const _p = new THREE.Vector3(), _sv = new THREE.Vector3(), _c = new THREE.Color();
+        const _yAxis = new THREE.Vector3(0, 1, 0);
+
+        function addLayer(cfg) {
+          const puffs = [];
+          for (let i = 0; i < cfg.n; i++) {
+            const th = (i / cfg.n) * Math.PI * 2 + (h1(cfg.seed + i * 1.37) - .5) * .5;
+            const rad = cfg.rMin + h1(cfg.seed * 1.7 + i * 2.3) * (cfg.rMax - cfg.rMin);
+            const cy = cfg.yMin + h1(cfg.seed * 2.9 + i * 3.7) * (cfg.yMax - cfg.yMin);
+            const W = cfg.wMin + h1(cfg.seed * 3.3 + i * 4.1) * (cfg.wMax - cfg.wMin);
+            const n = cfg.pBase + Math.floor(h1(cfg.seed * 4.7 + i * 5.3) * cfg.pVar);
+            const ax = Math.cos(th), az = Math.sin(th), tx = -az, tz = ax;
+            for (let k = 0; k < n; k++) {
+              const u = (k + .5) / n * 2 - 1;
+              const offT = u * W * .44 + (h1(cfg.seed * 7.1 + i * 1.9 + k * 3.1) - .5) * W * .16;
+              const offR = (h1(cfg.seed * 8.3 + i * 2.7 + k * 1.3) - .5) * W * .36;
+              const offY = (h1(cfg.seed * 9.7 + i * 4.3 + k * 2.3) - .5) * W * .16;
+              const rx = W * (.24 + h1(cfg.seed * 10.9 + i * 3.1 + k * 1.1) * .14);
+              const ry = rx * (.55 + h1(cfg.seed * 12.3 + i * 2.9 + k * 2.7) * .20);
+              const rz = rx * (.75 + h1(cfg.seed * 13.7 + i * 1.7 + k * 3.3) * .30);
+              puffs.push({
+                x: ax * rad + tx * offT + ax * offR, y: cy + offY, z: az * rad + tz * offT + az * offR,
+                rx, ry, rz, rot: h1(cfg.seed * 15.1 + i * 5.7 + k * 1.7) * Math.PI * 2,
+              });
+            }
+          }
+          const mesh = new THREE.InstancedMesh(geo, mat, puffs.length);
+          mesh.frustumCulled = false;
+          mesh.castShadow = false; mesh.receiveShadow = false;
+          for (let i = 0; i < puffs.length; i++) {
+            const p = puffs[i];
+            _p.set(p.x, p.y, p.z); _q.setFromAxisAngle(_yAxis, p.rot); _sv.set(p.rx, p.ry, p.rz);
+            _m4.compose(_p, _q, _sv); mesh.setMatrixAt(i, _m4);
+            const v = .86 + h1(cfg.seed * 17.3 + i * .7) * .14;   // 每团云轻微明暗差
+            mesh.setColorAt(i, _c.setRGB(v, v, v));
+          }
+          mesh.instanceMatrix.needsUpdate = true;
+          if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+          const g = new THREE.Group();
+          g.add(mesh);
+          cityCloudGroup.add(g);
+          CITY_CLOUDS.layers.push({ g, mesh, speed: cfg.speed, bob: cfg.bob, ph: cfg.ph });
+        }
+
+        // 近层：抬头就有体积；远层：天际背景、吃一点雾
+        addLayer({ n: 14, rMin: 36, rMax: 56, yMin: 15, yMax: 24, wMin: 3.2, wMax: 6.0, pBase: 5, pVar: 3, seed: 3.7, speed: 1.0, bob: .45, ph: 0.0 });
+        addLayer({ n: 14, rMin: 70, rMax: 118, yMin: 30, yMax: 48, wMin: 6.5, wMax: 11.0, pBase: 4, pVar: 3, seed: 13.9, speed: .5, bob: .25, ph: 2.1 });
+        CITY_CLOUDS.mat = mat; CITY_CLOUDS.geo = geo;
+        console.info('[city] clouds ' + CITY_CLOUDS.layers.map(L => L.mesh.count).join('+') + ' puffs');
+      }
+
+      function updateCityClouds(dt) {
+        if (!CITY_CLOUDS_ON) { cityCloudGroup.visible = false; return; }
+        if (mode !== 'city') { cityCloudGroup.visible = false; return; }
+        if (!CITY_CLOUDS.built) buildCityClouds();
+        const show = NIGHT.t < .5;
+        cityCloudGroup.visible = show;
+        if (!show) return;
+        CITY_CLOUDS.t += dt;
+        const t = CITY_CLOUDS.t;
+        const w = .006 + CITY_DAY.wind * .012;       // 天晴慢，有风快
+        for (const L of CITY_CLOUDS.layers) {
+          L.g.rotation.y += dt * w * L.speed;
+          L.g.position.y = Math.sin(t * .23 + L.ph) * L.bob;
+        }
+        // 云的颜色跟情绪天空 + 天气（只轻染，主光仍来自太阳 / 半球光）
+        const u = emotionU(), joy = Math.max(0, u), sad = Math.max(0, -u);
+        const c = CITY_CLOUDS.mat.color;
+        c.setRGB(1, 1, 1);
+        c.lerp(SKY_MOOD._hor, .12).lerp(SKY_MOOD.horJoy, .20 * joy).lerp(SKY_MOOD.topSad, .16 * sad);
+        const sunny = Math.max(0, Math.min(1, (CITY_DAY.sun - .25) / .65));
+        c.lerp(CITY_DAY.fogCol, .08).multiplyScalar(.62 + .38 * sunny);
+        CITY_CLOUDS.mat.emissive.copy(SKY_MOOD._hor).lerp(SKY_MOOD.horJoy, .25 * joy);
+        CITY_CLOUDS.mat.emissiveIntensity = .22 + .20 * sunny;   // 阴雨/雾霾时云更灰更暗
+      }
+
       function applyEnvTone() {
         if (mode !== 'city') return;          // 自然风由天气系统驱动
         if (CITY_TINT <= 0) return;
@@ -4463,6 +4569,7 @@
         applyGroundDrive(drawDt);      // 地面：情绪色偏 + 亮度呼吸 + 夜景网格
         updateCars(drawDt);            // 车流：沿道路循环行驶 + 夜间车灯
         updateNatureWeather(drawDt);   // 自然风：基调驱动天气/环境
+        updateCityClouds(drawDt);      // 城市白昼：立体云流动 + 情绪/天气染色
         // 音频微调曝光；进入夜景时淡出，否则整幅画面会随音乐忽明忽暗
         const expMulRaw = 0.94 + 0.12 * Math.max(0, Math.min(1, (P.expo - 0.78) / 0.35));
         const expMul = expMulRaw + (1 - expMulRaw) * NIGHT.t;
@@ -8133,6 +8240,7 @@
         carGroup.visible = isCity;
         natureGroup.visible = isCity;
         skylineGroup.visible = isCity;
+        cityCloudGroup.visible = isCity;   // 夜间由 updateCityClouds 按 NIGHT.t 淡出
 
         // 自然风
         grassGroup.visible = isNature;
