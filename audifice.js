@@ -3461,7 +3461,8 @@
             }
             if (o.swing) { vegRecolor(p.mat); applyVegSway(p.mat, vegGeoHeight(p.geo)); vegSwayCount++; }
             parent.add(im);
-            if (o.flowerGate) FLOWER_GATE.push({ im: im, base: mats, count: count });
+            // flowerGate=true 沿旧规则（冬季全藏）；数值则是最低保留比例（画布花环：季相只收花，不抹掉画框）
+            if (o.flowerGate) FLOWER_GATE.push({ im: im, base: mats, count: count, minShow: (typeof o.flowerGate === 'number' ? o.flowerGate : 0) });
           }
           if (typeof o.onParts === 'function') o.onParts(parts);
           return true;
@@ -3481,10 +3482,13 @@
         // 草地植被：草丛、野花、灌木
         natureVegetation(loader);
 
+        // 中央原画布位置：常驻花环 + 画中树 + 树脚花带（不依赖音频，初看就不会空）
+        buildCanvasTrace(loader);
+
         // 郊区村庄
         buildSuburbanVillages(loader);
 
-        console.info('[自然] 草地材质就绪（中央 pen 绘制区已移除，改为全场生长）');
+        console.info('[自然] 草地材质就绪（中央 pen 绘制区已移除，原位留下花环与画中树，全场继续生长）');
       }
 
       // 自然风远景：三圈森林、两圈山峰和近景点缀，全部实例化或克隆
@@ -3898,6 +3902,169 @@
             }
           );
         }
+      }
+
+      // ---------------------------------------------------------------------------
+      // 中央画布记忆（自然风）
+      // 城市风的 4.8×4.8 画布是整座城的「纸面」。自然风删去 pen 楼后，这一位置改为一座
+      // 方形花园：四边三重花环、圈内五棵画中树、树脚再围花带。矩阵一次算好，全部是常驻
+      // 实例（不随 TONE / BIO / AVG 显隐），所以：
+      //   · 没有音乐、基调未定：花环和树照常在场，初始场景不空；
+      //   · 有音乐时：照常和全场一起随风摆动、吃旱化/秋/冬染色；花带冬季收缩到最低比例，
+      //     不像普通野花那样整圈消失，中央的原画布轮廓一年四季都读得出来。
+      // 坐标直接复用 CANVAS_SIZE，自然风的花园与城市风的纸面在同一位置、同一尺度。
+      // ---------------------------------------------------------------------------
+      function buildCanvasTrace(loader) {
+        const H = CANVAS_SIZE * 0.5;          // 2.40：原画布边缘
+        const Y = new THREE.Vector3(0, 1, 0);
+        const buckets = new Map();
+        const put = (model, x, z, s, y, seed) => {
+          let b = buckets.get(model);
+          if (!b) { b = { mats: [] }; buckets.set(model, b); }
+          const q = new THREE.Quaternion().setFromAxisAngle(Y, h1(seed * 4.7 + 0.61) * Math.PI * 2);
+          b.mats.push(new THREE.Matrix4().compose(
+            new THREE.Vector3(x, y, z), q, new THREE.Vector3(s, s, s)));
+        };
+
+        // 三种花色 × 三种花冠（A/B/C）：同一色带里混用不同花形，近看不像复制粘贴
+        const BLOOMS = [
+          ['flower_redA', 'flower_redB', 'flower_redC'],
+          ['flower_yellowA', 'flower_yellowB', 'flower_yellowC'],
+          ['flower_purpleA', 'flower_purpleB', 'flower_purpleC'],
+        ];
+        const FLOWER_Y = 0.020;
+        let nFlowers = 0;
+        const bloom = (x, z, s, hue, seed) => {
+          const set = BLOOMS[((hue % 3) + 3) % 3];
+          const model = set[Math.floor(h1(seed * 1.91 + 0.37) * 3) % 3];
+          put(model, x, z, s, FLOWER_Y, seed);
+          nFlowers++;
+        };
+
+        // ---------- 1) 画布四边：三重花环 ----------
+        // 沿原画布边缘 (±H, ±H) 顺时针一圈。三排错开花距：内排贴边、主排最高最密、外排收边。
+        // 主排种在画布边线上（out≈0），花叶刚好压住/探出原画布边界，远看是清楚的方形轮廓。
+        const SIDES = [
+          { ax: -H, az: -H, tx: 1, tz: 0, nx: 0, nz: -1 },   // 后边：从左到右
+          { ax: H, az: -H, tx: 0, tz: 1, nx: 1, nz: 0 },     // 右边：从后到前
+          { ax: H, az: H, tx: -1, tz: 0, nx: 0, nz: 1 },     // 前边：从右到左
+          { ax: -H, az: H, tx: 0, tz: -1, nx: -1, nz: 0 },   // 左边：从前到后
+        ];
+        const ROWS = [
+          { out: -0.205, n: 23, s0: 1.30, s1: 1.78 },       // 内排：贴边矮花
+          { out: 0.030, n: 29, s0: 1.72, s1: 2.26 },        // 主排：花冠最高最密
+          { out: 0.285, n: 23, s0: 1.24, s1: 1.72 },        // 外排：向外收边
+        ];
+        let nRing = 0;
+        for (let ri = 0; ri < ROWS.length; ri++) {
+          const R = ROWS[ri];
+          for (let si = 0; si < SIDES.length; si++) {
+            const S = SIDES[si];
+            for (let k = 0; k < R.n; k++) {
+              const seed = 91.7 + ri * 17.3 + si * 37.1 + k * 2.19;
+              // 沿边等距（两头留 0.16 给角簇收口），只做很小的抖动，保持「方形」读得住
+              const along = 0.16 + ((k + 0.5) / R.n) * (2 * H - 0.32);
+              const jt = (h1(seed * 1.11) - 0.5) * 0.075;
+              const jn = (h1(seed * 2.37 + 5.3) - 0.5) * 0.085;
+              const x = S.ax + S.tx * (along + jt) + S.nx * (R.out + jn);
+              const z = S.az + S.tz * (along + jt) + S.nz * (R.out + jn);
+              const s = R.s0 + (R.s1 - R.s0) * h1(seed * 3.61 + 1.3);
+              // 花色沿周长成大段同色块（约 1.45m 一段），像手编花环的染色线，不是随机彩噪
+              const arc = si * 2 * H + along;
+              const drift = Math.floor(arc / 1.45 + (ri === 2 ? 0.5 : 0));
+              const hue = Math.floor(h1(drift * 5.71 + 13.9) * 3) % 3;
+              bloom(x, z, s, hue, seed);
+              nRing++;
+            }
+          }
+        }
+
+        // 四角：一簇略高的花把三排花带收成结（颜色随角变化，四角不重复）
+        const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+        for (let ci = 0; ci < CORNERS.length; ci++) {
+          const sx = CORNERS[ci][0], sz = CORNERS[ci][1];
+          for (let k = 0; k < 7; k++) {
+            const seed = 410.3 + ci * 31.7 + k * 4.13;
+            const rr = (k === 0) ? 0 : 0.14 + 0.12 * h1(seed * 1.7);
+            const aa = h1(seed * 2.3) * Math.PI * 2;
+            const x = sx * (H + 0.055) + Math.cos(aa) * rr;
+            const z = sz * (H + 0.055) + Math.sin(aa) * rr;
+            const s = (k === 0) ? 2.10 + 0.18 * h1(seed) : 1.52 + 0.38 * h1(seed * 0.77 + 2.2);
+            const hue = (ci + k) % 3;
+            bloom(x, z, s, hue, seed + 71.3);
+            nRing++;
+          }
+        }
+
+        // ---------- 2) 画布内部：五棵「画中树」 ----------
+        // 中央一棵大树作主心骨，四角四棵较矮的小树围合；前排矮、后排高，从既定机位看有层次。
+        // 位置全部收在画布内侧 (|x|,|z| ≤ 1.45)，离边缘花环至少 0.5m，不压边。
+        const TREES = [
+          { model: 'tree_oak',      x:  0.02, z: -0.08, s: 2.25, hue: 1, seed: 21.7 },   // 中央主树
+          { model: 'tree_default',  x: -1.42, z: -1.34, s: 1.48, hue: 2, seed: 23.1 },   // 后排左
+          { model: 'tree_detailed', x:  1.38, z: -1.32, s: 1.46, hue: 1, seed: 27.3 },   // 后排右
+          { model: 'tree_simple',   x: -1.30, z:  1.26, s: 1.34, hue: 0, seed: 31.9 },   // 前排左（矮）
+          { model: 'tree_fat',      x:  1.28, z:  1.20, s: 1.30, hue: 2, seed: 35.1 },   // 前排右（矮）
+        ];
+        for (const T of TREES) put(T.model, T.x, T.z, T.s, 0.012, T.seed + 3.3);
+
+        // ---------- 3) 树脚花带：主树一圈「花环中的花环」 + 四棵小树各一圈同色花床 ----------
+        let nBeds = 0;
+        // 主树脚：内圈暖黄作花心，外圈红/紫交替
+        {
+          const T = TREES[0];
+          const rings = [
+            { r: 0.72, n: 16, s0: 1.32, s1: 1.66, mode: 'yellow' },
+            { r: 0.97, n: 24, s0: 1.52, s1: 1.92, mode: 'duo' },
+          ];
+          for (const RR of rings) {
+            for (let k = 0; k < RR.n; k++) {
+              const seed = 51.3 + RR.r * 31.1 + k * 3.17;
+              const aa = (k / RR.n) * Math.PI * 2 + h1(seed * 0.9) * 0.12;
+              const rr = RR.r + (h1(seed * 1.3 + 4.1) - 0.5) * 0.055;
+              const s = RR.s0 + (RR.s1 - RR.s0) * h1(seed * 2.1 + 0.7);
+              const hue = RR.mode === 'yellow' ? 1 : (Math.floor(k / 3) % 2 === 0 ? 0 : 2);
+              bloom(T.x + Math.cos(aa) * rr, T.z + Math.sin(aa) * rr, s, hue, seed);
+              nBeds++;
+            }
+          }
+        }
+        // 四棵小树脚：各两圈，主色跟树位 hue 对应（紫 / 黄 / 红 / 紫），里圈用浅黄提亮
+        for (let ti = 1; ti < TREES.length; ti++) {
+          const T = TREES[ti];
+          const rings = [
+            { r: 0.42, n: 8, s0: 1.22, s1: 1.55, hue: 1 },
+            { r: 0.64, n: 14, s0: 1.40, s1: 1.82, hue: T.hue },
+          ];
+          for (const RR of rings) {
+            for (let k = 0; k < RR.n; k++) {
+              const seed = 113.9 + ti * 47.3 + RR.r * 29.1 + k * 3.31;
+              const aa = (k / RR.n) * Math.PI * 2 + ti * 0.7 + h1(seed * 0.8) * 0.1;
+              const rr = RR.r + (h1(seed * 1.3 + 2.3) - 0.5) * 0.05;
+              const s = RR.s0 + (RR.s1 - RR.s0) * h1(seed * 2.1 + 0.7);
+              // 外圈以树位主色为主，掺约 1/4 邻近色，避免每个花床像一块纯色圆饼
+              let hue = RR.hue;
+              if (RR.r > 0.6 && h1(seed * 5.3 + 0.9) < 0.25) hue = (RR.hue + 1) % 3;
+              bloom(T.x + Math.cos(aa) * rr, T.z + Math.sin(aa) * rr, s, hue, seed);
+              nBeds++;
+            }
+          }
+        }
+
+        // ---------- 4) 一次性建实例：常驻、不音频门控 ----------
+        // shed:0 —— 旱化只染枯色，不把中央痕迹间苗间掉；flowerGate 数值 0.56 ——
+        // 秋/冬照常按季相收小，但最低保留 56%，不会像普通野花那样整圈归零。
+        let nModels = 0;
+        buckets.forEach((b, model) => {
+          const isTree = /^tree/.test(model);
+          instanceModel(loader, KN_NAT + model + '.glb', b.mats.length, k => b.mats[k], natureBgGroup, {
+            receiveShadow: false, swing: true, shed: 0,
+            flowerGate: isTree ? false : 0.56,
+          });
+          nModels++;
+        });
+        console.info('[画布记忆] 原 4.8×4.8 画布 → 花环 ' + nRing + ' 株（三排 + 角簇）+ 内部树 ' +
+          TREES.length + ' 棵 + 树脚花带 ' + nBeds + ' 株 = 常驻花卉 ' + nFlowers + ' 株 / ' + nModels + ' 个模型（不依赖音频）');
       }
 
       // 远山剪影：两层环形山脊
@@ -5961,6 +6128,7 @@
       // 静态野花（NATURE_VEG 里 flower_* 的实例）：冬季藏花、秋季收 40%，和动态花期同一梯度
       const FLOWER_GATE = [];
       let flowerShowLast = -1;
+      let flowerGateLast = -1;   // 已套用季相缩放的闸门数：异步晚到的花（画布花环）也要立刻按当前季相落位
       // 非实例化的公园松树
       const PINE_OBJS = [];
       // 针叶树旱化：arid × dryveg 线性增加，超过阈值直接全清
@@ -6735,11 +6903,13 @@
         // 静态野花（NATURE_VEG 的 flower_*）也跟季节走：冬季藏花、秋季收 40%
         if (FLOWER_GATE.length) {
           const fshow = Math.max(0, 1 - SEASON.winter) * (1 - 0.60 * SEASON.autumn);
-          if (Math.abs(fshow - flowerShowLast) > 0.01) {
+          if (Math.abs(fshow - flowerShowLast) > 0.01 || flowerGateLast !== FLOWER_GATE.length) {
             flowerShowLast = fshow;
-            const _fm = new THREE.Matrix4(), _fv = new THREE.Vector3(fshow, fshow, fshow);
+            flowerGateLast = FLOWER_GATE.length;
+            const _fm = new THREE.Matrix4(), _fv = new THREE.Vector3();
             for (let fi = 0; fi < FLOWER_GATE.length; fi++) {
               const fg = FLOWER_GATE[fi];
+              _fv.setScalar(Math.max(fshow, fg.minShow || 0));   // 普通野花 minShow=0：冬季仍归零；画布花环保留最低花形
               let sh = null;
               for (let si2 = 0; si2 < ARID_SHED.length; si2++) {
                 if (ARID_SHED[si2].im === fg.im) { sh = ARID_SHED[si2]; break; }
