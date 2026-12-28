@@ -1034,6 +1034,7 @@
         _top: new THREE.Color(), _hor: new THREE.Color()
       };
       const SKY_NOW = { top: new THREE.Color(), hor: new THREE.Color(), sunny: 1, dim: 1, duskK: 0, rainbowK: 0 };
+      const CITY_SKY_GATE = { rain: 0, snow: 0, dry: 1, clear: 1, dusk: 1, rainbow: 1, mode: 'clear' };
       let skyRainbowA = 0;
       const skyMoodDome = (function () {
         const geo = new THREE.SphereGeometry(180, 32, 20);
@@ -1063,7 +1064,8 @@
           const uC = ((0.5 - antiAz / (Math.PI * 2)) % 1 + 1) % 1;
           const cx = uC * W, by = H * .93;   // 上移
           // 彩虹色序：外红 → 橙 → 黄 → 绿 → 蓝 → 靛 → 内紫
-          const cols = ['#ff4d4d', '#ff9a2e', '#ffe14a', '#4fd66a', '#33bfff', '#4f6cff', '#8a4fff'];
+          // 降饱和（约 60% S / 60% L）的真实光谱色：外红→橙→黄→绿→蓝→靛→内紫
+          const cols = ['hsl(4,62%,62%)', 'hsl(29,64%,60%)', 'hsl(50,62%,62%)', 'hsl(126,44%,56%)', 'hsl(202,58%,60%)', 'hsl(230,54%,64%)', 'hsl(275,44%,64%)'];
           g.lineCap = 'round';
           for (let ci = 0; ci < cols.length; ci++) {
             const rad = H * (.50 + (cols.length - 1 - ci) * (0.0125 / 3));   // 带宽 = 用户改动后的 1/3
@@ -1105,22 +1107,34 @@
         }
         skyMoodDome.visible = true;
         const u = emotionU();
-        const joy = Math.max(0, u);
         const sstep = (a, b, x) => { const k = Math.max(0, Math.min(1, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
         // 天气底：sun / sky / fogCol 说话；情绪只在天气允许的范围内染色
         const sunny = Math.max(0, Math.min(1, (CITY_DAY.sun - .26) / (.95 - .26)));
-        const overcast = 1 - sunny;
-        const dim = Math.max(.32, Math.min(1.10, CITY_DAY.sky / 2.10));
+        const rainNow = Math.max(0, Math.min(1, CITY_WX.rain || 0));
+        const snowNow = Math.max(0, Math.min(1, CITY_WINTER * Math.max(0, 1 - NIGHT.t)));
+        const raining = rainNow > .02;                      // 只要实际有雨，dusk / 彩虹都关
+        const clearK = sstep(.50, .72, sunny);              // clear / wind 才够晴朗；haze / storm → 0
+        const snowK = sstep(.02, .25, snowNow);
+        const gate = CITY_SKY_GATE;
+        gate.rain = rainNow; gate.snow = snowNow;
+        gate.dry = raining ? 0 : 1;
+        gate.clear = clearK;
+        gate.dusk = clearK * gate.dry;
+        gate.rainbow = clearK * gate.dry;                 // 雪不再关彩虹：joy 会触发 auto 冬季，不能把 joy 的彩虹掐掉
+        // 雨（含 ?cityrain / 音频 auto 雨）本身也要把天空压成阴天
+        const rainGrey = sstep(.01, .30, rainNow);
+        const overcast = Math.max(1 - sunny, rainGrey);
+        const dim = Math.max(.20, Math.min(1.10, CITY_DAY.sky / 2.10) * (1 - .55 * rainGrey));
         SKY_NOW.sunny = sunny; SKY_NOW.dim = dim;
         const top = SKY_NOW.top.copy(SKY_MOOD.topCalm).lerp(SKY_MOOD.stormTop, overcast);
         const hor = SKY_NOW.hor.copy(SKY_MOOD.horCalm).lerp(CITY_DAY.fogCol, .8 * overcast);
         // dusk 参数：平静 ↔ 轻度哀伤的窗口里把天空压成暗橙；joy / 深 sad 都淡出
-        const duskWin = (1 - sstep(.05, .40, u)) * (1 - sstep(.45, .95, -u));
-        const duskK = Math.max(0, Math.min(1, DUSK * duskWin * (.15 + .85 * sunny)));
+        const duskWin = (1 - sstep(.02, .14, u)) * (1 - sstep(.45, .95, -u));
+        const duskK = Math.max(0, Math.min(1, DUSK * duskWin * gate.dusk));
         SKY_NOW.duskK = duskK;
         if (duskK > .001) { top.lerp(SKY_MOOD.duskTop, duskK); hor.lerp(SKY_MOOD.duskHor, duskK); }
         // 只有深度哀伤才转灰蓝（不再一出现负 u 就压掉 dusk）
-        const deepSad = Math.max(0, Math.min(1, (-u - .45) / .50));
+        const deepSad = sstep(.45, .95, -u);
         if (deepSad > .001) {
           const sk = deepSad * (.40 + .60 * sunny);
           top.lerp(SKY_MOOD.topSad, sk); hor.lerp(SKY_MOOD.horSad, sk);
@@ -1133,24 +1147,30 @@
           else { attr.setXYZ(i, hor.r * .82, hor.g * .82, hor.b * .82); }
         }
         attr.needsUpdate = true;
-        // joy → 彩虹贴图壳（慢慢淡入，不跟小节抖）
+        // joy → 彩虹贴图壳（慢慢淡入，不跟小节抖）；情绪窗口与 dusk 互斥
+        const joyWin = sstep(.14, .42, u);
+        const rbGoal = joyWin * gate.rainbow;
         if (skyRainbow) {
-          const rbGoal = Math.max(0, Math.min(1, joy * 1.6)) * (.20 + .80 * sunny) * (1 - overcast);
-          skyRainbowA += (rbGoal - skyRainbowA) * (1 - Math.exp(-drawDt / .6));
+          if (rbGoal <= .001) skyRainbowA = 0;            // 天气/情绪不允许 → 立刻收掉，不留尾巴
+          else skyRainbowA += (rbGoal - skyRainbowA) * (1 - Math.exp(-drawDt / .6));
           if (skyRainbowA < .004) skyRainbowA = 0;
           skyRainbow.visible = skyRainbowA > .004;
           skyRainbow.material.alphaTest = .34 * (1 - Math.min(1, skyRainbowA)) + .02;
         }
         SKY_NOW.rainbowK = skyRainbowA;
-        // 雾距 / 光强由 CITY_DAY 天气统一管；情绪只给阳光一点色温
-        if (sun) sun.color.lerp(SKY_MOOD.sunCool, deepSad * .30).lerp(SKY_MOOD.sunWarm, joy * .25);
+        gate.mode = raining ? 'rain' : (snowK > .5 ? 'snow' : (duskK > .05 ? 'dusk' : (rbGoal > .05 ? 'rainbow' : (deepSad > .5 ? 'sad' : 'clear'))));
+        // 雾距 / 光强由 CITY_DAY 天气统一管；情绪只给阳光一点色温（暖色也要天气允许）
+        if (sun) sun.color.lerp(SKY_MOOD.sunCool, deepSad * .30).lerp(SKY_MOOD.sunWarm, Math.max(0, u) * .25 * gate.rainbow);
       }
       globalThis.__citysky = () => console.info('[city-sky] u=' + emotionU().toFixed(2) +
         ' sunny=' + SKY_NOW.sunny.toFixed(2) + ' dim=' + SKY_NOW.dim.toFixed(2) +
+        ' rain=' + CITY_SKY_GATE.rain.toFixed(2) + ' snow=' + CITY_SKY_GATE.snow.toFixed(2) +
+        ' clearK=' + CITY_SKY_GATE.clear.toFixed(2) +
+        ' gateDusk=' + CITY_SKY_GATE.dusk.toFixed(2) + ' gateRainbow=' + CITY_SKY_GATE.rainbow.toFixed(2) +
         ' dusk=' + DUSK.toFixed(2) + ' duskK=' + SKY_NOW.duskK.toFixed(2) +
         ' rainbow=' + SKY_NOW.rainbowK.toFixed(2) +
         ' top=#' + SKY_NOW.top.getHexString() + ' hor=#' + SKY_NOW.hor.getHexString() +
-        ' wx=' + CITY_DAY.kind);
+        ' mode=' + CITY_SKY_GATE.mode + ' wx=' + CITY_DAY.kind);
 
       /* ==== 城市白昼 · 立体云（低多边形积云，InstancedMesh） ====
          近 / 远两层球团拼成积云，放世界空间里；随情绪天空和 CITY_DAY 天气染色，
@@ -1248,7 +1268,7 @@
           L.g.position.y = Math.sin(t * .23 + L.ph) * L.bob;
         }
         // 云的颜色跟情绪天空 + 天气（只轻染，主光仍来自太阳 / 半球光）
-        const joy = Math.max(0, emotionU());
+        const joy = Math.max(0, emotionU()) * CITY_SKY_GATE.rainbow;   // 雨天 / 非 joy 不染暖
         const sunny = SKY_NOW.sunny;
         const c = CITY_CLOUDS.mat.color;
         c.setRGB(1, 1, 1);
@@ -5790,7 +5810,8 @@
               ? Math.max(0, Math.min(1,
                   (LIVE_TONE.weight - 0.5) * 2.0 + (0.5 - LIVE_TONE.bright) * 1.6))
               : 0;
-            const tgt = CITY_RAIN_FORCE >= 0 ? CITY_RAIN_FORCE : Math.max(auto, T.rain);
+            const tgt = CITY_RAIN_FORCE >= 0 ? CITY_RAIN_FORCE
+              : (CITY_WX_FORCE === 'auto' ? Math.max(auto, T.rain) : T.rain);   // 强制天气时不让音频 auto 雨盖过
             CITY_WX.rain += (tgt - CITY_WX.rain) * (1 - Math.exp(-dt * 1.2));
             CITY_DAY.rain = CITY_WX.rain;
             const cityRainVis = CITY_WX.rain * (1 - wDay);   // 白昼冬季：雨转雪
