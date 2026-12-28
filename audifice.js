@@ -120,6 +120,7 @@
       // ?arid= / ?bloom= 直接指定生物群系强度（0~1）；-1 表示由音乐驱动
       let ARID_FORCE = _numRec('arid', -1, -1.5, 1.001);
       let BLOOM_FORCE = _numRec('bloom', -1, -1.5, 1.001);
+      let LIFE_FORCE = _numRec('growth', -1, -1.5, 1.001);   // ?growth=0~1 直接预览累计生机档位；-1=跟随真实音乐累积
       let BIOME_WX = _pickRec('biomewx', ['on', 'off'], 'on') === 'on';   // 自然风：天气↔生物群系联动
       const FAUNA_ON = _pickRec('fauna', ['on', 'off'], 'on') === 'on';      // 自然风小生物（蝴蝶/萤火虫）
       const ANIMALS_ON = _pickRec('animals', ['on', 'off'], 'on') === 'on';  // 自然风动物（Quaternius 动画模型）
@@ -298,6 +299,7 @@
         freq = new Uint8Array(analyser.frequencyBinCount);
         timeBuf = new Float32Array(analyser.fftSize);
         srcMode = 'mic';
+        resetLife('开启麦克风');
       }
 
       function readAudio() {
@@ -494,6 +496,7 @@
           return;
         }
         fileOff = 0;
+        resetLife('新曲目：' + file.name);   // 每首新歌从种子开始，走一遍自己的生长年轮
         if (srcMode === 'mic') {
           srcMode = 'demo';
           const mb = document.getElementById('b-mic');
@@ -1390,6 +1393,7 @@
         phase: 0,                     // 小节内相位，0 为重音
         t: 0,                         // 累计时间
         estT: 0,                      // 距上次重估的时间
+        onsetSeq: 0,                  // 检出的 onset 序号：自然风年轮 / 生长波按它触发
       };
 
       function tempoBinOf(d) {
@@ -1408,6 +1412,7 @@
         // onset：明显突增，且离上次至少 0.55 拍
         const thr = Math.max(0.08, TEMPO.mean * 1.35 + 0.04);
         if (flux > thr && (TEMPO.last < 0 || TEMPO.t - TEMPO.last > TEMPO.period * 0.55)) {
+          TEMPO.onsetSeq++;
           if (TEMPO.last >= 0) {
             const d = TEMPO.t - TEMPO.last;
             if (d >= TEMPO.lo && d <= TEMPO.hi) {
@@ -3931,8 +3936,9 @@
       // ---------------------------------------------------------------------------
       // 中央画布记忆（自然风）
       // 城市风的 4.8×4.8 画布是整座城的「纸面」。自然风删去 pen 楼后，这一位置改为一座
-      // 方形花园：四边三重花环、圈内五棵画中树、树脚再围花带。矩阵一次算好，全部是常驻
-      // 实例（不随 TONE / BIO / AVG 显隐），所以：
+      // 方形花园：四边疏密相间的花环、圈内五棵画中树、树脚只留一圈点缀花。刻意压低花量，
+      // 让草地和树冠露出来（花不能密成花毯）。矩阵一次算好，全部是常驻实例（不随
+      // TONE / BIO / AVG 显隐），所以：
       //   · 没有音乐、基调未定：花环和树照常在场，初始场景不空；
       //   · 有音乐时：照常和全场一起随风摆动、吃旱化/秋/冬染色；花带冬季收缩到最低比例，
       //     不像普通野花那样整圈消失，中央的原画布轮廓一年四季都读得出来。
@@ -3965,9 +3971,9 @@
           nFlowers++;
         };
 
-        // ---------- 1) 画布四边：三重花环 ----------
-        // 沿原画布边缘 (±H, ±H) 顺时针一圈。三排错开花距：内排贴边、主排最高最密、外排收边。
-        // 主排种在画布边线上（out≈0），花叶刚好压住/探出原画布边界，远看是清楚的方形轮廓。
+        // ---------- 1) 画布四边：疏朗的三排花环 ----------
+        // 沿原画布边缘 (±H, ±H) 顺时针一圈。主排留下一道连续的彩线，内外两排只在间隙里
+        // 稀疏点几株收边 —— 比早先的三排密植减花约六成，露出草底，轮廓仍然清楚。
         const SIDES = [
           { ax: -H, az: -H, tx: 1, tz: 0, nx: 0, nz: -1 },   // 后边：从左到右
           { ax: H, az: -H, tx: 0, tz: 1, nx: 1, nz: 0 },     // 右边：从后到前
@@ -3975,9 +3981,9 @@
           { ax: -H, az: H, tx: 0, tz: -1, nx: -1, nz: 0 },   // 左边：从前到后
         ];
         const ROWS = [
-          { out: -0.205, n: 23, s0: 1.30, s1: 1.78 },       // 内排：贴边矮花
-          { out: 0.030, n: 29, s0: 1.72, s1: 2.26 },        // 主排：花冠最高最密
-          { out: 0.285, n: 23, s0: 1.24, s1: 1.72 },        // 外排：向外收边
+          { out: -0.175, n: 10, s0: 1.06, s1: 1.42 },       // 内排：稀疏的矮花点缀
+          { out: 0.040, n: 15, s0: 1.50, s1: 1.98 },        // 主排：一道连贯但不相叠的彩线
+          { out: 0.270, n: 8, s0: 1.04, s1: 1.38 },         // 外排：更疏，向外收边
         ];
         let nRing = 0;
         for (let ri = 0; ri < ROWS.length; ri++) {
@@ -4003,17 +4009,17 @@
           }
         }
 
-        // 四角：一簇略高的花把三排花带收成结（颜色随角变化，四角不重复）
+        // 四角：只留一小簇花（3 株）把三排花带的转角收住，不再堆成花球
         const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
         for (let ci = 0; ci < CORNERS.length; ci++) {
           const sx = CORNERS[ci][0], sz = CORNERS[ci][1];
-          for (let k = 0; k < 7; k++) {
+          for (let k = 0; k < 3; k++) {
             const seed = 410.3 + ci * 31.7 + k * 4.13;
-            const rr = (k === 0) ? 0 : 0.14 + 0.12 * h1(seed * 1.7);
+            const rr = (k === 0) ? 0 : 0.12 + 0.09 * h1(seed * 1.7);
             const aa = h1(seed * 2.3) * Math.PI * 2;
-            const x = sx * (H + 0.055) + Math.cos(aa) * rr;
-            const z = sz * (H + 0.055) + Math.sin(aa) * rr;
-            const s = (k === 0) ? 2.10 + 0.18 * h1(seed) : 1.52 + 0.38 * h1(seed * 0.77 + 2.2);
+            const x = sx * (H + 0.045) + Math.cos(aa) * rr;
+            const z = sz * (H + 0.045) + Math.sin(aa) * rr;
+            const s = (k === 0) ? 1.80 + 0.15 * h1(seed) : 1.30 + 0.30 * h1(seed * 0.77 + 2.2);
             const hue = (ci + k) % 3;
             bloom(x, z, s, hue, seed + 71.3);
             nRing++;
@@ -4032,46 +4038,35 @@
         ];
         for (const T of TREES) put(T.model, T.x, T.z, T.s, 0.012, T.seed + 3.3);
 
-        // ---------- 3) 树脚花带：主树一圈「花环中的花环」 + 四棵小树各一圈同色花床 ----------
+        // ---------- 3) 树脚花点：只留稀疏的一圈，不做密密的花床 ----------
         let nBeds = 0;
-        // 主树脚：内圈暖黄作花心，外圈红/紫交替
+        // 主树脚：一圈松散的花（14 株），暖黄为主、夹少量红紫，间距不匀、不排成花环阵
         {
           const T = TREES[0];
-          const rings = [
-            { r: 0.72, n: 16, s0: 1.32, s1: 1.66, mode: 'yellow' },
-            { r: 0.97, n: 24, s0: 1.52, s1: 1.92, mode: 'duo' },
-          ];
-          for (const RR of rings) {
-            for (let k = 0; k < RR.n; k++) {
-              const seed = 51.3 + RR.r * 31.1 + k * 3.17;
-              const aa = (k / RR.n) * Math.PI * 2 + h1(seed * 0.9) * 0.12;
-              const rr = RR.r + (h1(seed * 1.3 + 4.1) - 0.5) * 0.055;
-              const s = RR.s0 + (RR.s1 - RR.s0) * h1(seed * 2.1 + 0.7);
-              const hue = RR.mode === 'yellow' ? 1 : (Math.floor(k / 3) % 2 === 0 ? 0 : 2);
-              bloom(T.x + Math.cos(aa) * rr, T.z + Math.sin(aa) * rr, s, hue, seed);
-              nBeds++;
-            }
+          const n = 14;
+          const hues = [1, 1, 0, 1, 2, 1, 0, 1, 1, 2, 0, 1, 2, 1];
+          for (let k = 0; k < n; k++) {
+            const seed = 51.3 + k * 3.17;
+            const aa = (k / n) * Math.PI * 2 + (h1(seed * 0.9) - 0.5) * 0.24;
+            const rr = 0.80 + 0.28 * h1(seed * 1.3 + 4.1);
+            const s = 1.20 + 0.42 * h1(seed * 2.1 + 0.7);
+            bloom(T.x + Math.cos(aa) * rr, T.z + Math.sin(aa) * rr, s, hues[k % hues.length], seed);
+            nBeds++;
           }
         }
-        // 四棵小树脚：各两圈，主色跟树位 hue 对应（紫 / 黄 / 红 / 紫），里圈用浅黄提亮
+        // 四棵小树脚：每棵只点一圈 5~6 株（原来 22 株/棵），主色跟树位对应，留出大片草底
         for (let ti = 1; ti < TREES.length; ti++) {
           const T = TREES[ti];
-          const rings = [
-            { r: 0.42, n: 8, s0: 1.22, s1: 1.55, hue: 1 },
-            { r: 0.64, n: 14, s0: 1.40, s1: 1.82, hue: T.hue },
-          ];
-          for (const RR of rings) {
-            for (let k = 0; k < RR.n; k++) {
-              const seed = 113.9 + ti * 47.3 + RR.r * 29.1 + k * 3.31;
-              const aa = (k / RR.n) * Math.PI * 2 + ti * 0.7 + h1(seed * 0.8) * 0.1;
-              const rr = RR.r + (h1(seed * 1.3 + 2.3) - 0.5) * 0.05;
-              const s = RR.s0 + (RR.s1 - RR.s0) * h1(seed * 2.1 + 0.7);
-              // 外圈以树位主色为主，掺约 1/4 邻近色，避免每个花床像一块纯色圆饼
-              let hue = RR.hue;
-              if (RR.r > 0.6 && h1(seed * 5.3 + 0.9) < 0.25) hue = (RR.hue + 1) % 3;
-              bloom(T.x + Math.cos(aa) * rr, T.z + Math.sin(aa) * rr, s, hue, seed);
-              nBeds++;
-            }
+          const n = 5 + (ti % 2);
+          for (let k = 0; k < n; k++) {
+            const seed = 113.9 + ti * 47.3 + k * 3.31;
+            const aa = (k / n) * Math.PI * 2 + ti * 0.7 + (h1(seed * 0.8) - 0.5) * 0.5;
+            const rr = 0.52 + 0.16 * h1(seed * 1.3 + 2.3);
+            const s = 1.18 + 0.38 * h1(seed * 2.1 + 0.7);
+            let hue = T.hue;
+            if (h1(seed * 5.3 + 0.9) < 0.22) hue = (T.hue + 1) % 3;
+            bloom(T.x + Math.cos(aa) * rr, T.z + Math.sin(aa) * rr, s, hue, seed);
+            nBeds++;
           }
         }
 
@@ -4087,8 +4082,8 @@
           });
           nModels++;
         });
-        console.info('[画布记忆] 原 4.8×4.8 画布 → 花环 ' + nRing + ' 株（三排 + 角簇）+ 内部树 ' +
-          TREES.length + ' 棵 + 树脚花带 ' + nBeds + ' 株 = 常驻花卉 ' + nFlowers + ' 株 / ' + nModels + ' 个模型（不依赖音频）');
+        console.info('[画布记忆] 原 4.8×4.8 画布 → 疏花环 ' + nRing + ' 株（三排点缀 + 角簇）+ 内部树 ' +
+          TREES.length + ' 棵 + 树脚花点 ' + nBeds + ' 株 = 常驻花卉 ' + nFlowers + ' 株 / ' + nModels + ' 个模型（不依赖音频，已减密）');
       }
 
       // 远山剪影：两层环形山脊
@@ -4806,6 +4801,8 @@
           updateTempo(drawDt);               // 节拍：地面与夜景灯光共用同一相位
           buildPens();                       // 基调变了就换一套原型
           rebuildPens();
+        } else if (mode === 'nature') {
+          updateTempo(drawDt);               // 自然风也要听拍：年轮累积、拍点生长波、动物步态都靠 TEMPO
         }
         applyCityTone();          // 基调落定时的一次性上色（无音频时生效）
         updateLiveTone(drawDt);   // 有音频时每帧实时上色（覆盖上面）
@@ -5098,7 +5095,8 @@
           elFeat.textContent =
             `质心 ${(FEAT.cent * 100) | 0}　响度 ${(FEAT.loud * 100) | 0}　音高 ${(FEAT.pitch * 100) | 0}` +
             `　噪声 ${(FEAT.flat * 100) | 0}　通量 ${(FEAT.flux * 100) | 0}　低频 ${(FEAT.low * 100) | 0}` +
-            `　均响度 ${(AVG.loud * 100) | 0}% · 整体 ${avgScale().toFixed(2)}× · 施工 ${(buildT * 100) | 0}% · 分辨率 ${pixelRatio.toFixed(2)}`;
+            `　均响度 ${(AVG.loud * 100) | 0}% · 整体 ${avgScale().toFixed(2)}× · 施工 ${(buildT * 100) | 0}% · 分辨率 ${pixelRatio.toFixed(2)}` +
+            (mode === 'nature' ? ` · 生机 ${(LIFE.growth * 100) | 0}%` : '');
           acc = 0; frames = 0;
         }
 
@@ -5975,6 +5973,107 @@
         return { arid, bloom };
       }
 
+      /* ====================================================================== */
+      /* 生机年轮：把「此刻多响」变成「听过多久、积累了多少」                    */
+      /* ====================================================================== */
+      // 只有真实音频（麦克风 / 音频文件）才累积；每帧的响度是水流，growth 是越积越满的水池：
+      //   · 有声：每帧 +drive/寿命，检出的每个 onset（拍点）再额外浇一点；稳定中强音乐约 35~45 秒长满。
+      //   · 停音/暂停：先保持 1.5 秒，再以 40 秒时间常数极慢地回落；不会一静音就全退回去。
+      //   · 换曲、重新开头、开启麦克风：回到种子（0），重新走一遍生长。
+      // 各层的时间尺度不同：花/草先响应（秒级，随实时能量与行波开合），树跟着年轮慢慢长（累积+波），
+      // 动物按 growth 分阶段出生并从小长到大（更慢），步态再用瞬时节拍与能量加速。
+      const LIFE = {
+        growth: 0,      // 累积生机 0..1（跨小节保留的「年轮」）
+        energy: 0,      // 当前真实音乐的平滑能量 0..1（快起慢落）
+        drive: 0,       // 本帧累积速率系数（调试显示）
+        pulse: 0,       // 节拍脉冲：onset 时抬起，约 0.23 秒回落
+        waves: [],      // 自中央花环向外扩散的生长波 { r, k, age }
+        events: 0,      // 已检出的拍点数
+        quietT: 0,      // 无声持续秒数
+        logTier: 0,     // 已播报的 25% 档位
+      };
+      const LIFE_FULL_SEC = 46;    // 稳定中强音乐下，加上拍点浇水约 35 秒长满；中等能量约 45 秒
+      const LIFE_FADE_SEC = 40;    // 停音后缓慢回落的时间常数（秒）
+      const LIFE_HOLD_SEC = 1.5;   // 短暂休止/换气不回落
+      let _lifeOnset = 0;
+
+      function resetLife(why) {
+        LIFE.growth = 0; LIFE.energy = 0; LIFE.drive = 0; LIFE.pulse = 0;
+        LIFE.waves.length = 0; LIFE.events = 0; LIFE.quietT = 0; LIFE.logTier = 0;
+        _lifeOnset = TEMPO.onsetSeq;
+        if (why) console.info('[年轮] 回到种子，重新生长（' + why + '）');
+      }
+
+      function updateLife(dt) {
+        // 文件暂停 / 播完 / 关掉麦克风后 audioLive() 仍可能短暂为真；这里以「真的在出声」为准
+        const liveSrc = (srcMode === 'mic') || (srcMode === 'file' && fileRun);
+        const level = Math.max(FEAT.loud || 0, AVG.loud || 0);
+        const on = liveSrc && level > 0.045;
+        const eRaw = on ? clamp01((AVG.loud - 0.10) / 0.55) : 0;
+        LIFE.energy += (eRaw - LIFE.energy) * (1 - Math.exp(-dt / (eRaw > LIFE.energy ? 0.22 : 0.75)));
+
+        // 新检出的拍点：给年轮浇水、抬起脉冲、从中央花环发出一道向外传播的生长波
+        let onset = false;
+        if (TEMPO.onsetSeq !== _lifeOnset) {
+          const many = TEMPO.onsetSeq - _lifeOnset;
+          _lifeOnset = TEMPO.onsetSeq;
+          if (on && many > 0) onset = true;
+        }
+        if (on) {
+          LIFE.quietT = 0;
+          LIFE.drive = 0.26 + 0.58 * LIFE.energy + 0.16 * Math.min(1, TEMPO.conf / 0.35);
+          LIFE.growth = Math.min(1, LIFE.growth + dt * LIFE.drive / LIFE_FULL_SEC);
+          if (onset) {
+            LIFE.pulse = Math.min(1, LIFE.pulse + 0.60 + 0.28 * LIFE.energy);
+            LIFE.events++;
+            LIFE.growth = Math.min(1, LIFE.growth + 0.0020 + 0.0025 * LIFE.energy);
+            if (LIFE.waves.length >= 14) LIFE.waves.shift();
+            LIFE.waves.push({ r: 2.35, k: Math.min(1, 0.55 + 0.35 * LIFE.energy + 0.20 * TEMPO.conf), age: 0 });
+          }
+        } else {
+          LIFE.quietT += dt;
+          LIFE.drive += (0 - LIFE.drive) * (1 - Math.exp(-dt / 0.5));
+          if (LIFE.quietT > LIFE_HOLD_SEC) {
+            LIFE.growth += (0 - LIFE.growth) * (1 - Math.exp(-dt / LIFE_FADE_SEC));
+          }
+        }
+        if (LIFE_FORCE >= 0) LIFE.growth = Math.min(1, LIFE_FORCE);   // 仅调试/截图：锁定累计档位
+        if (LIFE.growth < 0.0005 && LIFE.quietT > LIFE_HOLD_SEC) LIFE.growth = 0;
+
+        // 脉冲回落（快起慢落：时间常数约 0.23 秒）
+        LIFE.pulse += (0 - LIFE.pulse) * (1 - Math.exp(-dt / 0.23));
+
+        // 生长波推进：波前自花环向外，越快越响的曲子走得略快；无声后自然消散
+        const wspeed = 6.2 + 3.4 * LIFE.energy;
+        for (let i = LIFE.waves.length - 1; i >= 0; i--) {
+          const w = LIFE.waves[i];
+          w.r += dt * wspeed;
+          w.age += dt;
+          w.k *= Math.exp(-dt / 2.6);
+          if (w.r > GRASS_FAR + 8 || w.k < 0.025) LIFE.waves.splice(i, 1);
+        }
+
+        const tier = Math.min(4, Math.floor(LIFE.growth * 4));
+        if (tier > LIFE.logTier) {
+          LIFE.logTier = tier;
+          console.info('[年轮] 生机 ' + (tier * 25) + '% · 拍点 ' + LIFE.events + ' 次');
+        } else if (tier < LIFE.logTier) LIFE.logTier = tier;
+      }
+
+      // 调试：__life() 返回年轮状态；?growth=0.6 可直接预览累计档位
+      globalThis.__life = () => {
+        const awake = ANIMALS.filter(a => a.on);
+        return {
+          growth: +LIFE.growth.toFixed(4), energy: +LIFE.energy.toFixed(3), pulse: +LIFE.pulse.toFixed(3),
+          drive: +LIFE.drive.toFixed(3), events: LIFE.events, waves: LIFE.waves.length,
+          animals: awake.length,
+          gallop: awake.filter(a => a.gk > 0.5).length,
+          walking: awake.filter(a => a.gk <= 0.5 && a.wk > 0.3).length,
+          awake: awake.map(a => a.grow[0] + a.thr.toFixed(2) + ':' + a.cur.toFixed(2) + ':' + a.gk.toFixed(2)).join(' '),
+          trees: +audioTreeAmt.toFixed(3), tune: +(typeof LIFE_FORCE === 'number' ? LIFE_FORCE : -1),
+        };
+      };
+
       // 地面生态贴图
       const BIO_S = 256;
       let bioCanvas = null, bioTex = null, bioGrassCv = null, bioSandCv = null, bioMix = -1;
@@ -6043,11 +6142,12 @@
 
       // 散生对象：花和仙人掌
       const SCATTERS = [];
-      // 音频驱动树：grow:'audio'，不走 bloom；AVG.loud 决定生长量，阈值沿半径排成向外流动的生长波
+      // 音频驱动树：grow:'audio'，不走 bloom；吃 LIFE.growth 的累计年轮（不再由瞬时响度直接开关），
+      // 阈值沿半径排开，所以年轮每长一点，新树就从中央花环外缘往外一轮轮抽出来。
       const AUDIO_TREE_MODELS = ['tree_default', 'tree_oak', 'tree_tall', 'tree_fat', 'tree_thin',
         'tree_detailed', 'tree_blocks', 'tree_cone', 'tree_simple', 'tree_oak_fall', 'tree_tall_fall'];
-      let audioTreeAmt = 0;
-      let flowT = 0;   // 全场流动相位（随响度加速；生长量饱和后仍持续前进）
+      let audioTreeAmt = 0;   // 树的平滑生长量（慢跟随年轮，τ≈1.3s，比花慢）
+      let flowT = 0;          // 全场流动相位（真实音乐的能量与拍点加速；长满后仍持续推进）
 
       function buildScatter(loader, cfg) {
         const d = {
@@ -6122,6 +6222,15 @@
             const rr = Math.sqrt(d.pos[i].x * d.pos[i].x + d.pos[i].z * d.pos[i].z);
             const rn = Math.max(0, Math.min(1, (rr - cfg.minR) / span));
             d.thr[i] = Math.min(1, rn * 0.78 + d.thr[i] * 0.22);
+          }
+        } else if (cfg.wave === 'radialAbs') {
+          // 全局向外的花浪：离中央花环越近越早开。花和草用同一个绝对半径标尺，
+          // 所以 accumulate 的 bloomAmt 每涨一点，花线就从画布外一圈圈推远。
+          const r0 = 2.4, r1 = (cfg.waveR1 || 64);
+          for (let i = 0; i < d.thr.length; i++) {
+            const rr = Math.sqrt(d.pos[i].x * d.pos[i].x + d.pos[i].z * d.pos[i].z);
+            const rn = Math.max(0, Math.min(1, (rr - r0) / (r1 - r0)));
+            d.thr[i] = Math.min(1, rn * 0.80 + d.thr[i] * 0.20);
           }
         }
         d.cluster = cluster;
@@ -6200,7 +6309,12 @@
         for (const im of d.meshes) im.visible = on;
         if (!on) { d.lastAmt = 0; return; }
         const ar = arid || 0;
-        const flow = (d.cfg && d.cfg.flow) || 0;
+        // 无音乐时只留 32% 的环境微风摆；真实音乐的能量 + 脉冲才把流动放大
+        const flow = ((d.cfg && d.cfg.flow) || 0) * (0.32 + 0.68 * LIFE.energy);
+        const isTree = d.grow === 'audio';
+        const waveable = isTree || d.grow === 'bloom';
+        const waveAmp = isTree ? 0.085 : (/^flower/.test((d.cfg && d.cfg.model) || '') ? 0.20 : 0.075);
+        const waves = LIFE.waves;
         // 生长量或旱化程度几乎没变时跳过矩阵更新（有 flow 时每帧仍推进）
         if (d.lastAmt !== undefined &&
             Math.abs(amount - d.lastAmt) < 0.0025 &&
@@ -6224,6 +6338,21 @@
                      + Math.sin(d.pos[i].x * .21 - d.pos[i].z * .37 + flowT * .63 + d.thr[i] * 2.0) * .38;
             g *= 1 - flow * (.5 + .5 * wv);
           }
+          if (waveable && g > 0 && waves.length) {
+            // 拍点生长波：从中央花环向外扩散的窄脉冲，扫过的花先开大一点再合回，树则慢慢挺一下。
+            // 叶子宽的用更宽的波，草木用窄波；越远越淡。
+            const rr = Math.sqrt(d.pos[i].x * d.pos[i].x + d.pos[i].z * d.pos[i].z);
+            const sig = isTree ? 2.3 : 1.25;
+            let ws = 0;
+            for (let wi = 0; wi < waves.length; wi++) {
+              const w = waves[wi];
+              const dd = rr - w.r;
+              if (dd < -sig * 2.5 || dd > sig * 2.5) continue;
+              ws += w.k * Math.exp(-(dd * dd) / (2 * sig * sig));
+            }
+            if (ws > 0.001) g *= 1 + waveAmp * Math.min(1.4, ws / (1 + rr * 0.018));
+          }
+          if (g > 1.35) g = 1.35;   // 波峰只做短暂舒展，不把花/树吹成巨型
           const sc = d.scl[i] * g;
           _bv.set(sc, sc, sc);
           if (d.cx && d.cx.length > i) {
@@ -6245,10 +6374,12 @@
         bioBuilt = true;
         buildBioTextures();
         const loader = new GLTFLoader();
-        // 花：三种颜色各 80 株
-        buildScatter(loader, { model: 'flower_redA', n: 80, seed: 1.7, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom', flow: .40 });
-        buildScatter(loader, { model: 'flower_yellowA', n: 80, seed: 3.1, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom', flow: .40 });
-        buildScatter(loader, { model: 'flower_purpleA', n: 80, seed: 5.3, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom', flow: .40 });
+        // 花：三种颜色各 42 株（原来各 80 株 —— 减密，让花海是点缀而不是花毯）。
+        // wave:'radialAbs'：阈值按绝对半径排，累积花期上升时从中央画布向外一圈圈开。
+        const ABS_WAVE_R1 = GRASS_FAR + 6;
+        buildScatter(loader, { model: 'flower_redA', n: 42, seed: 1.7, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom', flow: .40, wave: 'radialAbs', waveR1: ABS_WAVE_R1 });
+        buildScatter(loader, { model: 'flower_yellowA', n: 42, seed: 3.1, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom', flow: .40, wave: 'radialAbs', waveR1: ABS_WAVE_R1 });
+        buildScatter(loader, { model: 'flower_purpleA', n: 42, seed: 5.3, minR: 3.6, maxR: 16.0, y: 0.020, scale: [0.85, 1.55], parent: grassGroup, grow: 'bloom', flow: .40, wave: 'radialAbs', waveR1: ABS_WAVE_R1 });
         // 仙人掌随沙化渐生，数量给足，并补一组远景
         buildScatter(loader, { model: 'cactus_short', n: 70, seed: 2.3, minR: 4.5, maxR: 22.0, y: 0.015, scale: [0.825, 1.425], parent: grassGroup, grow: 'arid' });
         buildScatter(loader, { model: 'cactus_tall', n: 40, seed: 6.1, minR: 5.0, maxR: 22.0, y: 0.015, scale: [0.825, 1.35], parent: grassGroup, grow: 'arid' });
@@ -6258,13 +6389,13 @@
         const FAR_BANDS = [
           { minR: 18.0, maxR: 34.0, nC: 7, groveR: 5.0, seed: 11.0,
             grass: 'grass_leafs', gn: 44, gScale: [1.40, 2.40], gCluster: 3,
-            fScale: [1.60, 2.60], fn: 17 },
+            fScale: [1.60, 2.60], fn: 9 },
           { minR: 34.0, maxR: 62.0, nC: 8, groveR: 7.0, seed: 15.0,
             grass: 'grass_large', gn: 40, gScale: [2.00, 3.40], gCluster: 3,
-            fScale: [2.20, 3.40], fn: 13 },
+            fScale: [2.20, 3.40], fn: 7 },
           { minR: 62.0, maxR: Math.max(70, GRASS_FAR + 6), nC: 7, groveR: 9.0, seed: 19.0,
             grass: 'grass_large', gn: 32, gScale: [3.00, 4.60], gCluster: 3,
-            fScale: [3.20, 4.80], fn: 9 },
+            fScale: [3.20, 4.80], fn: 5 },
         ];
         for (let bi = 0; bi < FAR_BANDS.length; bi++) {
           const B = FAR_BANDS[bi];
@@ -6280,7 +6411,7 @@
             model: B.grass, n: B.gn, seed: B.seed + 0.5,
             minR: B.minR, maxR: B.maxR, centers: cs, groveR: B.groveR,
             y: 0.014, scale: B.gScale, cluster: B.gCluster, spread: 1.15,
-            parent: grassGroup, grow: 'bloom', flow: .24,
+            parent: grassGroup, grow: 'bloom', flow: .24, wave: 'radialAbs', waveR1: ABS_WAVE_R1,
           });
           // 再混入少量花
           const MODELS = (bi === 0)
@@ -6291,7 +6422,7 @@
               model: MODELS[ci], n: B.fn, seed: B.seed + 3.3 + ci * 1.7,
               minR: B.minR, maxR: B.maxR, centers: cs, groveR: B.groveR * 0.8,
               y: 0.020, scale: B.fScale, cluster: 2, spread: 0.85,
-              parent: grassGroup, grow: 'bloom', flow: .36,
+              parent: grassGroup, grow: 'bloom', flow: .36, wave: 'radialAbs', waveR1: ABS_WAVE_R1,
             });
           }
         }
@@ -6520,19 +6651,21 @@
       /* 动物：Quaternius Ultimate Animated Animals（CC0，带骨骼动画的 glTF；无贴图、纯色材质） */
       const ANIMAL_DIR = 'assets/quaternius/animals/Ultimate Animated Animals - July 2021/glTF/';
       const ANIMAL_DEFS = [
-        // grow: bloom=草地花期 / arid=旱地 / winter=雪地
-        { file: 'Deer.gltf', count: 2, grow: 'bloom', height: 1.15, seed: 1.31, clips: ['Idle', 'Idle_2', 'Eating'] },
-        { file: 'Stag.gltf', count: 1, grow: 'bloom', height: 1.20, seed: 2.17, clips: ['Idle', 'Idle_2', 'Eating'] },
-        { file: 'Alpaca.gltf', count: 1, grow: 'bloom', height: 1.00, seed: 3.05, clips: ['Idle', 'Idle_2', 'Eating'] },
-        { file: 'Cow.gltf', count: 1, grow: 'bloom', height: 1.05, seed: 4.4, clips: ['Idle', 'Idle_2', 'Eating'] },
-        { file: 'Bull.gltf', count: 1, grow: 'bloom', height: 1.10, seed: 5.2, clips: ['Idle', 'Idle_2', 'Eating'] },
-        { file: 'Horse.gltf', count: 1, grow: 'bloom', height: 1.20, seed: 6.1, clips: ['Idle', 'Idle_2', 'Eating'] },
-        { file: 'Horse_White.gltf', count: 1, grow: 'bloom', height: 1.20, seed: 7.3, clips: ['Idle', 'Idle_2', 'Eating'] },
-        { file: 'Donkey.gltf', count: 1, grow: 'bloom', height: 1.05, seed: 8.2, clips: ['Idle', 'Idle_2', 'Eating'] },
-        { file: 'ShibaInu.gltf', count: 1, grow: 'bloom', height: 0.55, seed: 9.1, clips: ['Idle', 'Idle_2'] },
-        { file: 'Fox.gltf', count: 2, grow: 'arid', height: 0.68, seed: 10.3, clips: ['Idle', 'Idle_2', 'Eating'] },
-        { file: 'Wolf.gltf', count: 1, grow: 'arid', height: 0.85, seed: 11.7, clips: ['Idle', 'Idle_2'] },
-        { file: 'Husky.gltf', count: 2, grow: 'winter', height: 0.72, seed: 12.9, clips: ['Idle', 'Idle_2'] },
+        // grow: bloom=暖季草地 / arid=旱地 / winter=雪地（决定气候资格，不再直接等于出现量）
+        // stages: 各只动物随「累计生机 growth」出场的阈值；0 表示无音乐时也有幼崽在吃草。
+        // temper: 精力上来后，从散步升级为 Gallop 的倾向（马/鹿/犬 > 牛羊）。
+        { file: 'Deer.gltf', count: 2, grow: 'bloom', height: 1.15, seed: 1.31, clips: ['Idle', 'Idle_2', 'Eating'], stages: [0.00, 0.045], temper: 1.05 },
+        { file: 'Alpaca.gltf', count: 1, grow: 'bloom', height: 1.00, seed: 3.05, clips: ['Idle', 'Idle_2', 'Eating'], stages: [0.11], temper: 0.46 },
+        { file: 'Stag.gltf', count: 1, grow: 'bloom', height: 1.20, seed: 2.17, clips: ['Idle', 'Idle_2', 'Eating'], stages: [0.17], temper: 1.00 },
+        { file: 'Cow.gltf', count: 1, grow: 'bloom', height: 1.05, seed: 4.4, clips: ['Idle', 'Idle_2', 'Eating'], stages: [0.24], temper: 0.54 },
+        { file: 'Bull.gltf', count: 1, grow: 'bloom', height: 1.10, seed: 5.2, clips: ['Idle', 'Idle_2', 'Eating'], stages: [0.32], temper: 0.52 },
+        { file: 'Donkey.gltf', count: 1, grow: 'bloom', height: 1.05, seed: 8.2, clips: ['Idle', 'Idle_2', 'Eating'], stages: [0.40], temper: 0.72 },
+        { file: 'ShibaInu.gltf', count: 1, grow: 'bloom', height: 0.55, seed: 9.1, clips: ['Idle', 'Idle_2'], stages: [0.48], temper: 1.20 },
+        { file: 'Horse_White.gltf', count: 1, grow: 'bloom', height: 1.20, seed: 7.3, clips: ['Idle', 'Idle_2', 'Eating'], stages: [0.57], temper: 1.22 },
+        { file: 'Horse.gltf', count: 1, grow: 'bloom', height: 1.20, seed: 6.1, clips: ['Idle', 'Idle_2', 'Eating'], stages: [0.67], temper: 1.24 },
+        { file: 'Fox.gltf', count: 2, grow: 'arid', height: 0.68, seed: 10.3, clips: ['Idle', 'Idle_2', 'Eating'], stages: [0.00, 0.10], temper: 1.06 },
+        { file: 'Wolf.gltf', count: 1, grow: 'arid', height: 0.85, seed: 11.7, clips: ['Idle', 'Idle_2'], stages: [0.26], temper: 1.15 },
+        { file: 'Husky.gltf', count: 2, grow: 'winter', height: 0.72, seed: 12.9, clips: ['Idle', 'Idle_2'], stages: [0.00, 0.10], temper: 1.25 },
       ];
       const ANIMALS = [];
       let animalsBuilt = false;
@@ -6722,10 +6855,22 @@
                 walkA.time = h1(di * 5.7 + k * 3.3) * (walkClip.duration || 1);
                 walkA.setEffectiveWeight(0);
               }
+              // 精力足 / 长大了就从小跑升级为 Gallop（所有动物都有这段骨骼动画）
+              let gallopA = null;
+              const gallopClip = clips.find(c => /^gallop$/i.test(c.name))
+                || clips.find(c => /^gallop/i.test(c.name));
+              if (gallopClip) {
+                gallopA = mixer.clipAction(gallopClip);
+                gallopA.play();
+                gallopA.time = h1(di * 7.7 + k * 4.9) * (gallopClip.duration || 1);
+                gallopA.setEffectiveWeight(0);
+              }
               ANIMALS.push({
                 wrap, mixer, grow: def.grow, baseScale: sc,
-                thr: 0.08 + h1(di * 17.3 + k * 6.1 + def.seed) * 0.55,
-                cur: 0, on: false, acc: 0,
+                // 累计生机出场阈值：幼崽先到，随 growth 长大成体；不是响度开关
+                thr: (def.stages && def.stages[k] !== undefined) ? def.stages[k] : (0.1 + k * 0.12),
+                temper: def.temper || 0.8,
+                cur: 0, on: false, acc: 0, gk: 0,
                 // 流动：以原落点为圆心慢踱小圈，走走停停（Walk / Idle 权重交叉）
                 cx: x, cz: z, ang: h1(di * 19.1 + k * 4.7 + def.seed) * Math.PI * 2,
                 orbR: .9 + h1(di * 23.3 + k * 5.9 + def.seed) * 1.4,
@@ -6733,7 +6878,7 @@
                       (.08 + h1(di * 31.7 + k * 3.7 + def.seed) * .10),
                 swPh: h1(di * 37.3 + k * 2.9 + def.seed) * Math.PI * 2,
                 swW: .20 + h1(di * 41.1 + k * 6.7 + def.seed) * .22,
-                idleA, walkA, wk: 0,
+                idleA, walkA, gallopA, wk: 0,
               });
             }
             animalsLoadedDefs++;
@@ -6746,35 +6891,65 @@
       }
 
       let animalT = 0;
+      // 动物 = 累计生机的「年轮刻度」+ 实时音乐的「步态」：
+      //   1) 气候资格：暖季草食 / 旱地狐狼 / 雪地哈士奇，各看季节与群系，互不抢戏；
+      //   2) 出场与长大：每只动物有独立 stage 阈值，过了阈值先从幼崽（约 0.3~0.5 倍）冒出，
+      //      随 growth 累积慢慢长到成体 —— 无音乐时只有几只幼鹿在安安静静吃草；
+      //   3) 步态：真实音乐的平均能量抬起「精力」，拍点脉冲再加一把劲。精力低=Idle/Eating，
+      //      中=Walk，高且已长大=Gallop（马、鹿、犬先跑，牛羊仍散步），静音即回落吃草。
       function updateAnimals(dt, bloomAmt) {
         if (!ANIMALS_ON || !animalsBuilt || !ANIMALS.length) return;
-        const winterK = Math.max(0, 1 - SEASON.winter);
         animalT += dt;
-        const k = 1 - Math.exp(-dt / 0.6);
+        const fadeK = 1 - Math.exp(-dt / 0.7);
+        // 气候资格（0..1）：暖季草食随冬/旱退出，狐狼只在旱地，哈士奇只在雪季
+        const warmElig = clamp01(1 - SEASON.winter * 1.25) * clamp01(1 - BIO.arid * 1.12);
+        const aridElig = clamp01((BIO.arid - 0.30) / 0.40);
+        const winterElig = clamp01((SEASON.winter - 0.20) / 0.40);
+        // 实时精力：只用真实音乐的能量（LIFE.energy）和拍点脉冲；无音乐为 0，动物回到吃草
+        const liveDrive = Math.min(1, LIFE.energy * 0.90 + LIFE.pulse * 0.34);
+        const lively = clamp01((liveDrive - 0.06) / 0.60);
         for (let i = 0; i < ANIMALS.length; i++) {
           const a = ANIMALS[i];
-          let amt;
-          if (a.grow === 'arid') amt = BIO.arid * winterK;
-          else if (a.grow === 'winter') amt = winterK;
-          else amt = bloomAmt;
-          const want = amt > a.thr ? 1 : 0;
-          a.cur += (want - a.cur) * k;
-          if (a.cur < 0.01) {
+          const elig = a.grow === 'arid' ? aridElig : (a.grow === 'winter' ? winterElig : warmElig);
+          // 刚过阈值先从幼崽长起，约再积累 0.36 生机长大成体
+          const age = clamp01((LIFE.growth - a.thr + 0.10) / 0.36);
+          const want = age * elig;
+          a.cur += (want - a.cur) * fadeK;
+          if (a.cur < 0.012) {
             if (a.on) { a.on = false; a.wrap.visible = false; }
             continue;
           }
           if (!a.on) { a.on = true; a.wrap.visible = true; }
-          a.wrap.scale.setScalar(a.baseScale * a.cur);
+          // 幼崽 → 成体：scale 随累计 cur 长大，不是简单淡入
+          a.wrap.scale.setScalar(a.baseScale * (0.30 + 0.70 * a.cur));
           if (a.walkA) {
-            // 流动：原地生活的动物开始绕原落点踱小圈（走走停停）；响度越高走得越快
+            // 没有音乐时的慢节律：走走停停地吃草、踱小圈
             const wv = .5 + .5 * Math.sin(animalT * a.swW + a.swPh);
-            a.wk = wv * wv * (3 - 2 * wv);
-            a.ang += dt * a.orbW * a.wk * (.5 + Math.min(1, AVG.loud));
-            a.walkA.setEffectiveWeight(a.wk);
-            if (a.idleA) a.idleA.setEffectiveWeight(1 - a.wk);
-            a.wrap.position.x = a.cx + Math.cos(a.ang) * a.orbR;
-            a.wrap.position.z = a.cz + Math.sin(a.ang) * a.orbR;
-            if (a.wk > .05) {
+            const graze = wv * wv * (3 - 2 * wv);
+            // 有音乐时：精力越足，越少低头吃草、越多迈步；成体比幼崽更活跃
+            const moveT = Math.max(graze * (0.35 + 0.65 * a.cur) * (1 - 0.4 * Math.min(1, lively)),
+                                   lively * (0.55 + 0.45 * a.cur));
+            a.wk += (moveT - a.wk) * (1 - Math.exp(-dt / 0.38));
+            // Gallop 升级：精力 × 成熟度 × 物种性情，超过阈值后平滑切入
+            let galT = 0;
+            if (a.gallopA) {
+              const force = lively * a.cur * a.temper;
+              galT = clamp01((force - 0.52) / 0.24);
+            }
+            a.gk += (galT - a.gk) * (1 - Math.exp(-dt / 0.50));
+            const move = a.wk, gk = a.gk;
+            const wWalk = move * (1 - gk), wGallop = move * gk, wIdle = 1 - move;
+            a.walkA.setEffectiveWeight(wWalk);
+            if (a.gallopA) a.gallopA.setEffectiveWeight(wGallop);
+            if (a.idleA) a.idleA.setEffectiveWeight(wIdle);
+            // 速度：散步保持原慢踱，Gallop 把步幅放大 2.4~3 倍；精力越高步频越快，幼崽走得短些
+            const stride = (1 - gk) * 1 + gk * (2.4 + 0.45 * a.temper);
+            a.ang += dt * a.orbW * (0.5 + 0.75 * lively) * stride * (0.55 + 0.45 * a.cur) * move;
+            // 长大了活动范围略大；Gallop / 高精力时绕得再开一点（不超出原落点附近）
+            const orb = a.orbR * (0.72 + 0.28 * a.cur + 0.12 * gk + 0.10 * lively * a.cur);
+            a.wrap.position.x = a.cx + Math.cos(a.ang) * orb;
+            a.wrap.position.z = a.cz + Math.sin(a.ang) * orb;
+            if (move > .05) {
               const dir = a.orbW < 0 ? -1 : 1;
               a.wrap.rotation.y = Math.atan2(-Math.sin(a.ang) * dir, Math.cos(a.ang) * dir);
             }
@@ -6791,9 +6966,11 @@
         const vis = ANIMALS.filter(a => a.on).length;
         console.info('[动物] total=' + ANIMALS.length + ' visible=' + vis +
           ' animalsOn=' + ANIMALS_ON +
+          ' growth=' + LIFE.growth.toFixed(2) + ' energy=' + LIFE.energy.toFixed(2) +
+          ' pulse=' + LIFE.pulse.toFixed(2) +
           ' bio.arid=' + BIO.arid.toFixed(2) + ' bio.bloom=' + BIO.bloom.toFixed(2) +
           ' winter=' + SEASON.winter.toFixed(2) +
-          '  (thr 范围 0.08~0.63，amt > thr 才出现)');
+          '  (按累计生机分阶段出场，幼崽随 growth 长大)');
         if (ANIMALS.length) {
           console.info(ANIMALS.map(a => a.grow + ':' + (a.on ? 'on' : '-') + ':' + a.cur.toFixed(2)).join(' '));
         }
@@ -6805,6 +6982,7 @@
       function updateBiome(dt) {
         if (mode !== 'nature') return;
         buildBiomeScene();
+        updateLife(dt);              // 先累积年轮 / 推进拍点生长波，下面的花草木动物都吃它的结果
         if (!TONE.ready) {
           BIO.arid += (0 - BIO.arid) * (1 - Math.exp(-dt / 2.4));
           BIO.bloom += (0 - BIO.bloom) * (1 - Math.exp(-dt / 2.4));
@@ -6894,16 +7072,25 @@
         const bloomW = Math.max(0, 1 - SEASON.winter);
         const bloomWet = BIOME_WX ? (1 + 0.15 * wetK) : 1;
         const autumnBloom = 1 - 0.60 * SEASON.autumn;      // 秋季花期收 60%，和冬季归零同一梯度
-        const bloomAmt = Math.min(1, BIO.bloom * bloomW * bloomWet) * (1 - 0.65 * BIO.arid) * autumnBloom;
+        // 累计生机的缓动曲线：花层只吃「早期 40% → 全盛 100%」的增益；花量本身已整体减密。
+        // 手动生态预设（?vedbg/?bloom/?arid）仍按满花显示，方便单独看花，不被年轮扣着。
+        const lifeEase = LIFE.growth * LIFE.growth * (3 - 2 * LIFE.growth);
+        const debugFlower = VEG_DEBUG || BLOOM_FORCE >= 0 || ARID_FORCE >= 0;
+        const flowerLife = debugFlower ? 1 : (0.40 + 0.60 * lifeEase);
+        const bloomAmt = Math.min(1, BIO.bloom * bloomW * bloomWet * flowerLife) * (1 - 0.65 * BIO.arid) * autumnBloom;
         const winterK = Math.max(0, 1 - SEASON.winter);
-        // 全场流动相位：响度越高越快；bloom / 树长满之后仍一直推进
-        flowT += dt * (.26 + .9 * Math.min(1, AVG.loud));
-        // 音频驱动树：响度 → 生长量（0~1），与 bloom 无关；响度起落 → 森林向外流动/退去
+        // 全场流动相位：真实音乐的能量与拍点加速；无音乐时只剩 0.22 的慢风，不再由 demo 响度带动
+        flowT += dt * (0.22 + 0.20 * LIFE.energy + 0.80 * LIFE.energy * LIFE.energy + 0.55 * LIFE.pulse * LIFE.energy);
+        // 音频驱动树：从「瞬时响度放大器」改为「累计年轮」——树长得比花慢（τ≈1.3s + growth 本身），
+        // 越听中心越向外抽出新树，长成后由 flow 行波与拍点生长波让树冠持续呼吸/挺立。
         {
-          const aWant = Math.max(0, Math.min(1, (AVG.loud - 0.18) / 0.55));
-          const aS = aWant * aWant * (3 - 2 * aWant);
-          audioTreeAmt += (aS - audioTreeAmt) * (1 - Math.exp(-dt / 0.8));
+          const treeTarget = Math.min(1, LIFE.growth * (1.0 + 0.04 * LIFE.energy));
+          audioTreeAmt += (treeTarget - audioTreeAmt) * (1 - Math.exp(-dt / 1.3));
         }
+        // 所有实例化树/草共用的风摆 uniform：真实音乐能量和拍点再推一把（雨风之外的音乐风）
+        // 注：VEG_U.wind/time 在本函数前刚被赋值，这里是在其基础上叠加，不会逐帧累积。
+        VEG_U.wind.value += LIFE.energy * 0.34 + LIFE.pulse * 0.16 * Math.min(1, LIFE.energy * 2);
+        VEG_U.time.value += dt * (LIFE.energy * 0.65 + LIFE.pulse * LIFE.energy * 0.35);
         for (let si = 0; si < SCATTERS.length; si++) {
           const sd = SCATTERS[si];
           if (!sd) continue;
@@ -6920,7 +7107,7 @@
         }
         // 小生物：蝴蝶随花期（受 bloomAmt 约束，冬季自动为 0）、萤火虫随暗场
         updateFauna(dt, bloomAmt);
-        // 动物：按群系渐显（bloom=草地 / arid=旱地 / winter=雪地），带 Idle/Eating 骨骼动画
+        // 动物：按累计生机分阶段出生长大；实时能量/拍点决定 Idle/Eating → Walk → Gallop
         updateAnimals(dt, bloomAmt);
         // 旱化间苗
         updateAridShed(BIO.arid, DRY_VEG);
@@ -8733,6 +8920,7 @@
       document.getElementById('b-build').addEventListener('click', () => {
         resetAvg();                          // 重绘时平均参数归零，重新累计
         resetTone();                         // 基调也重新测定（会再次进入烟雾期）
+        resetLife('重新开始');                // 年轮与生长波也回到种子
         if (srcMode === 'file' && fileBuf) {
           fileOff = 0;
           if (fileRun) playFile(); else syncFileUI();
@@ -8983,7 +9171,9 @@
             ' | PENG=' + PENG + ' BAR_FX=' + BAR_FX + ' NIGHT_GND=' + NIGHT_GND +
             ' NEON_PULSE=' + NEON_PULSE + ' | DRY_VEG=' + DRY_VEG + ' BIOME_WX=' + BIOME_WX +
             ' CITY_RAIN_FORCE=' + CITY_RAIN_FORCE + ' CITY_WX_FORCE=' + CITY_WX_FORCE +
-            ' cityKind=' + CITY_DAY.kind + ' | panel=' + (panel.hidden ? 'closed' : 'open'));
+            ' cityKind=' + CITY_DAY.kind + ' | panel=' + (panel.hidden ? 'closed' : 'open') +
+            ' | LIFE growth=' + LIFE.growth.toFixed(3) + ' energy=' + LIFE.energy.toFixed(2) +
+            ' pulse=' + LIFE.pulse.toFixed(2) + ' beats=' + LIFE.events + ' trees=' + audioTreeAmt.toFixed(2));
         };
       })();
 
