@@ -1053,31 +1053,35 @@
       })();
       function makeSkyRainbowTexture() {
         try {
-          const W = 1536, H = 512;
+          const W = 3072, H = 1024;
           const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
           const g = cv.getContext('2d');
           if (!g) return null;
-          // 与 sun.position 水平方向相对的那一侧：只有一道（不再均布 3 道）
+
           const sunAz = Math.atan2(sun.position.z, sun.position.x);
           const antiAz = sunAz + Math.PI;
           const uC = ((0.5 - antiAz / (Math.PI * 2)) % 1 + 1) % 1;
-          const cx = uC * W, by = H * 1.02;
-          // 真实彩虹的色序：外红 → 橙 → 黄 → 绿 → 蓝 → 靛 → 内紫
+          const cx = uC * W, by = H * .93;   // 上移
+          // 彩虹色序：外红 → 橙 → 黄 → 绿 → 蓝 → 靛 → 内紫
           const cols = ['#ff4d4d', '#ff9a2e', '#ffe14a', '#4fd66a', '#33bfff', '#4f6cff', '#8a4fff'];
           g.lineCap = 'round';
           for (let ci = 0; ci < cols.length; ci++) {
-            const rad = H * (.50 + (cols.length - 1 - ci) * .0175);  // 总带宽 .105H = 原来 .21H 的 1/2
+            const rad = H * (.50 + (cols.length - 1 - ci) * (0.0125 / 3));   // 带宽 = 用户改动后的 1/3
             g.strokeStyle = cols[ci];
             for (let pass = 0; pass < 3; pass++) {
               g.globalAlpha = pass === 0 ? .22 : .08;
-              g.lineWidth = H * (.0105 + pass * .0075);              // 线宽也减半
-              g.beginPath(); g.arc(cx, by, rad, Math.PI * 1.03, Math.PI * 1.97); g.stroke();
+              g.lineWidth = H * (.0095 / 3 + pass * .0075 / 3);
+              g.beginPath(); g.arc(cx, by, rad, Math.PI * .97, Math.PI * 2.03); g.stroke();   // 色带更长
             }
           }
           g.globalAlpha = 1;
           const tx = new THREE.CanvasTexture(cv);
           tx.colorSpace = THREE.SRGBColorSpace;
-          tx.minFilter = THREE.LinearFilter; tx.generateMipmaps = false;
+          // 宽度变细后高频条纹在斜视角下会走样出“鬼影”，开 mipmap + anisotropy 抗锯齿
+          tx.generateMipmaps = true;
+          tx.minFilter = THREE.LinearMipmapLinearFilter;
+          tx.magFilter = THREE.LinearFilter;
+          tx.anisotropy = Math.min(8, (renderer && renderer.capabilities) ? renderer.capabilities.getMaxAnisotropy() : 4);
           return tx;
         } catch (e) { return null; }
       }
