@@ -2411,6 +2411,7 @@
           const geo = new THREE.BoxGeometry(1, 1, 1);
           geo.translate(0, 0.5, 0);                       // 底面对齐地面
           const mat = new THREE.MeshBasicMaterial({ color, fog: true });
+          (skylineGroup.userData.skMats || (skylineGroup.userData.skMats = [])).push({ mat, day: mat.color.clone(), night: new THREE.Color(0x1a2233) });
           const im = new THREE.InstancedMesh(geo, mat, count);
           im.castShadow = false;
           im.receiveShadow = false;
@@ -8089,12 +8090,12 @@
 
       // 楼顶配件主题
       const ROOF_KITS = [
-        ['dish', 'ac', 'acStack'], // 通信塔
-        ['tvTower', 'tv', 'ac'], // 电视塔
-        ['tank', 'tank', 'acStack'], // 工业储罐
-        ['comp', 'ac', 'acStack'], // 机房
-        ['dish', 'tv', 'ac', 'light'], // 综合
-        ['ac', 'acStack'], // 极简
+        ['dish', 'ac'], // 通信
+        ['tvTower', 'ac'], // 电视塔
+        ['tank', 'ac'], // 储罐
+        ['comp', 'ac'], // 机房
+        ['dish', 'light'], // 综合
+        ['ac'], // 极简
       ];
       let nightCityStarted = false;
 
@@ -8170,7 +8171,7 @@
         if (m.roughness !== undefined) m.roughness = 0.55;
         if (m.map) m.emissiveMap = m.map;
         if (m.emissive && m.emissive.setHex) m.emissive.setHex(0xffffff);
-        m.emissiveIntensity = 0;
+        m.emissiveIntensity = 2.6;
         m.side = THREE.DoubleSide;
         m.needsUpdate = true;
         SIGN_MATS[i] = m;
@@ -8372,7 +8373,7 @@
               if (typeof tq.top === 'number' && tq.top > itemTop) itemTop = tq.top;
             }
             // 平台底面要高于楼顶和所有屋顶杂物
-            const platY = Math.max(roofY + 0.02, itemTop + 0.08);
+            const platY = Math.max(roofY + 0.02, itemTop + 0.60);
 
             const items = sp.roofItems || [];
             const mastR = 0.10;
@@ -8406,6 +8407,7 @@
               pb.scale.multiplyScalar(fP);
               platTop = sP.y * fP;
               darken(pb);
+              nightify(pb, 'cyb', sp.slot, false); pb.traverse(function(q){ if (q.isMesh && q.material && q.material.color) q.material.color.multiplyScalar(.35); });
               wrap.add(pb);
             }
 
@@ -8424,9 +8426,10 @@
               barM.add(mb);
               barM.position.y = -(needM * 0.5);
               darken(barM);
+              nightify(barM, 'cyb', sp.slot, false); barM.traverse(function(q){ if (q.isMesh && q.material && q.material.color) q.material.color.multiplyScalar(.35); });
               wrap.add(barM);
             }
-            const strutLen = 0.45 + h1(i * 4.1 + 8.3) * 0.75;
+            const strutLen = 0.95 + h1(i * 4.1 + 8.3) * 1.35;
             const signBottom = platTop + strutLen;
             if (supProto) {
               const st = supProto.clone(true);
@@ -8442,6 +8445,7 @@
               bar.add(st);
               bar.position.y = platTop + need * 0.5;
               darken(bar);
+              nightify(bar, 'cyb', sp.slot, false); bar.traverse(function(q){ if (q.isMesh && q.material && q.material.color) q.material.color.multiplyScalar(.35); });
               wrap.add(bar);
             }
 
@@ -8453,6 +8457,7 @@
             const cC = new THREE.Vector3(); bbC.getCenter(cC);
             clone.position.sub(cC);
             signWrap.scale.setScalar(f);
+            signWrap.rotation.x = -Math.PI / 2;   // 灯牌模型是平躺在 XZ 面的 → 立起来当竖牌
             signWrap.rotation.y = Math.atan2(sp.x, sp.z) + (h1(i * 8.9 + 5.3) - 0.5) * 0.45;
             signWrap.position.y = signBottom + sh * 0.5;
             wrap.add(signWrap);
@@ -8469,6 +8474,14 @@
                 if (o.material.roughness !== undefined) o.material.roughness = 1;
               }
             });
+
+            // 背面也挂一块同款灯牌（转向背面，让背面视角也有霓虹）
+            try {
+              const backSign = signWrap.clone(true);
+              backSign.rotation.y += Math.PI;
+              backSign.position.z = -0.22;
+              wrap.add(backSign);
+            } catch (e) {}
 
             placedPts.push({ x: sp.x, z: sp.z });
             wrap.userData.isSign = true;
@@ -8582,6 +8595,16 @@
               b.min.y < a.y1 - M && a.y0 < b.max.y - M &&
               b.min.z < a.z1 - M && a.z0 < b.max.z - M) return true;
           }
+          // 不再与已放的楼顶配件叠在一起
+          const rcx = (b.min.x + b.max.x) / 2, rcz = (b.min.z + b.max.z) / 2;
+          const rr0 = Math.max(b.max.x - b.min.x, b.max.z - b.min.z) / 2;
+          for (const sp of nightSpots) {
+            const arr = sp.roofItems;
+            if (!arr) continue;
+            for (const it of arr) {
+              if (Math.hypot(rcx - it.x, rcz - it.z) < rr0 + it.r + .02) return true;
+            }
+          }
         } catch (e) { }
         return false;
       }
@@ -8602,7 +8625,7 @@
             const ra = h1(i * 2.9) * Math.PI * 2;
             wrap.position.set(
               sp.x + Math.cos(ra) * ro,
-              (sp.boxTop || sp.top) + 0.50 + h1(i * 5.1) * 0.95,
+              (sp.boxTop || sp.top) + 1.45 + h1(i * 5.1) * 1.45,
               sp.z + Math.sin(ra) * ro
             );
             wrap.rotation.y = h1(i * 7.3) * Math.PI * 2;
@@ -8694,7 +8717,7 @@
         if (pipeProto) {
           for (let i = 0; i < N; i++) {
             const sp = nightSpots[i];
-            if (h1(i * 11.9 + 4.1) > 0.55) continue;
+            if (h1(i * 11.9 + 4.1) > 0.25) continue;
             const h = 1.70 + h1(i * 3.7 + 1.1) * 0.95; // 1.70 ~ 2.65
             const d = makeDetail(pipeProto, h, 0, Math.PI / 2); // X 轴立起来
             if (!d) continue;
@@ -8724,7 +8747,7 @@
         if (antProto) {
           for (let i = 0; i < N; i++) {
             const sp = nightSpots[i];
-            if (h1(i * 13.7 + 5.5) > 0.45) continue;
+            if (h1(i * 13.7 + 5.5) > 0.22) continue;
             const h = 1.10 + h1(i * 6.9) * 0.90;
             const d = makeDetail(antProto, h, -Math.PI / 2, 0); // Z 轴立起来
             if (!d) continue;
@@ -8753,7 +8776,7 @@
         if (beamProto) {
           for (let i = 0; i < N; i++) {
             const sp = nightSpots[i];
-            if (h1(i * 17.3 + 6.7) > 0.40) continue;
+            if (h1(i * 17.3 + 6.7) > 0.18) continue;
             const len = Math.min(sp.half * 1.7, 2.6);
             const d = makeDetail(beamProto, len, 0, 0);
             if (!d) continue;
@@ -8889,7 +8912,7 @@
               let propN = 0;
               nightSpots.forEach((sp, idx) => {
                 const kit = ROOF_KITS[Math.floor(h1(idx * 3.7 + 5.1) * ROOF_KITS.length) % ROOF_KITS.length];
-                const cnt = Math.min(kit.length, 1 + Math.floor(h1(idx * 9.3 + 2.7) * 3));
+                const cnt = Math.min(kit.length, 1 + Math.floor(h1(idx * 9.3 + 2.7) * 2));
                 for (let t = 0; t < cnt; t++) {
                   const key = kit[t];
                   const proto = P[CYB_ROOF[key]];
@@ -8920,6 +8943,24 @@
                   propN++;
                 }
               });
+
+              // 楼顶霓虹描边：沿屋顶一圈细光线（统一屋顶的视觉）
+              try {
+                for (const sp of nightSpots) {
+                  const a = sp.boxAABB;
+                  if (!a) continue;
+                  const yTop = (typeof sp.boxTop === 'number' ? sp.boxTop : sp.top) + .01;
+                  const pts = [
+                    new THREE.Vector3(a.x0, yTop, a.z0), new THREE.Vector3(a.x1, yTop, a.z0),
+                    new THREE.Vector3(a.x1, yTop, a.z1), new THREE.Vector3(a.x0, yTop, a.z1),
+                    new THREE.Vector3(a.x0, yTop, a.z0)
+                  ];
+                  const eg = new THREE.BufferGeometry().setFromPoints(pts);
+                  const em = new THREE.LineBasicMaterial({ color: 0x35e6ff, transparent: true, opacity: .55, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+                  cityNightGroup.add(new THREE.Line(eg, em));
+                }
+                console.info('[夜景] 屋顶霓虹描边已加');
+              } catch (e) {}
 
               // 街道赛博路灯，替掉夜景里的绿化
               let lightN = 0;
@@ -8986,6 +9027,13 @@
         NIGHT.time += dt;
         const want = nightOn && mode === 'city' ? 1 : 0;
         NIGHT.t += (want - NIGHT.t) * (1 - Math.exp(-dt * 2.2));
+        // 远景剪影在夜里压成深蓝灰（否则背面一大片发白）
+        if (skylineGroup && skylineGroup.userData.skMats) {
+          for (let i = 0; i < skylineGroup.userData.skMats.length; i++) {
+            const o = skylineGroup.userData.skMats[i];
+            o.mat.color.copy(o.day).lerp(o.night, NIGHT.t);
+          }
+        }
 
         const on = NIGHT.t > 0.015;
         if (nightOn && mode === 'city') { buildNightCity(); ensureNightSkyTex(); }
