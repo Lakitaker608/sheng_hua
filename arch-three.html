@@ -31,6 +31,19 @@
 
   <div id="tip">拖动旋转 · 右键/Shift 拖动平移<br>滚轮缩放 · WASD 移动 · QE 俯仰 · F 聚焦</div>
 
+  <!-- 往期绘卷：记录回放条 -->
+  <aside id="replaybar" hidden aria-label="记录回放">
+    <p class="rp-kicker">REPLAY · 往期绘卷</p>
+    <p class="rp-title" id="rp-title">回放记录</p>
+    <p class="rp-meta" id="rp-meta"></p>
+    <p class="rp-hint">拖动旋转 · 滚轮缩放 · WASD 移动<br>录音回放中，视角仍可自由操作</p>
+    <div class="rp-actions">
+      <button id="rp-play" type="button">▶ 播放</button>
+      <button id="rp-view" type="button">回到录制视角</button>
+      <a id="rp-back" href="past_page.html">返回往期绘卷</a>
+    </div>
+  </aside>
+
   <!-- ============ 演示参数面板 ============ -->
   <aside id="demo" hidden aria-label="演示参数">
     <div class="demo-head">
@@ -144,6 +157,7 @@
     <div class="bar-grp">
       <button id="b-demo">演示参数</button>
       <button id="b-mode">切换风格</button>
+      <button id="b-past">往期绘卷</button>
     </div>
   </div>
 
@@ -168,6 +182,7 @@
 }
 </script>
 
+<script src="./record-store.js"></script>
 <script type="module" src="./audifice.js"></script>
 
 </body>

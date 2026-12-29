@@ -691,3 +691,28 @@ kbd{
   .brand:hover .brand-seal{transform:none}
   .disc-link:hover .cta-arrow,.disc-link:focus-visible .cta-arrow{transform:none}
 }
+
+/* ---------- 过往绘制记录入口（往期绘卷） ---------- */
+.archive-link{
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  margin-left:auto;
+  padding:4px 0 6px;
+  font-family:var(--font-serif);
+  font-size:12px;
+  letter-spacing:.18em;
+  color:var(--ink-muted);
+  text-decoration:none;
+  border-bottom:1px solid transparent;
+  transition:color .3s var(--ease-out),border-color .3s var(--ease-out);
+  white-space:nowrap;
+}
+.archive-link:hover{color:var(--ink);border-bottom-color:var(--vermilion)}
+.archive-link .archive-arrow{font-family:var(--font-latin);font-size:13px;letter-spacing:0;color:var(--vermilion);transform:translateY(-1px)}
+.archive-link-short{display:none}
+@media (max-width:760px){
+  .archive-link{font-size:11px;letter-spacing:.1em}
+  .archive-link-full{display:none}
+  .archive-link-short{display:inline}
+}

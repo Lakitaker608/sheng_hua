@@ -280,14 +280,25 @@
         return (f0 > 60 && f0 < 1500) ? f0 : 0;
       }
 
+      let micSrcNode = null, micStreamObj = null;
+      function stopMicInput() {
+        try { if (micSrcNode) micSrcNode.disconnect(); } catch (e) { }
+        try { if (micStreamObj && micStreamObj.getTracks) micStreamObj.getTracks().forEach(function (t) { try { t.stop(); } catch (e) { } }); } catch (e) { }
+        micSrcNode = null; micStreamObj = null;
+      }
       async function startMic() {
+        if (repActive) exitReplayMode();
+        stopMicInput();
+        await finishRecording('to-mic');
         stopFile();
         if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         if (audioCtx.state === 'suspended') await audioCtx.resume();
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
         });
+        micStreamObj = stream;
         const src = audioCtx.createMediaStreamSource(stream);
+        micSrcNode = src;
         analyser = audioCtx.createAnalyser();
         analyser.fftSize = 2048;
         analyser.smoothingTimeConstant = 0.55;
@@ -300,6 +311,8 @@
         timeBuf = new Float32Array(analyser.fftSize);
         srcMode = 'mic';
         resetLife('开启麦克风');
+        await beginRecording('麦克风', 'mic');
+        if (recState && recDest) { try { src.connect(recDest); } catch (e) { } }
       }
 
       function readAudio() {
@@ -413,10 +426,15 @@
         }
         const lb = document.getElementById('b-loop');
         if (lb) lb.classList.toggle('on', fileLoop);
+        if (repActive) {
+          const rpb = document.getElementById('rp-play');
+          if (rpb) rpb.textContent = fileRun ? '⏸ 暂停' : '▶ 播放';
+        }
         updateFileProgress();
       }
       // 播放结束：重置基调和实时配色，让天气回落
       function handlePlaybackEnd() {
+        finishRecording('ended');
         srcMode = 'demo';
         TONE.ready = false;
         TONE.t = 0;
@@ -457,6 +475,7 @@
         fileSrc.loop = fileLoop;
         fileSrc.connect(analyser);
         fileSrc.connect(audioCtx.destination);
+        if (recState && recDest) { try { fileSrc.connect(recDest); } catch (e) { } }
         fileSrc.onended = () => {
           if (fileLoop) return;
           fileRun = false;
@@ -468,23 +487,260 @@
         fileSrc.start(0, fileOff);
         fileRun = true;
         if (srcMode !== 'mic') srcMode = 'file';
+        resumeRecording();
         syncFileUI();
       }
       function pauseFile() {
         if (!fileRun) return;
         fileOff = fileTime();
         stopFileSrc();
+        pauseRecording();
         fileRun = false;
         syncFileUI();
       }
-      async function toggleFile() { if (fileRun) pauseFile(); else await playFile(); }
+      async function toggleFile() {
+        if (fileRun) { pauseFile(); return; }
+        if (!repActive && !recState && fileBuf) await beginRecording(lastFileSource || '音频', 'file');
+        await playFile();
+      }
       function stopFile() { stopFileSrc(); fileRun = false; fileOff = 0; syncFileUI(); }
+
+      /* ================= 实时录音 → 往期绘卷（IndexedDB） ================= */
+      const REC_STORE = window.RecordStore || null;
+      let recState = null;      // { session, mr, chunks, mime, done }
+      let recDest = null;       // MediaStreamAudioDestinationNode
+      let repActive = false;    // 正在回放往期记录：不再录新记录
+      let repRecord = null;
+      let repAudioUrl = null;
+      let repStarting = false;
+      let lastFileSource = '';
+
+      function recMoodWord(u) {
+        if (u >= .45) return '明亮';
+        if (u >= .15) return '轻快';
+        if (u > -.15) return '平静';
+        if (u > -.5) return '沉静';
+        return '低回';
+      }
+      function currentRecordMode() {
+        if (mode === 'nature') return 'nature';
+        return nightOn ? 'city-night' : 'city-day';
+      }
+      function recordingMime() {
+        if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+        const C = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+        for (let i = 0; i < C.length; i++) if (MediaRecorder.isTypeSupported(C[i])) return C[i];
+        return '';
+      }
+      async function beginRecording(source, sourceKind) {
+        if (repActive || !REC_STORE || recState) return false;
+        if (!window.MediaRecorder) { console.warn('[记录] 此浏览器不支持 MediaRecorder，无法录制回放。'); return false; }
+        await ensureCtx();
+        if (!recDest) recDest = audioCtx.createMediaStreamDestination();
+        const mime = recordingMime();
+        let mr;
+        try { mr = mime ? new MediaRecorder(recDest.stream, { mimeType: mime }) : new MediaRecorder(recDest.stream); }
+        catch (e) { console.warn('[记录] MediaRecorder 初始化失败', e); return false; }
+        const session = {
+          id: REC_STORE.newId('rec'), startedAt: Date.now(), startedPerf: performance.now(),
+          pausedAt: 0, pausedTotal: 0, paused: false, endedPerf: 0,
+          source: source || '未命名声音', sourceKind: sourceKind || 'file'
+        };
+        const st = { session: session, mr: mr, chunks: [], mime: mr.mimeType || mime || 'audio/webm', done: null };
+        recState = st;
+        mr.ondataavailable = function (ev) { if (ev.data && ev.data.size) st.chunks.push(ev.data); };
+        mr.onerror = function (ev) { console.warn('[记录] MediaRecorder error', (ev && ev.error) || ev); };
+        mr.onstop = function () {
+          if (st.done) { st.done(); return; }
+          if (recState === st) finishRecording('mend');   // 非预期停止也存下
+        };
+        try { mr.start(1000); } catch (e) { recState = null; console.warn('[记录] 开始录音失败', e); return false; }
+        console.info('[记录] 开始实时录音 ' + session.id + ' · ' + session.source);
+        return true;
+      }
+      function pauseRecording() {
+        const st = recState; if (!st || !st.mr) return;
+        if (st.mr.state === 'recording') {
+          try { st.mr.pause(); } catch (e) { }
+          if (!st.session.paused) { st.session.paused = true; st.session.pausedAt = performance.now(); }
+        }
+      }
+      function resumeRecording() {
+        const st = recState; if (!st || !st.mr) return;
+        if (st.mr.state === 'paused') {
+          try { st.mr.resume(); } catch (e) { }
+          if (st.session.paused) { st.session.pausedTotal += performance.now() - st.session.pausedAt; st.session.paused = false; }
+        }
+      }
+      async function saveRecState(st) {
+        const s = st.session;
+        const endPerf = s.endedPerf || performance.now();
+        let elapsed = (endPerf - s.startedPerf - s.pausedTotal - (s.paused ? endPerf - s.pausedAt : 0)) / 1000;
+        if (!isFinite(elapsed) || elapsed < 0) elapsed = 0;
+        const blob = new Blob(st.chunks, { type: st.mime });
+        if (!blob.size) { console.warn('[记录] 空录音，跳过保存'); return null; }
+        // 录什么就算多长：以录音文件本身解码后的时长为准（录制排队的那一小段空拍不算）
+        try {
+          if (audioCtx) {
+            const db = await audioCtx.decodeAudioData(await blob.arrayBuffer());
+            if (db && isFinite(db.duration) && db.duration > 0) elapsed = db.duration;
+          }
+        } catch (e) { }
+        const dt = new Date(s.startedAt);
+        const pad = function (n) { return (n < 10 ? '0' : '') + n; };
+        const snap = st.snap || {};
+        const m = snap.mode || currentRecordMode();
+        const place = m === 'nature' ? '原野' : (m === 'city-night' ? '霓虹之夜' : '白昼之城');
+        const weatherTxt = snap.weather || '未定';
+        const title = place + ' · ' + recMoodWord(snap.mood !== undefined ? snap.mood : emotionU()) + (weatherTxt === '未定' ? '' : ' · ' + weatherTxt);
+        const sec = Math.floor(elapsed);
+        const meta = {
+          id: s.id, createdAt: Date.now(),
+          date: dt.getFullYear() + '-' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate()),
+          time: pad(dt.getHours()) + ':' + pad(dt.getMinutes()),
+          mode: m, title: title,
+          note: s.sourceKind === 'mic' ? '一次现场的声音，被原样留在了这片风景里。' : '从《' + s.source + '》里录下的这一段聆听。',
+          source: s.sourceKind === 'mic' ? '麦克风' : s.source, sourceKind: s.sourceKind,
+          duration: Math.floor(sec / 60) + ':' + pad(sec % 60), durationSec: sec,
+          mood: snap.mood !== undefined ? snap.mood : +emotionU().toFixed(2), weather: weatherTxt,
+          growth: snap.growth !== undefined ? snap.growth : +Math.max(0, Math.min(1, LIFE.growth || 0)).toFixed(3),
+          bloom: snap.bloom !== undefined ? snap.bloom : +Math.max(0, Math.min(1, BIO.bloom || 0)).toFixed(3),
+          view: snap.view || camSnap(), audioMime: st.mime, audioBytes: blob.size
+        };
+        await REC_STORE.put(meta, blob);
+        console.info('[记录] 已保存回放 ' + meta.id + ' · ' + meta.title + ' · ' + meta.duration);
+        return meta;
+      }
+      function finishRecording(reason) {
+        const st = recState;
+        if (!st) return Promise.resolve(null);
+        recState = null;
+        st.session.endedPerf = performance.now();
+        const sm = currentRecordMode();
+        const sw = sm === 'nature' ? natureWeatherKind() : CITY_DAY.kind;
+        st.snap = {
+          mode: sm, weather: sw && sw !== '默认' ? sw : '未定', mood: +emotionU().toFixed(2),
+          growth: +Math.max(0, Math.min(1, LIFE.growth || 0)).toFixed(3),
+          bloom: +Math.max(0, Math.min(1, BIO.bloom || 0)).toFixed(3),
+          view: camSnap()
+        };
+        return new Promise(function (resolve) {
+          let settled = false;
+          st.done = async function () {
+            if (settled) return; settled = true;
+            try { await saveRecState(st); } catch (e) { console.warn('[记录] 保存失败', e); }
+            resolve(st.session);
+          };
+          if (st.mr.state === 'inactive') { st.done(); return; }
+          try {
+            if (st.mr.state === 'paused') { try { st.mr.resume(); } catch (e) { } }
+            st.mr.stop();
+          } catch (e) { st.done(); }
+        });
+      }
+      function exitReplayMode() {
+        if (!repActive && !repRecord) return;
+        repActive = false; repRecord = null; repStarting = false;
+        const rb = document.getElementById('replaybar'); if (rb) rb.hidden = true;
+        if (repAudioUrl) { try { URL.revokeObjectURL(repAudioUrl); } catch (e) { } repAudioUrl = null; }
+        // 离开回放（换文件 / 开麦克风）后别让刷新又跳回旧回放
+        try {
+          const u = new URL(location.href);
+          if (u.searchParams.has('replay')) {
+            u.searchParams.delete('replay');
+            history.replaceState(history.state, '', u.pathname + (u.search || '') + (u.hash || ''));
+          }
+        } catch (e) { }
+        document.title = '声 · 画 · 三维';
+      }
+
+      function autoplayReplay() {
+        if (!repActive || fileRun || repStarting) return;
+        repStarting = true;
+        ensureCtx().then(function () {
+          if (repActive && !fileRun) return playFile();
+        }).catch(function (e) { console.warn('[回放] 播放失败', e); })
+          .then(function () { repStarting = false; });
+      }
+
+      // 记录回放：带 ?replay=<id> 打开 arch-three，用保存的录音与环境相机状态回放
+      function replayUrlFor(rec) {
+        const p = new URLSearchParams();
+        if (rec && rec.mode) p.set('mode', rec.mode);
+        p.set('replay', rec.id);
+        return 'arch-three.html?' + p.toString();
+      }
+      function applyReplayView(v, tween) {
+        if (!v) return;
+        const th = parseFloat(v.theta), ph = parseFloat(v.phi), di = parseFloat(v.dist);
+        if (!isFinite(th) || !isFinite(ph) || !isFinite(di)) return;
+        const tg = Array.isArray(v.target) && v.target.length >= 3 ? [Number(v.target[0]) || 0, Number(v.target[1]) || 1.15, Number(v.target[2]) || 0] : [0, 1.15, 0];
+        const to = { theta: th, phi: Math.min(1.42, Math.max(-0.30, ph)), dist: Math.max(3.0, Math.min(70, di)), target: tg };
+        if (tween) startCamTween(to, 0.55);
+        else { cancelCamTween(); cam.theta = to.theta; cam.phi = to.phi; cam.dist = to.dist; cam.target = to.target.slice(); }
+        CAM_DEFAULT.theta = to.theta; CAM_DEFAULT.phi = to.phi; CAM_DEFAULT.dist = to.dist; CAM_DEFAULT.targetY = to.target[1];
+      }
+      function showReplayUI(rec) {
+        repActive = true; repRecord = rec;
+        const bar = document.getElementById('replaybar');
+        if (bar) {
+          bar.hidden = false;
+          const tt = document.getElementById('rp-title'); if (tt) tt.textContent = rec.title || '回放记录';
+          const mm = document.getElementById('rp-meta');
+          if (mm) mm.textContent = (rec.date || '') + ' ' + (rec.time || '') + ' · ' + (rec.duration || '') + ' · ' + (rec.source || '');
+          const back = document.getElementById('rp-back');
+          if (back) back.href = 'past_page.html?record=' + encodeURIComponent(rec.id) + (rec.mode ? '&mode=' + encodeURIComponent(rec.mode) : '');
+          const pv = document.getElementById('rp-view');
+          if (pv) pv.onclick = function () { if (repRecord && repRecord.view) applyReplayView(repRecord.view, true); };
+          const pp = document.getElementById('rp-play');
+          if (pp) pp.onclick = function () {
+            if (!repActive) return;
+            if (fileRun) pauseFile();
+            else if (fileBuf) autoplayReplay();
+          };
+        }
+        document.title = '回放 · ' + (rec.title || '往期绘卷') + ' — 声 · 画 · 三维';
+      }
+      globalThis.__replay = () => ({ active: repActive, id: repRecord && repRecord.id, title: repRecord && repRecord.title, playing: fileRun, time: fileBuf ? fileTime() : 0, dur: fileBuf ? fileBuf.duration : 0, cam: camSnap() });
+
+      async function loadReplayFromUrl() {
+        const rid = new URLSearchParams(location.search).get('replay');
+        if (!rid) return;
+        if (!REC_STORE) { console.warn('[回放] RecordStore 未载入'); return; }
+        let rec = null, blob = null;
+        try { rec = await REC_STORE.get(rid); blob = rec ? await REC_STORE.getAudio(rid) : null; }
+        catch (e) { console.warn('[回放] 读取记录失败', e); }
+        if (!rec || !blob) { console.warn('[回放] 找不到记录或音频：' + rid); return; }
+        // 以记录自身的 mode / 夜景状态为准（链接里也带了 mode 作首屏兜底）
+        const wantMode = rec.mode === 'nature' ? 'nature' : 'city';
+        if (mode !== wantMode) enterMode(wantMode);
+        applyNightState(rec.mode === 'city-night');
+        showReplayUI(rec);
+        if (rec.view) applyReplayView(rec.view, false);
+        // 解码录音（先不依赖用户手势，若音频上下文被浏览器挂起则等待点击 rp-play）
+        try {
+          ensureCtx().catch(function () { });
+          const buf = await audioCtx.decodeAudioData(await blob.arrayBuffer());
+          fileBuf = buf; fileOff = 0; fileLoop = false;
+          resetLife('回放记录');
+          if (typeof rec.growth === 'number') LIFE.growth = Math.max(0, Math.min(1, rec.growth));
+          if (typeof rec.bloom === 'number') BIO.bloom = Math.max(0, Math.min(1, rec.bloom));
+          const e3 = elFile(); if (e3) e3.textContent = rec.title || '回放记录';
+          syncFileUI();
+          autoplayReplay();
+        } catch (e) {
+          console.warn('[回放] 解码音频失败', e);
+          fail('这条记录的录音无法解码：' + ((e && e.message) || rid));
+        }
+      }
 
       async function loadAudioFile(file) {
         if (!file) return;
         const isAudio = /^audio\//.test(file.type) ||
           /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|webm)$/i.test(file.name);
         if (!isAudio) { fail('不是音频文件：' + file.name); return; }
+        if (repActive) exitReplayMode();
+        await finishRecording('switch-file');
         const e1 = elFile(); if (e1) e1.textContent = '解码中…';
         try {
           const ctx = await ensureCtx();
@@ -499,12 +755,15 @@
         resetLife('新曲目：' + file.name);   // 每首新歌从种子开始，走一遍自己的生长年轮
         if (srcMode === 'mic') {
           srcMode = 'demo';
+          stopMicInput();
           const mb = document.getElementById('b-mic');
           if (mb) { mb.classList.remove('on'); mb.textContent = '开启麦克风'; }
         }
         const nm = file.name;
+        lastFileSource = nm;
         const e3 = elFile();
         if (e3) e3.textContent = nm.length > 16 ? nm.slice(0, 15) + '…' : nm;
+        await beginRecording(nm, 'file');
         await playFile();
       }
 
@@ -3031,10 +3290,16 @@
               'float vgSw = sin(uVegTime * 1.55 + vgPh) + 0.42 * sin(uVegTime * 3.10 + vgPh * 1.7);',
               'float vgCo = cos(uVegTime * 1.28 + vgPh * 1.3) + 0.30 * cos(uVegTime * 2.60 + vgPh);',
               'float vgT  = clamp(transformed.y / uVegH, 0.0, 1.0);',
-              'float vgB  = vgT * vgT;',
-              'float vgAmp = 0.170 - 0.110 * clamp(uVegH / 2.50, 0.0, 1.0);',
-              'transformed.x += vgSw * uVegWind * vgB * uVegH * vgAmp;',
-              'transformed.z += vgCo * uVegWind * vgB * uVegH * vgAmp * 0.54;',
+              'float vgB  = pow(vgT, 2.25);',
+              'float vgTall = smoothstep(0.90, 1.40, uVegH);',
+              'float vgAmp = mix(0.170 - 0.110 * clamp(uVegH / 2.50, 0.0, 1.0), 0.060 - 0.028 * clamp(uVegH / 2.50, 0.0, 1.0), vgTall);',
+              'float vgDx = vgSw * uVegWind * vgB * uVegH * vgAmp;',
+              'float vgDz = vgCo * uVegWind * vgB * uVegH * vgAmp * 0.54;',
+              'float vgLen = length(vec2(vgDx, vgDz));',
+              'float vgMax = uVegH * mix(0.30, 0.045, vgTall);',
+              'if (vgLen > vgMax) { float vgS = vgMax / vgLen; vgDx *= vgS; vgDz *= vgS; }',
+              'transformed.x += vgDx;',
+              'transformed.z += vgDz;',
             ].join('\n')
           );
         };
@@ -6312,14 +6577,15 @@
         // 无音乐时只留 32% 的环境微风摆；真实音乐的能量 + 脉冲才把流动放大
         const flow = ((d.cfg && d.cfg.flow) || 0) * (0.32 + 0.68 * LIFE.energy);
         const isTree = d.grow === 'audio';
+        const flowK = isTree ? flow * 0.5 : flow;       // 整树被 flow 收缩的幅度减半，别像在呼吸
         const waveable = isTree || d.grow === 'bloom';
-        const waveAmp = isTree ? 0.085 : (/^flower/.test((d.cfg && d.cfg.model) || '') ? 0.20 : 0.075);
+        const waveAmp = isTree ? 0.05 : (/^flower/.test((d.cfg && d.cfg.model) || '') ? 0.20 : 0.075);
         const waves = LIFE.waves;
         // 生长量或旱化程度几乎没变时跳过矩阵更新（有 flow 时每帧仍推进）
         if (d.lastAmt !== undefined &&
             Math.abs(amount - d.lastAmt) < 0.0025 &&
             Math.abs((d.lastArid || 0) - ar) < 0.004 &&
-            (!flow || Math.abs((d.lastFlow || 0) - flowT) < 0.025)) return;
+            (!flowK || Math.abs((d.lastFlow || 0) - flowT) < 0.025)) return;
         d.lastAmt = amount;
         d.lastArid = ar;
         d.lastFlow = flowT;
@@ -6332,11 +6598,11 @@
           let g = (amount - thr) / 0.30;
           g = g < 0 ? 0 : (g > 1 ? 1 : g);
           if (nClu > 1 && (i % nClu) >= keepClu) g = 0; // 簇内被旱化剔除的成员
-          if (flow && g > 0) {
+          if (flowK && g > 0) {
             // 全场流动：两道交叉行波按位置轻轻推拉已长成的花草/树 —— 后期长满后仍在动
             const wv = Math.sin(d.pos[i].x * .52 + d.pos[i].z * .33 - flowT) * .62
                      + Math.sin(d.pos[i].x * .21 - d.pos[i].z * .37 + flowT * .63 + d.thr[i] * 2.0) * .38;
-            g *= 1 - flow * (.5 + .5 * wv);
+            g *= 1 - flowK * (.5 + .5 * wv);
           }
           if (waveable && g > 0 && waves.length) {
             // 拍点生长波：从中央花环向外扩散的窄脉冲，扫过的花先开大一点再合回，树则慢慢挺一下。
@@ -6352,7 +6618,8 @@
             }
             if (ws > 0.001) g *= 1 + waveAmp * Math.min(1.4, ws / (1 + rr * 0.018));
           }
-          if (g > 1.35) g = 1.35;   // 波峰只做短暂舒展，不把花/树吹成巨型
+          const gMax = isTree ? 1.18 : 1.35;
+          if (g > gMax) g = gMax;   // 波峰只做短暂舒展，树更克制
           const sc = d.scl[i] * g;
           _bv.set(sc, sc, sc);
           if (d.cx && d.cx.length > i) {
@@ -6440,7 +6707,7 @@
       }
 
       /* 小生物（纯几何/Points，不需要外部模型）：蝴蝶随花期、萤火虫随暗场 */
-      const FAUNA = { built: false, t: 0, bfly: [], fireData: [], fireAmt: 0 };
+      const FAUNA = { built: false, t: 0, waveT: 0, bfly: [], fireData: [], fireAmt: 0 };
       const BFLY_MAX = 36;
       const FIREFLY_N = 56;
       const _faP = new THREE.Vector3();
@@ -6562,18 +6829,29 @@
         FAUNA.t += dt;
         const t = FAUNA.t;
         const winterK = Math.max(0, 1 - SEASON.winter);
+        // 音乐行波虫群：共享相位。无音乐 .18 慢摆；能量让波幅/波速上来，拍点再推一把
+        FAUNA.waveT += dt * (0.18 + 0.55 * LIFE.energy + 0.45 * LIFE.energy * LIFE.pulse);
+        const waveT = FAUNA.waveT;
+        const wE = LIFE.energy, wBeat = LIFE.pulse;
+        const wAmp = .45 + .85 * wE + .40 * wBeat;
+        // 蝴蝶/萤火虫的天气门：雨天与大风里收起
+        const fRain = Math.max(0, Math.min(1, WX.rain || 0));
+        const fWind = Math.max(0, Math.min(1, WX.wind || 0));
+        const faRainK = clamp01((fRain - .18) / .30);
+        const faWindK = clamp01((fWind - .55) / .35);
+        const faWeatherVis = clamp01(1 - faRainK) * clamp01(1 - .5 * faWindK);
 
         // ---- 蝴蝶：1 个 InstancedMesh（每只 2 实例：右翅 + 镜像左翅），更新限频 ~30Hz ----
         const bi = FAUNA.bflyInst;
         if (bi) {
           FAUNA.bflyAcc = (FAUNA.bflyAcc || 0) + dt;
-          const skipEmpty = bloomAmt <= 0.0001 && !FAUNA.bflyAny;
+          const skipEmpty = (bloomAmt <= 0.0001 || faWeatherVis <= 0.001) && !FAUNA.bflyAny;
           if (FAUNA.bflyAcc >= 0.033 && !skipEmpty) {
             FAUNA.bflyAcc = 0;
             let any = false;
             for (let i = 0; i < FAUNA.bfly.length; i++) {
               const b = FAUNA.bfly[i];
-              const on = bloomAmt > b.thr;
+              const on = bloomAmt > b.thr && faWeatherVis > 0.001;
               if (!on) {
                 if (!b.hide) {
                   b.hide = true;
@@ -6585,15 +6863,20 @@
               }
               any = true;
               b.hide = false;
-              const px = b.hx + Math.sin(t * b.w1 + b.p1) * b.ax + Math.sin(t * b.w2 * 1.7 + b.p2) * 0.35;
-              const pz = b.hz + Math.cos(t * b.w1 * 0.8 + b.p2) * b.az + Math.sin(t * b.w2 + b.p1) * 0.35;
-              const py = b.y0 + Math.sin(t * b.w3 + b.p3) * 0.18 + Math.sin(t * 3.1 + b.p2) * 0.06;
+              // 3 条「花浪」：同带 12 只沿同一条起伏的波，只留很小的个体抖动
+              const bg = i % 3, bk = Math.floor(i / 3), bs = ((bk + .5) / 12) * 2 - 1;
+              const bA = [0.55, 2.55, 4.55][bg] + (bg === 1 ? -1 : 1) * waveT * 0.16 + bs * 1.15;
+              const bR = [7.8, 11.4, 15.2][bg] + wAmp * (0.75 * Math.sin(bs * 2.7 - waveT * 1.65 + bg * 1.3) + 0.25 * Math.sin(bs * 5.0 - waveT * 2.2));
+              const px = Math.cos(bA) * bR + Math.sin(t * b.w1 * 1.7 + b.p1) * 0.16;
+              const pz = Math.sin(bA) * bR + Math.cos(t * b.w2 * 1.3 + b.p2) * 0.16;
+              const py = 0.72 + 0.33 * Math.sin(bs * 2.2 - waveT * 1.3 + bg)
+                + 0.16 * wBeat * Math.sin(bs * 4.6 - waveT * 2.4) + 0.05 * Math.sin(t * 5.1 + b.p1);
               const vx = px - b.x, vz = pz - b.z;
               if (vx * vx + vz * vz > 1e-8) b.heading = Math.atan2(vx, vz);
               b.x = px; b.z = pz;
               const hd = b.heading || 0;
-              // 响度越高扇翅略快
-              const flap = 0.22 + Math.sin(t * b.flap * (1 + 0.35 * AVG.loud) + b.p3) * 0.85;
+              // 响度越高扇翅略快；拍点也跟着推一下
+              const flap = 0.22 + Math.sin(t * b.flap * (1 + 0.35 * AVG.loud + 0.18 * wBeat) + b.p3) * 0.85;
               _faP.set(px, py, pz);
               _faQ.setFromAxisAngle(_faY, hd);
               _faQ2.setFromAxisAngle(_faZ, flap);
@@ -6616,7 +6899,8 @@
 
         // ---- 萤火虫：暗场（实时亮度过低）时出现，缓慢漂移 + 呼吸式明灭；冬季不出现 ----
         const fp = FAUNA.fire;
-        const fireTgt = (audioLive() ? Math.max(0, Math.min(1, (0.55 - LIVE_TONE.bright) * 2.4)) : 0) * winterK;
+        const fireTgt = (audioLive() ? Math.max(0, Math.min(1, (0.55 - LIVE_TONE.bright) * 2.4)) : 0) * winterK
+          * (1 - faRainK) * (1 - 0.4 * faWindK);
         FAUNA.fireAmt += (fireTgt - FAUNA.fireAmt) * (1 - Math.exp(-dt / 1.6));
         if (fp) {
           const on = FAUNA.fireAmt > 0.02;
@@ -6632,11 +6916,18 @@
               const fd = FAUNA.fireData;
               for (let i = 0; i < fd.length; i++) {
                 const f = fd[i];
-                pos[i * 3] = f.hx + Math.sin(t * f.w + f.p) * f.ax;
-                pos[i * 3 + 1] = f.hy + Math.sin(t * f.w * 1.3 + f.p * 1.7) * f.ay;
-                pos[i * 3 + 2] = f.hz + Math.cos(t * f.w * 0.9 + f.p) * f.az;
-                const s = 0.5 + 0.5 * Math.sin(t * f.blink + f.p * 2.1);
-                const bl = 0.15 + 0.85 * s * s;
+                // 4 条「夜汛」：沿带传播的亮度波 + 同一套波浪相位
+                const fg = i % 4, fk = Math.floor(i / 4), fs = ((fk + .5) / 14) * 2 - 1;
+                const fA = fg * (Math.PI * 2 / 4) + 0.2 + (fg % 2 ? -1 : 1) * waveT * 0.12 + fs * 1.05;
+                const fR = [7, 10, 13, 16][fg] + (0.4 + 0.7 * wE) * Math.sin(fs * 2.4 - waveT * 1.5 + fg)
+                  + 0.30 * wBeat * Math.sin(fs * 4.8 - waveT * 2.3);
+                pos[i * 3] = Math.cos(fA) * fR + Math.sin(t * f.w * 0.7 + f.p) * 0.12;
+                pos[i * 3 + 1] = 0.60 + 0.35 * Math.sin(fs * 2 - waveT * 1.2 + fg * 2)
+                  + 0.15 * wBeat * Math.sin(fs * 4.2 - waveT * 2.0);
+                pos[i * 3 + 2] = Math.sin(fA) * fR + Math.cos(t * f.w * 0.8 + f.p) * 0.12;
+                const fwv = 0.5 + 0.5 * Math.sin(fs * 3.2 - waveT * 2.6 + fg * 1.6);
+                const fshim = 0.5 + 0.5 * Math.sin(t * f.blink + f.p * 2.1);
+                const bl = (0.08 + 0.92 * Math.pow(fwv, 1.5) * (0.55 + 0.45 * fshim)) * (0.65 + 0.35 * wE);
                 col[i * 3] = bl;
                 col[i * 3 + 1] = bl * 0.92;
                 col[i * 3 + 2] = bl * 0.45;
@@ -6670,6 +6961,219 @@
       const ANIMALS = [];
       let animalsBuilt = false;
       let animalsLoadedDefs = 0;
+
+      // ---------- 动物寻路：1.5m 粗网格 A*（避开中央花园 / 村庄 / 边界） ----------
+      const ANIMAL_NAV = { ready: false, cell: 1.5, half: 30, n: 0, block: null };
+      const ANIMAL_WX = { rainOn: false, rainK: 0, windK: 0, snowK: 0, stamp: 0, anchor: {} };
+
+      function animalNavBlocked(x, z) {
+        if (Math.abs(x) < 2.9 && Math.abs(z) < 2.9) return true;   // 中央花环/画中树花园
+        if (x * x + z * z > 29 * 29) return true;                  // 场地边界
+        if (inVillageZone(x, z)) return true;                      // 四个村庄
+        return false;
+      }
+      function animalNavInit() {
+        if (ANIMAL_NAV.ready) return;
+        ANIMAL_NAV.ready = true;
+        const n = Math.round(ANIMAL_NAV.half * 2 / ANIMAL_NAV.cell);
+        ANIMAL_NAV.n = n;
+        const block = new Uint8Array(n * n);
+        for (let gy = 0; gy < n; gy++) for (let gx = 0; gx < n; gx++) {
+          const x = -ANIMAL_NAV.half + (gx + .5) * ANIMAL_NAV.cell;
+          const z = -ANIMAL_NAV.half + (gy + .5) * ANIMAL_NAV.cell;
+          block[gy * n + gx] = animalNavBlocked(x, z) ? 1 : 0;
+        }
+        ANIMAL_NAV.block = block;
+      }
+      function animalNavCellAt(x, z) {
+        const n = ANIMAL_NAV.n, c = ANIMAL_NAV.cell, h = ANIMAL_NAV.half;
+        const gx = Math.max(0, Math.min(n - 1, Math.floor((x + h) / c)));
+        const gy = Math.max(0, Math.min(n - 1, Math.floor((z + h) / c)));
+        return gy * n + gx;
+      }
+      function animalNavSnap(x, z) {
+        animalNavInit();
+        const n = ANIMAL_NAV.n, c = ANIMAL_NAV.cell, h = ANIMAL_NAV.half;
+        const gx0 = Math.max(0, Math.min(n - 1, Math.floor((x + h) / c)));
+        const gy0 = Math.max(0, Math.min(n - 1, Math.floor((z + h) / c)));
+        let best = -1, bd = 1e9;
+        for (let rad = 0; rad <= 6 && best < 0; rad++) {
+          for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== rad) continue;
+            const gx = gx0 + dx, gy = gy0 + dy;
+            if (gx < 0 || gy < 0 || gx >= n || gy >= n) continue;
+            const i = gy * n + gx;
+            if (ANIMAL_NAV.block[i]) continue;
+            const px = -h + (gx + .5) * c, pz = -h + (gy + .5) * c;
+            const dd = (px - x) * (px - x) + (pz - z) * (pz - z);
+            if (dd < bd) { bd = dd; best = i; }
+          }
+        }
+        if (best < 0) return null;
+        return { i: best, x: -h + (best % n + .5) * c, z: -h + ((best / n | 0) + .5) * c };
+      }
+      function animalNavLineClear(ax, az, bx, bz) {
+        const d = Math.hypot(bx - ax, bz - az);
+        const steps = Math.max(1, Math.ceil(d / .45));
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          if (animalNavBlocked(ax + (bx - ax) * t, az + (bz - az) * t)) return false;
+        }
+        return true;
+      }
+      function animalNavFindPath(sx, sz, tx, tz) {
+        animalNavInit();
+        const n = ANIMAL_NAV.n, c = ANIMAL_NAV.cell, h = ANIMAL_NAV.half, block = ANIMAL_NAV.block;
+        const snap = animalNavSnap(tx, tz);
+        if (!snap) return null;
+        const goal = snap.i;
+        let start = animalNavCellAt(sx, sz);
+        if (block[start]) {
+          const st = animalNavSnap(sx, sz);
+          if (!st) return null;
+          start = st.i;
+        }
+        const N = n * n;
+        const gs = new Float32Array(N); gs.fill(1e9);
+        const fs = new Float32Array(N); fs.fill(1e9);
+        const from = new Int32Array(N); from.fill(-1);
+        const closed = new Uint8Array(N);
+        const heap = [];
+        const hval = (i) => {
+          const ax = i % n, ay = (i / n) | 0, bx = goal % n, by = (goal / n) | 0;
+          const dx = Math.abs(ax - bx), dy = Math.abs(ay - by);
+          return Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy);
+        };
+        const hpush = (i) => {
+          heap.push(i); let p = heap.length - 1;
+          while (p > 0) { const q = (p - 1) >> 1; if (fs[heap[q]] <= fs[heap[p]]) break; const t = heap[q]; heap[q] = heap[p]; heap[p] = t; p = q; }
+        };
+        const hpop = () => {
+          const top = heap[0], last = heap.pop();
+          if (heap.length) {
+            heap[0] = last; let p = 0;
+            for (;;) {
+              const l = p * 2 + 1, r = l + 1; let m = p;
+              if (l < heap.length && fs[heap[l]] < fs[heap[m]]) m = l;
+              if (r < heap.length && fs[heap[r]] < fs[heap[m]]) m = r;
+              if (m === p) break;
+              const t = heap[p]; heap[p] = heap[m]; heap[m] = t; p = m;
+            }
+          }
+          return top;
+        };
+        const NX = [-1, 0, 1, -1, 1, -1, 0, 1];
+        const NZ = [-1, -1, -1, 0, 0, 1, 1, 1];
+        gs[start] = 0; fs[start] = hval(start); hpush(start);
+        let found = start === goal;
+        while (heap.length) {
+          const cur = hpop();
+          if (closed[cur]) continue;
+          closed[cur] = 1;
+          if (cur === goal) { found = true; break; }
+          const cx = cur % n, cy = (cur / n) | 0;
+          for (let k = 0; k < 8; k++) {
+            const nx = cx + NX[k], ny = cy + NZ[k];
+            if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
+            const ni = ny * n + nx;
+            if (block[ni] || closed[ni]) continue;
+            if (NX[k] !== 0 && NZ[k] !== 0) {
+              if (block[cy * n + nx] || block[ny * n + cx]) continue;
+            }
+            const ng = gs[cur] + ((NX[k] !== 0 && NZ[k] !== 0) ? Math.SQRT2 : 1);
+            if (ng < gs[ni] - 1e-6) { gs[ni] = ng; from[ni] = cur; fs[ni] = ng + hval(ni); hpush(ni); }
+          }
+        }
+        if (!found) return null;
+        const cells = [];
+        let cur = goal;
+        while (cur !== -1) { cells.push(cur); if (cur === start) break; cur = from[cur]; }
+        if (cells[cells.length - 1] !== start) return null;
+        cells.reverse();
+        const pts = [];
+        for (let k = 0; k < cells.length; k++) {
+          const i = cells[k];
+          pts.push({ x: -h + (i % n + .5) * c, z: -h + (((i / n) | 0) + .5) * c });
+        }
+        pts[0].x = sx; pts[0].z = sz;
+        if (pts.length === 1) pts.push({ x: snap.x, z: snap.z });
+        const out = [pts[0]];
+        let ai = 0;
+        while (ai < pts.length - 1) {
+          let bi = pts.length - 1;
+          while (bi > ai + 1 && !animalNavLineClear(pts[ai].x, pts[ai].z, pts[bi].x, pts[bi].z)) bi--;
+          out.push(pts[bi]); ai = bi;
+        }
+        return out;
+      }
+
+      function animalRand(a) {
+        a.rngState = (Math.imul(a.rngState, 1664525) + 1013904223) >>> 0;
+        return a.rngState / 4294967296;
+      }
+      function animalPickWander(a) {
+        for (let tries = 0; tries < 8; tries++) {
+          const aa = animalRand(a) * Math.PI * 2;
+          const rr = 2.2 + Math.sqrt(animalRand(a)) * 5.2;
+          const tx = a.homeX + Math.cos(aa) * rr;
+          const tz = a.homeZ + Math.sin(aa) * rr;
+          if (animalNavBlocked(tx, tz)) continue;
+          let clash = false;
+          for (let j = 0; j < ANIMALS.length; j++) {
+            const o = ANIMALS[j];
+            if (o !== a && o.on && o.state === 'walk' && Math.hypot(o.targetX - tx, o.targetZ - tz) < 1.1) { clash = true; break; }
+          }
+          if (clash) continue;
+          const pth = animalNavFindPath(a.x, a.z, tx, tz);
+          if (!pth || pth.length < 2) continue;
+          a.targetX = tx; a.targetZ = tz; a.path = pth; a.pathI = 1;
+          return true;
+        }
+        return false;
+      }
+      function animalSetSeat(a) {
+        let anchor = ANIMAL_WX.anchor[a.herd];
+        if (!anchor) {
+          let mx = 0, mz = 0, nn = 0;
+          for (let i = 0; i < ANIMALS.length; i++) {
+            const o = ANIMALS[i];
+            if (o.on && o.herd === a.herd) { mx += o.x; mz += o.z; nn++; }
+          }
+          if (!nn) { mx = a.x; mz = a.z; nn = 1; }
+          const sn = animalNavSnap(mx / nn, mz / nn);
+          anchor = ANIMAL_WX.anchor[a.herd] = sn ? { x: sn.x, z: sn.z } : { x: mx / nn, z: mz / nn };
+        }
+        const idx = a.idx || 0;
+        const ang = idx * 2.39996 + (a.herd === 'herb' ? .3 : 1.7);
+        let rr = .55 + .24 * Math.sqrt(idx);
+        let sx = anchor.x + Math.cos(ang) * rr, sz = anchor.z + Math.sin(ang) * rr;
+        for (let tr = 0; tr < 5 && animalNavBlocked(sx, sz); tr++) {
+          rr *= .72; sx = anchor.x + Math.cos(ang) * rr; sz = anchor.z + Math.sin(ang) * rr;
+        }
+        if (animalNavBlocked(sx, sz)) { sx = anchor.x; sz = anchor.z; }
+        a.seatX = sx; a.seatZ = sz; a.seatStamp = ANIMAL_WX.stamp;
+      }
+      function animalFollowPath(a, dt, speed) {
+        if (!a.path) return true;
+        let remain = speed * dt;
+        let tx = 0, tz = 0;
+        while (remain > 0 && a.pathI < a.path.length) {
+          const w = a.path[a.pathI];
+          const dx = w.x - a.x, dz = w.z - a.z;
+          const d = Math.hypot(dx, dz);
+          if (d < 1e-5) { a.pathI++; continue; }
+          tx = dx; tz = dz;
+          if (d <= remain + .015) { a.x = w.x; a.z = w.z; remain -= d; a.pathI++; }
+          else { a.x += dx / d * remain; a.z += dz / d * remain; remain = 0; }
+        }
+        if (tx !== 0 || tz !== 0) {
+          const want = Math.atan2(tx, tz);
+          a.heading += Math.atan2(Math.sin(want - a.heading), Math.cos(want - a.heading)) * (1 - Math.exp(-dt * 7));
+        }
+        if (a.pathI >= a.path.length) { a.path = null; return true; }
+        return false;
+      }
+
 
       // 最小版 SkeletonUtils.clone：深拷贝并重绑 SkinnedMesh 骨骼（three/addons 里没有 SkeletonUtils）
       function cloneSkinned(source) {
@@ -6871,13 +7375,12 @@
                 thr: (def.stages && def.stages[k] !== undefined) ? def.stages[k] : (0.1 + k * 0.12),
                 temper: def.temper || 0.8,
                 cur: 0, on: false, acc: 0, gk: 0,
-                // 流动：以原落点为圆心慢踱小圈，走走停停（Walk / Idle 权重交叉）
-                cx: x, cz: z, ang: h1(di * 19.1 + k * 4.7 + def.seed) * Math.PI * 2,
-                orbR: .9 + h1(di * 23.3 + k * 5.9 + def.seed) * 1.4,
-                orbW: (h1(di * 29.9 + k * 7.1 + def.seed) < .5 ? -1 : 1) *
-                      (.08 + h1(di * 31.7 + k * 3.7 + def.seed) * .10),
-                swPh: h1(di * 37.3 + k * 2.9 + def.seed) * Math.PI * 2,
-                swW: .20 + h1(di * 41.1 + k * 6.7 + def.seed) * .22,
+                // 寻路状态（替换原地绕圈）：x/z/heading 是真实移动量，home 是出生点
+                idx: ANIMALS.length, herd: /ShibaInu|Fox|Wolf|Husky/.test(def.file) ? 'canid' : 'herb',
+                x, z, homeX: x, homeZ: z, heading: h1(di * 3.7 + k * 5.3 + def.seed) * Math.PI * 2,
+                state: 'graze', stateT: 1.2 + h1(di * 17.3 + k * 4.1 + def.seed) * 3.2,
+                path: null, pathI: 0, targetX: x, targetZ: z, seatX: x, seatZ: z, seatStamp: 0,
+                rngState: ((di * 7919 + k * 104729 + 12345) >>> 0),
                 idleA, walkA, gallopA, wk: 0,
               });
             }
@@ -6905,9 +7408,38 @@
         const warmElig = clamp01(1 - SEASON.winter * 1.25) * clamp01(1 - BIO.arid * 1.12);
         const aridElig = clamp01((BIO.arid - 0.30) / 0.40);
         const winterElig = clamp01((SEASON.winter - 0.20) / 0.40);
-        // 实时精力：只用真实音乐的能量（LIFE.energy）和拍点脉冲；无音乐为 0，动物回到吃草
+        // 实时精力：只用真实音乐的能量（LIFE.energy）和拍点脉冲；无音乐为 0，动物回吃草
         const liveDrive = Math.min(1, LIFE.energy * 0.90 + LIFE.pulse * 0.34);
         const lively = clamp01((liveDrive - 0.06) / 0.60);
+
+        // ---- 天气（雨/雪带迟滞，大风用强度连续值） ----
+        const wxRain = Math.max(0, Math.min(1, WX.rain || 0));
+        const wxWind = Math.max(0, Math.min(1, WX.wind || 0));
+        const windK = clamp01((wxWind - 0.55) / 0.35);
+        const snowK = clamp01((SEASON.winter - 0.5) / 0.4);
+        if (!ANIMAL_WX.rainOn && wxRain > 0.30) {
+          ANIMAL_WX.rainOn = true; ANIMAL_WX.stamp++;
+          ANIMAL_WX.anchor = {};
+          for (let h = 0; h < 2; h++) {
+            const hd = h === 0 ? 'herb' : 'canid';
+            let mx = 0, mz = 0, nn = 0;
+            for (let i = 0; i < ANIMALS.length; i++) { const o = ANIMALS[i]; if (o.on && o.herd === hd) { mx += o.x; mz += o.z; nn++; } }
+            if (!nn) continue;
+            animalNavInit();
+            const sn = animalNavSnap(mx / nn, mz / nn);
+            if (sn) ANIMAL_WX.anchor[hd] = { x: sn.x, z: sn.z };
+          }
+          for (let i = 0; i < ANIMALS.length; i++) { const a = ANIMALS[i]; if (a.on) { a.path = null; animalSetSeat(a); } }
+        } else if (ANIMAL_WX.rainOn && wxRain < 0.18) {
+          ANIMAL_WX.rainOn = false; ANIMAL_WX.anchor = {};
+          for (let i = 0; i < ANIMALS.length; i++) {
+            const a = ANIMALS[i]; a.seatStamp = 0;
+            if (a.state === 'gather' || a.state === 'huddle') { a.state = 'graze'; a.stateT = 0.8 + animalRand(a) * 1.2; a.path = null; }
+          }
+        }
+        ANIMAL_WX.rainK = clamp01((wxRain - 0.18) / 0.30);
+        ANIMAL_WX.windK = windK; ANIMAL_WX.snowK = snowK;
+
         for (let i = 0; i < ANIMALS.length; i++) {
           const a = ANIMALS[i];
           const elig = a.grow === 'arid' ? aridElig : (a.grow === 'winter' ? winterElig : warmElig);
@@ -6920,46 +7452,105 @@
             continue;
           }
           if (!a.on) { a.on = true; a.wrap.visible = true; }
+          if (ANIMAL_WX.rainOn && a.seatStamp !== ANIMAL_WX.stamp) animalSetSeat(a);
           // 幼崽 → 成体：scale 随累计 cur 长大，不是简单淡入
           a.wrap.scale.setScalar(a.baseScale * (0.30 + 0.70 * a.cur));
-          if (a.walkA) {
-            // 没有音乐时的慢节律：走走停停地吃草、踱小圈
-            const wv = .5 + .5 * Math.sin(animalT * a.swW + a.swPh);
-            const graze = wv * wv * (3 - 2 * wv);
-            // 有音乐时：精力越足，越少低头吃草、越多迈步；成体比幼崽更活跃
-            const moveT = Math.max(graze * (0.35 + 0.65 * a.cur) * (1 - 0.4 * Math.min(1, lively)),
-                                   lively * (0.55 + 0.45 * a.cur));
-            a.wk += (moveT - a.wk) * (1 - Math.exp(-dt / 0.38));
-            // Gallop 升级：精力 × 成熟度 × 物种性情，超过阈值后平滑切入
-            let galT = 0;
-            if (a.gallopA) {
-              const force = lively * a.cur * a.temper;
-              galT = clamp01((force - 0.52) / 0.24);
-            }
-            a.gk += (galT - a.gk) * (1 - Math.exp(-dt / 0.50));
-            const move = a.wk, gk = a.gk;
-            const wWalk = move * (1 - gk), wGallop = move * gk, wIdle = 1 - move;
-            a.walkA.setEffectiveWeight(wWalk);
-            if (a.gallopA) a.gallopA.setEffectiveWeight(wGallop);
-            if (a.idleA) a.idleA.setEffectiveWeight(wIdle);
-            // 速度：散步保持原慢踱，Gallop 把步幅放大 2.4~3 倍；精力越高步频越快，幼崽走得短些
-            const stride = (1 - gk) * 1 + gk * (2.4 + 0.45 * a.temper);
-            a.ang += dt * a.orbW * (0.5 + 0.75 * lively) * stride * (0.55 + 0.45 * a.cur) * move;
-            // 长大了活动范围略大；Gallop / 高精力时绕得再开一点（不超出原落点附近）
-            const orb = a.orbR * (0.72 + 0.28 * a.cur + 0.12 * gk + 0.10 * lively * a.cur);
-            a.wrap.position.x = a.cx + Math.cos(a.ang) * orb;
-            a.wrap.position.z = a.cz + Math.sin(a.ang) * orb;
-            if (move > .05) {
-              const dir = a.orbW < 0 ? -1 : 1;
-              a.wrap.rotation.y = Math.atan2(-Math.sin(a.ang) * dir, Math.cos(a.ang) * dir);
+
+          // ---- 天气切换：雨(雪)时去座位聚集，雨停回散 ----
+          if (ANIMAL_WX.rainOn) {
+            if (a.state !== 'gather' && a.state !== 'huddle') { a.state = 'gather'; a.path = null; a.pathI = 0; }
+          } else if (a.state === 'gather' || a.state === 'huddle') {
+            a.state = 'graze'; a.stateT = 0.9 + animalRand(a) * 1.4; a.path = null;
+          }
+
+          // ---- 状态机 ----
+          if (a.state === 'graze') {
+            a.stateT -= dt * (1 + 0.8 * lively);
+            if (a.stateT <= 0) {
+              if (animalPickWander(a)) { a.state = 'walk'; a.gk = 0; }
+              else a.stateT = 1.2;
             }
           }
-          // 混控器限频：SSAO 开启时 20Hz，否则 30Hz（参数 dt 累积后一次推进，速度不变）
+          if (a.state === 'walk') {
+            if (!a.path && !animalPickWander(a)) { a.state = 'graze'; a.stateT = 1.2; }
+            if (a.state === 'walk') {
+              let galT = 0;
+              if (a.gallopA) {
+                const force = lively * a.cur * a.temper;
+                galT = clamp01((force - 0.52) / 0.24) * (1 - 0.7 * windK);
+              }
+              a.gk += (galT - a.gk) * (1 - Math.exp(-dt / 0.50));
+              const stride = 1 + (1.9 + 0.35 * a.temper) * a.gk;
+              const spd = (0.55 + 0.28 * a.temper) * (0.55 + 0.45 * a.cur) *
+                          (1 - 0.25 * windK) * (1 + 0.20 * snowK) * stride;
+              if (animalFollowPath(a, dt, spd)) {
+                a.state = 'graze'; a.stateT = 1.3 + animalRand(a) * 2.6; a.gk = 0;
+              }
+            }
+          } else if (a.state === 'gather') {
+            if (!a.path) {
+              const pth = animalNavFindPath(a.x, a.z, a.seatX, a.seatZ);
+              if (pth && pth.length > 1) { a.path = pth; a.pathI = 1; }
+              else { a.state = 'huddle'; a.path = null; }
+            }
+            if (a.state === 'gather') {
+              a.gk += (0 - a.gk) * (1 - Math.exp(-dt / 0.35));
+              const spd = (0.55 + 0.28 * a.temper) * (0.55 + 0.45 * a.cur) * 0.72 * (1 - 0.25 * windK);
+              if (animalFollowPath(a, dt, spd)) a.state = 'huddle';
+            }
+          } else if (a.state === 'huddle') {
+            a.gk += (0 - a.gk) * (1 - Math.exp(-dt / 0.35));
+            const an = ANIMAL_WX.anchor[a.herd];
+            if (an) {
+              const hx = an.x - a.x, hz = an.z - a.z;
+              if (hx * hx + hz * hz > 0.0004) {
+                const wantH = Math.atan2(hx, hz);
+                a.heading += Math.atan2(Math.sin(wantH - a.heading), Math.cos(wantH - a.heading)) * (1 - Math.exp(-dt * 5));
+              }
+            }
+          }
+          if (a.state === 'graze') a.gk += (0 - a.gk) * (1 - Math.exp(-dt / 0.4));
+
+          // ---- 动画权重：状态决定 walk / gallop / idle ----
+          if (a.walkA) {
+            const moveGoal = (a.state === 'walk' || a.state === 'gather') ? 1 : 0;
+            a.wk += (moveGoal - a.wk) * (1 - Math.exp(-dt / 0.32));
+            const move = a.wk, gk = a.gk;
+            a.walkA.setEffectiveWeight(move * (1 - gk));
+            if (a.gallopA) a.gallopA.setEffectiveWeight(move * gk);
+            if (a.idleA) a.idleA.setEffectiveWeight(1 - move);
+          }
+          // 混控器限频：SSAO 开启时 20Hz，否则 30Hz
           a.acc += dt;
           const step = (ssaoOn && composer) ? 0.05 : 0.033;
           if (a.acc >= step) { a.mixer.update(a.acc); a.acc = 0; }
         }
+
+        // ---- 轻推分离：避免多只叠在一点；会推入障碍就不推 ----
+        for (let i = 0; i < ANIMALS.length; i++) {
+          const a = ANIMALS[i]; if (!a.on) continue;
+          for (let j = i + 1; j < ANIMALS.length; j++) {
+            const b = ANIMALS[j]; if (!b.on) continue;
+            let dx = b.x - a.x, dz = b.z - a.z;
+            const d2 = dx * dx + dz * dz;
+            if (d2 > 0.000001 && d2 < 0.65 * 0.65) {
+              const d = Math.sqrt(d2), push = (0.65 - d) * 0.5;
+              dx /= d; dz /= d;
+              const ax = a.x - dx * push, az = a.z - dz * push;
+              const bx = b.x + dx * push, bz = b.z + dz * push;
+              if (!animalNavBlocked(ax, az)) { a.x = ax; a.z = az; }
+              if (!animalNavBlocked(bx, bz)) { b.x = bx; b.z = bz; }
+            }
+          }
+        }
+        for (let i = 0; i < ANIMALS.length; i++) {
+          const a = ANIMALS[i]; if (!a.on) continue;
+          a.wrap.position.x = a.x; a.wrap.position.z = a.z;
+          a.wrap.rotation.y = a.heading;
+        }
       }
+
+      globalThis.__fauna = () => console.info('[fauna] waveT=' + FAUNA.waveT.toFixed(2) + ' energy=' + LIFE.energy.toFixed(2) + ' pulse=' + LIFE.pulse.toFixed(2) + ' bflyAny=' + !!FAUNA.bflyAny + ' fireAmt=' + (FAUNA.fireAmt || 0).toFixed(2));
 
       // 调试：__animals() 打印动物载入/可见状态与当前群系值
       function __animals() {
@@ -6973,6 +7564,14 @@
           '  (按累计生机分阶段出场，幼崽随 growth 长大)');
         if (ANIMALS.length) {
           console.info(ANIMALS.map(a => a.grow + ':' + (a.on ? 'on' : '-') + ':' + a.cur.toFixed(2)).join(' '));
+          console.info('[动物·状态] ' + ANIMALS.map(a => a.on ? (a.state + '/' + a.herd + '/p' + (a.path ? a.path.length : 0)) : '-').join(' '));
+          console.info('[动物·天气] rainOn=' + ANIMAL_WX.rainOn + ' rainK=' + ANIMAL_WX.rainK.toFixed(2) +
+            ' windK=' + ANIMAL_WX.windK.toFixed(2) + ' snowK=' + ANIMAL_WX.snowK.toFixed(2));
+          let sum = 0, cnt = 0;
+          for (let i = 0; i < ANIMALS.length; i++) for (let j = i + 1; j < ANIMALS.length; j++) {
+            if (ANIMALS[i].on && ANIMALS[j].on) { sum += Math.hypot(ANIMALS[i].x - ANIMALS[j].x, ANIMALS[i].z - ANIMALS[j].z); cnt++; }
+          }
+          console.info('[动物·群距] avg=' + (cnt ? (sum / cnt).toFixed(2) : '-') + ' pairs=' + cnt);
         }
       }
       globalThis.__animals = __animals;
@@ -7089,8 +7688,8 @@
         }
         // 所有实例化树/草共用的风摆 uniform：真实音乐能量和拍点再推一把（雨风之外的音乐风）
         // 注：VEG_U.wind/time 在本函数前刚被赋值，这里是在其基础上叠加，不会逐帧累积。
-        VEG_U.wind.value += LIFE.energy * 0.34 + LIFE.pulse * 0.16 * Math.min(1, LIFE.energy * 2);
-        VEG_U.time.value += dt * (LIFE.energy * 0.65 + LIFE.pulse * LIFE.energy * 0.35);
+        VEG_U.wind.value = Math.min(1.35, VEG_U.wind.value + LIFE.energy * 0.22 + LIFE.pulse * 0.07 * Math.min(1, LIFE.energy * 2));
+        VEG_U.time.value += dt * (LIFE.energy * 0.35 + LIFE.pulse * LIFE.energy * 0.16);
         for (let si = 0; si < SCATTERS.length; si++) {
           const sd = SCATTERS[si];
           if (!sd) continue;
@@ -8872,6 +9471,8 @@
           srcMode = 'demo';
           b.classList.remove('on');
           b.textContent = '开启麦克风';
+          await finishRecording('mic-off');
+          stopMicInput();
           return;
         }
         try {
@@ -9178,8 +9779,15 @@
       })();
 
       // 返回入口页（index.html：三张唱片卡）
-      document.getElementById('b-mode').addEventListener('click', () => {
+      document.getElementById('b-mode').addEventListener('click', async () => {
+        await finishRecording('leave');
         location.href = 'index.html';
+      });
+      // 往期绘卷入口：带上当前风景（与入口页 ?mode= 同词表）
+      document.getElementById('b-past').addEventListener('click', async () => {
+        await finishRecording('to-archive');
+        const pm = mode === 'nature' ? 'nature' : (nightOn ? 'city-night' : 'city-day');
+        location.href = 'past_page.html?mode=' + pm;
       });
 
       // ---- URL 入口：?mode=city-day | city-night | nature（入口页 index.html 三张唱片卡）----
@@ -9196,6 +9804,9 @@
         enterMode(m);
         console.info('[入口] mode=' + v);
       })();
+
+      window.addEventListener('pagehide', function () { if (recState) finishRecording('pagehide'); });
+      loadReplayFromUrl().catch(function (e) { console.warn('[回放] 初始化失败', e); });
 
       requestAnimationFrame(drawScene);
 
