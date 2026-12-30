@@ -2479,7 +2479,7 @@
       let ROBOT_PROTOS = null;
       let robotLoading = null;
       const ROBOTS_ON = _pickRec('bots', ['on', 'off'], 'on') === 'on';
-      const NIGHT_BOTS = { pads: [], bots: [], active: null, lastOnset: -1, cooldownT: 0, jumps: 0, padsBuilt: false, linkMat: null, flashMat: null, flashLine: null };
+      const NIGHT_BOTS = { pads: [], bots: [], active: null, lastOnset: -1, cooldownT: 0, jumps: 0, padsBuilt: false, linkMat: null, flashMat: null, flashLine: null, fxRings: [], fxRingMats: [], beam0: null, beam1: null, beamMat0: null, beamMat1: null, sparkLine: null, sparkGeo: null, sparkMat: null, sparkCount: 0 };
       function loadRobots(loader) {
         if (ROBOT_PROTOS) return Promise.resolve(ROBOT_PROTOS);
         if (robotLoading) return robotLoading;
@@ -8617,7 +8617,22 @@
       /* ================= 夜城楼顶机器人：停机坪 / 全息瞬移 ================= */
       const ROBOT_PAD_MAX = 8;
       const ROBOT_PAD_R = .34;
-      const BOT_OUT_T = .42, BOT_GAP_T = .16, BOT_IN_T = .50;
+      const BOT_OUT_T = .70, BOT_GAP_T = .22, BOT_IN_T = .80;
+
+      function makeBotBeamTexture() {
+        try {
+          const c = document.createElement('canvas'); c.width = 8; c.height = 128;
+          const g = c.getContext('2d'); if (!g) return null;
+          const grd = g.createLinearGradient(0, 0, 0, 128);
+          grd.addColorStop(0, 'rgba(255,255,255,0)');
+          grd.addColorStop(.22, 'rgba(255,255,255,.18)');
+          grd.addColorStop(.65, 'rgba(255,255,255,.52)');
+          grd.addColorStop(1, 'rgba(255,255,255,.92)');
+          g.fillStyle = grd; g.fillRect(0, 0, 8, 128);
+          const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+          return t;
+        } catch (e) { return null; }
+      }
 
       function buildRobotPads() {
         const NB = NIGHT_BOTS;
@@ -8705,6 +8720,34 @@
           const fl = new THREE.Line(fg, fm); fl.frustumCulled = false; fl.visible = false; fl.renderOrder = 3; cityNightGroup.add(fl);
           NB.flashLine = fl; NB.flashMat = fm;
         }
+        if (NB.pads.length) {
+          // 瞬移特效：两根竖直光柱 + 两个扩散冲击环 + 沿路径流动的光点
+          const btex = makeBotBeamTexture();
+          const bgeo = new THREE.CylinderGeometry(.045, .32, 3.4, 18, 1, true);
+          for (let k = 0; k < 2; k++) {
+            const bm = new THREE.MeshBasicMaterial({ map: btex, color: 0x66eaff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+            const bh = new THREE.Mesh(bgeo, bm);
+            bh.visible = false; bh.frustumCulled = false; bh.renderOrder = 5;
+            cityNightGroup.add(bh);
+            NB['beam' + k] = bh; NB['beamMat' + k] = bm;
+          }
+          const rgeo = new THREE.RingGeometry(.42, .52, 48).rotateX(-Math.PI / 2);
+          for (let k = 0; k < 2; k++) {
+            const rm = new THREE.MeshBasicMaterial({ color: 0x88f7ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+            const rh = new THREE.Mesh(rgeo, rm);
+            rh.visible = false; rh.frustumCulled = false; rh.renderOrder = 6;
+            cityNightGroup.add(rh);
+            NB.fxRings.push(rh); NB.fxRingMats.push(rm);
+          }
+          const SP = 18;
+          const sg = new THREE.BufferGeometry();
+          sg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SP * 3), 3));
+          const sm = new THREE.PointsMaterial({ map: makeGlowTexture(), size: .46, sizeAttenuation: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, color: 0xbffcff });
+          const sp = new THREE.Points(sg, sm);
+          sp.frustumCulled = false; sp.visible = false; sp.renderOrder = 6;
+          cityNightGroup.add(sp);
+          NB.sparkLine = sp; NB.sparkGeo = sg; NB.sparkMat = sm; NB.sparkCount = SP;
+        }
         console.info('[night] robot pads: ' + NB.pads.length + ' ' + JSON.stringify(dbgPads) + ' spots=' + nightSpots.length + ' wh=' + (nightSpots[0] ? (nightSpots[0].w + '/' + nightSpots[0].d + '/' + nightSpots[0].boxHx + '/' + nightSpots[0].boxHz) : '-'));
         return NB.pads.length;
       }
@@ -8765,7 +8808,7 @@
             hm.uniforms.uY0.value = pad.y;
             hm.uniforms.uY1.value = pad.y + d.h;
             NB.bots.push({
-              wrap: wrap, body: d.wrap, holo: holo, holoMat: hm, pad: pad, fromPad: null, toPad: null,
+              wrap: wrap, body: d.wrap, holo: holo, holoMat: hm, holoBase: holo.scale.clone(), pad: pad, fromPad: null, toPad: null,
               h: d.h, slot: pad.slot | 0, state: 'idle', t: 0, jumps: 0,
               charge: h1(k * 7.3 + 1.1) * .62, idx: k
             });
@@ -8812,8 +8855,9 @@
         if (!to) return false;
         b.fromPad = b.pad; b.toPad = to; b.state = 'out'; b.t = 0; b.charge = 0; NB.active = b;
         b.body.visible = false; b.holo.visible = true;
+        b.holo.scale.copy(b.holoBase).multiplyScalar(1.14);
         const hu = b.holoMat.uniforms;
-        hu.uScan.value = 0; hu.uAlpha.value = .85;
+        hu.uScan.value = 0; hu.uAlpha.value = 1.0;
         hu.uY0.value = b.fromPad.y; hu.uY1.value = b.fromPad.y + b.h;
         if (NB.flashLine && NB.flashMat) {
           const pos = NB.flashLine.geometry.attributes.position;
@@ -8832,7 +8876,12 @@
         b.pad = back; b.state = 'idle'; b.t = 0; b.charge = Math.min(b.charge, .4);
         b.wrap.position.set(back.x, back.y + b.h * .5, back.z);
         b.body.visible = true; b.holo.visible = false;
+        if (b.holoBase) b.holo.scale.copy(b.holoBase);
         if (NB.flashLine) NB.flashLine.visible = false;
+        if (NB.sparkLine) NB.sparkLine.visible = false;
+        if (NB.beam0) NB.beam0.visible = false;
+        if (NB.beam1) NB.beam1.visible = false;
+        for (let i = 0; i < NB.fxRings.length; i++) NB.fxRings[i].visible = false;
         NB.active = null;
       }
       function updateNightBots(dt, tt, pulse) {
@@ -8844,10 +8893,10 @@
         NB.lastOnset = TEMPO.onsetSeq;
         const beatOK = beat && TEMPO.conf > .15;
         for (let i = 0; i < NB.bots.length; i++) {
-          const b = NB.bots[i];
-          if (b.state === 'idle') b.charge = Math.min(1.05, b.charge + dt * (0.04 + 0.16 * e) + (beatOK ? .05 + .10 * e : 0));
+          const q = NB.bots[i];
+          if (q.state === 'idle') q.charge = Math.min(1.05, q.charge + dt * (0.04 + 0.16 * e) + (beatOK ? .05 + .10 * e : 0));
         }
-        const b = NB.active;
+        let b = NB.active;
         if (!b && tt >= NB.cooldownT) {
           let pick = null;
           for (let i = 0; i < NB.bots.length; i++) {
@@ -8855,6 +8904,7 @@
             if (q.state === 'idle' && q.charge >= 1 && (!pick || q.charge > pick.charge)) pick = q;
           }
           if (pick) startBotTeleport(pick);
+          b = NB.active;
         }
         if (b) {
           b.t += dt;
@@ -8862,7 +8912,7 @@
           hu.uTime.value = tt;
           if (b.state === 'out') {
             const p = Math.min(1, b.t / BOT_OUT_T);
-            hu.uScan.value = p;   
+            hu.uScan.value = p;
             if (p >= 1) {
               b.state = 'gap'; b.t = 0;
               b.pad = b.toPad;
@@ -8873,22 +8923,23 @@
           } else if (b.state === 'gap') {
             if (b.t >= BOT_GAP_T) {
               b.state = 'in'; b.t = 0; b.holo.visible = true;
-              hu.uScan.value = 1; hu.uAlpha.value = .85;
+              hu.uScan.value = 1; hu.uAlpha.value = 1.0;
             }
           } else if (b.state === 'in') {
             const p = Math.min(1, b.t / BOT_IN_T);
             hu.uScan.value = 1 - p;
-            if (p >= .55 && !b.body.visible) b.body.visible = true;
+            if (p >= .50 && !b.body.visible) b.body.visible = true;
             if (p >= 1) {
               b.body.visible = true; b.holo.visible = false;
+              if (b.holoBase) b.holo.scale.copy(b.holoBase);
               b.state = 'idle'; b.t = 0; b.charge = 0; b.jumps++; NB.jumps++;
               NB.cooldownT = tt + .8 + 1.8 * (1 - e);
               NB.active = null;
             }
           }
-          if (b) {
+          if (NB.active === b) {
             const hs = neonHSFor(b.slot, tt);
-            b.holoMat.uniforms.uColor.value.setHSL(hs[0], hs[1], Math.min(.82, hs[2] + .16));
+            b.holoMat.uniforms.uColor.value.setHSL(hs[0], hs[1], Math.min(.9, hs[2] + .20));
           }
         }
         // pad 环呼吸 / 充能 / 被选作起落点
@@ -8898,22 +8949,80 @@
           let k = .18 + .12 * pulse;
           if (NB.active) {
             if (NB.active.fromPad === p && NB.active.state === 'out') k = .55 + .35 * pulse;
-            else if (NB.active.toPad === p && NB.active.state !== 'out') k = .62 + .38 * pulse;
+            else if (NB.active.toPad === p && NB.active.state !== 'out') k = .65 + .35 * pulse;
           } else {
             let q = null;
             for (let j = 0; j < NB.bots.length; j++) if (NB.bots[j].pad === p) { q = NB.bots[j]; break; }
             if (q) k += q.charge * .38;
+            if (q && q.charge >= 1) k = Math.max(k, .62 + .22 * pulse);
           }
           if (p.ringMat) {
             p.ringMat.color.setHSL(hs[0], Math.min(.95, hs[1]), Math.min(.8, hs[2] + .08));
             p.ringMat.opacity = Math.min(1, k);
           }
-          if (p.beamMat) p.beamMat.opacity = Math.min(.5, k * .3);
+          if (p.discMat) p.discMat.opacity = Math.min(.36, .07 + k * .22);
+          if (p.beamMat) p.beamMat.opacity = Math.min(.5, k * .30);
+        }
+
+        // ---- 瞬移的可视特效：光柱、扩散环、光点路径 ----
+        const ab = NB.active;
+        let fh = null;
+        if (ab) fh = neonHSFor(ab.slot, tt);
+        if (NB.fxRings.length === 2) {
+          const rs = NB.fxRings[0], rd = NB.fxRings[1];
+          if (ab && ab.state === 'out') {
+            const p = Math.min(1, ab.t / BOT_OUT_T), fp = ab.fromPad;
+            rs.visible = true; rs.position.set(fp.x, fp.y + .065, fp.z); rs.scale.setScalar(.75 + p * 2.6);
+            NB.fxRingMats[0].color.setHSL(fh[0], Math.min(.95, fh[1]), Math.min(.88, fh[2] + .18));
+            NB.fxRingMats[0].opacity = (1 - p) * (.9 + .15 * pulse);
+            if (NB.beam0) {
+              NB.beam0.visible = true;
+              NB.beam0.position.set(fp.x, fp.y + 1.55, fp.z);
+              NB.beamMat0.color.copy(NB.fxRingMats[0].color);
+              NB.beamMat0.opacity = Math.max(0, Math.sin(Math.PI * p)) * .62;
+            }
+          } else {
+            rs.visible = false;
+            if (NB.beam0) NB.beam0.visible = false;
+          }
+          if (ab && ab.state !== 'out') {
+            const p = ab.state === 'gap' ? Math.min(1, ab.t / BOT_GAP_T) : Math.min(1, ab.t / BOT_IN_T);
+            const tp = ab.toPad;
+            rd.visible = true; rd.position.set(tp.x, tp.y + .065, tp.z);
+            rd.scale.setScalar(ab.state === 'gap' ? .96 + p * .22 : 1.22 + p * 2.5);
+            NB.fxRingMats[1].color.setHSL(fh[0], Math.min(.95, fh[1]), Math.min(.88, fh[2] + .18));
+            NB.fxRingMats[1].opacity = (ab.state === 'gap' ? .72 + .15 * p : (1 - p) * (.88 + .15 * pulse));
+            if (NB.beam1) {
+              NB.beam1.visible = true;
+              NB.beam1.position.set(tp.x, tp.y + 1.55, tp.z);
+              NB.beamMat1.color.copy(NB.fxRingMats[1].color);
+              NB.beamMat1.opacity = ab.state === 'gap' ? .20 + .20 * p : Math.max(0, Math.sin(Math.PI * p)) * .68;
+            }
+          } else {
+            rd.visible = false;
+            if (NB.beam1) NB.beam1.visible = false;
+          }
+        }
+        if (NB.sparkLine) {
+          const show = !!(ab && ab.state !== 'out');
+          NB.sparkLine.visible = show;
+          if (show) {
+            const pos = NB.sparkGeo.attributes.position, n = NB.sparkCount;
+            const f = ab.fromPad, t = ab.toPad, base = (tt * .55) % 1;
+            for (let i = 0; i < n; i++) {
+              const u = (i / n + base) % 1;
+              const wob = Math.sin(u * 24.0 + tt * 5.0 + ab.slot) * .07;
+              pos.setXYZ(i, f.x + (t.x - f.x) * u, f.y + .55 + (t.y - f.y) * u + wob, f.z + (t.z - f.z) * u);
+            }
+            pos.needsUpdate = true;
+            if (fh) NB.sparkMat.color.setHSL(fh[0], Math.min(.95, fh[1]), Math.min(.9, fh[2] + .22));
+            NB.sparkMat.opacity = .55 + .25 * pulse;
+          }
         }
         if (NB.linkMat) NB.linkMat.opacity = .055 + .04 * pulse;
         if (NB.flashLine) {
-          if (b && b.state !== 'out') NB.flashMat.opacity = .55 + .35 * pulse;
-          else if (NB.flashLine.visible) NB.flashMat.opacity = .18;
+          if (ab && ab.state !== 'out') { NB.flashLine.visible = true; NB.flashMat.opacity = .48 + .25 * pulse; }
+          else NB.flashLine.visible = false;
         }
       }
       globalThis.__bots = function () {
