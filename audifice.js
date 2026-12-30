@@ -5447,22 +5447,23 @@
       /* ---------- 城市白昼天气：与自然风同用 TONE 四象限，但城市自己的参数表 ---------- */
       const CITY_WX_CORNERS = {
         // bright 低、tonal 低：雷雨
-        storm: { sun: 0.26, hemi: 0.75, fill: 0.25, expo: 0.80, sky: 0.70, near: 12, far: 70, fog: 0x5E666E, sunCol: 0x9FAAB4, rain: 0.95, wind: 0.80 },
+        storm: { sun: 0.26, hemi: 0.75, fill: 0.25, expo: 0.80, sky: 0.70, near: 12, far: 70, fog: 0x5E666E, sunCol: 0x9FAAB4, rain: 0.95, wind: 0.80, haze: 0 },
         // bright 低、tonal 高：雾霾
-        haze: { sun: 0.52, hemi: 1.25, fill: 0.45, expo: 0.90, sky: 1.50, near: 18, far: 85, fog: 0xCFC6B2, sunCol: 0xE8DFC9, rain: 0.06, wind: 0.10 },
+        haze: { sun: 0.48, hemi: 1.20, fill: 0.44, expo: 0.90, sky: 1.38, near: 15, far: 72, fog: 0xC6B79C, sunCol: 0xEAD2A8, rain: 0.00, wind: 0.10, haze: 1 },
         // bright 高、tonal 低：大风
-        wind: { sun: 0.86, hemi: 1.50, fill: 0.58, expo: 0.95, sky: 2.20, near: 62, far: 250, fog: 0xC2BDB1, sunCol: 0xFFF0D2, rain: 0.00, wind: 0.85 },
+        wind: { sun: 0.86, hemi: 1.50, fill: 0.58, expo: 0.95, sky: 2.20, near: 62, far: 250, fog: 0xC2BDB1, sunCol: 0xFFF0D2, rain: 0.00, wind: 0.85, haze: 0 },
         // bright 高、tonal 高：晴（= 现有白昼基准，保证无回归）
-        clear: { sun: SUN_DAY, hemi: HEMI_DAY, fill: 0.60, expo: 0.98, sky: 2.10, near: 45, far: 175, fog: 0xA9A9A3, sunCol: 0xFFF1DC, rain: 0.00, wind: 0.15 },
+        clear: { sun: SUN_DAY, hemi: HEMI_DAY, fill: 0.60, expo: 0.98, sky: 2.10, near: 45, far: 175, fog: 0xA9A9A3, sunCol: 0xFFF1DC, rain: 0.00, wind: 0.15, haze: 0 },
       };
       // 白昼城市环境状态（平滑后）；updateNight 用它作「昼夜混合」的白昼端
       const CITY_DAY = {
         sun: SUN_DAY, hemi: HEMI_DAY, fill: 0.60, expo: 0.98, sky: 2.10,
-        near: 45, far: 175, rain: 0, wind: 0.15, kind: '晴',
+        near: 45, far: 175, rain: 0, wind: 0.15, haze: 0, kind: '晴',
         fogCol: new THREE.Color(0xA9A9A3), sunCol: new THREE.Color(0xFFF1DC),
       };
       const CITY_NIGHT_FOG = new THREE.Color(0x0B1220);
-      const CITY_TGT = { sun: 0, hemi: 0, fill: 0, expo: 0, sky: 0, near: 0, far: 0, rain: 0, wind: 0, fogCol: new THREE.Color(), sunCol: new THREE.Color() };
+      const CITY_TGT = { sun: 0, hemi: 0, fill: 0, expo: 0, sky: 0, near: 0, far: 0, rain: 0, wind: 0, haze: 0, fogCol: new THREE.Color(), sunCol: new THREE.Color() };
+      const CITY_HAZE = { k: 0, day: 0 };
       const _cwT1 = new THREE.Color(), _cwT2 = new THREE.Color();
 
       function cityWeatherKindName() {
@@ -5484,7 +5485,7 @@
           const c = C[forced];
           CITY_TGT.sun = c.sun; CITY_TGT.hemi = c.hemi; CITY_TGT.fill = c.fill;
           CITY_TGT.expo = c.expo; CITY_TGT.sky = c.sky; CITY_TGT.near = c.near; CITY_TGT.far = c.far;
-          CITY_TGT.rain = c.rain; CITY_TGT.wind = c.wind;
+          CITY_TGT.rain = c.rain; CITY_TGT.wind = c.wind; CITY_TGT.haze = c.haze;
           CITY_TGT.fogCol.setHex(c.fog); CITY_TGT.sunCol.setHex(c.sunCol);
           return CITY_TGT;
         }
@@ -5500,6 +5501,7 @@
         CITY_TGT.far = mix2('far') * (1 - 0.35 * heavy);
         CITY_TGT.rain = wxClamp(mix2('rain') * (0.55 + 0.90 * power));
         CITY_TGT.wind = wxClamp(mix2('wind') * (0.70 + 0.60 * power));
+        CITY_TGT.haze = wxClamp(mix2('haze'));
         CITY_TGT.fogCol.setHex(C.storm.fog).lerp(_cwT1.setHex(C.haze.fog), t);
         _cwT2.setHex(C.wind.fog).lerp(_cwT1.setHex(C.clear.fog), t);
         CITY_TGT.fogCol.lerp(_cwT2, b);
@@ -5518,7 +5520,18 @@
           ' #' + CITY_DAY.fogCol.getHexString() +
           ' rain=' + CITY_WX.rain.toFixed(2) + ' wind=' + CITY_DAY.wind.toFixed(2) +
           ' cityWinter=' + CITY_WINTER.toFixed(2) + ' snowU=' + CITY_SNOW_U.value.toFixed(2) +
+          ' haze=' + CITY_DAY.haze.toFixed(2) + ' hazeK=' + CITY_HAZE.k.toFixed(2) +
           ' nightT=' + NIGHT.t.toFixed(2) + ' tone.ready=' + TONE.ready);
+      };
+
+      globalThis.__cityhaze = () => {
+        const out = { k: +CITY_HAZE.k.toFixed(2), day: +(CITY_HAZE.day || 0).toFixed(2), haze: +CITY_DAY.haze.toFixed(2), layers: [] };
+        if (cityHaze) for (let i = 0; i < cityHaze.layers.length; i++) {
+          const L = cityHaze.layers[i];
+          out.layers.push({ key: L.def.key, count: L.def.n, opacity: +L.mat.opacity.toFixed(3), visible: !!L.pts.visible });
+        }
+        console.info('[天气·城市·霾] ' + JSON.stringify(out));
+        return out;
       };
 
       /* ---------- 白昼城市覆雪（冬日） ---------- */
@@ -6037,6 +6050,125 @@
         if (snow) snow.visible = false;
       }
 
+      /* ---------- 城市白昼雾霾粒子：细尘 / 霾团 / 远景霾幕 ---------- */
+      let cityHaze = null;
+      const CITY_HAZE_TINT = new THREE.Color(0xDCCBAE);
+      const _cityHazeCol = new THREE.Color();
+
+      function makeHazePuffTexture() {
+        try {
+          const S = 128;
+          const cv = document.createElement('canvas'); cv.width = cv.height = S;
+          const g = cv.getContext('2d'); if (!g) return null;
+          g.clearRect(0, 0, S, S);
+          for (let i = 0; i < 18; i++) {
+            const a = h1(i * 7.13 + 2.3) * Math.PI * 2;
+            const rr = i === 0 ? 0 : (.08 + .26 * h1(i * 3.71 + 1.1)) * S * .5;
+            const px = S / 2 + Math.cos(a) * rr, py = S / 2 + Math.sin(a) * rr;
+            const rad = (.18 + .24 * h1(i * 5.37 + .6)) * S;
+            const grd = g.createRadialGradient(px, py, 0, px, py, rad);
+            const al = .10 + .14 * h1(i * 9.17 + .4);
+            grd.addColorStop(0, 'rgba(255,255,255,' + al.toFixed(3) + ')');
+            grd.addColorStop(.55, 'rgba(255,255,255,' + (al * .45).toFixed(3) + ')');
+            grd.addColorStop(1, 'rgba(255,255,255,0)');
+            g.fillStyle = grd; g.fillRect(0, 0, S, S);
+          }
+          const img = g.getImageData(0, 0, S, S), da = img.data;
+          for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+            const k = (y * S + x) * 4;
+            const n = .82 + .18 * h1(x * .71 + y * 2.37 + 11.3);
+            da[k + 3] = Math.min(255, da[k + 3] * n);
+          }
+          g.putImageData(img, 0, 0);
+          g.globalCompositeOperation = 'destination-in';
+          const er = g.createRadialGradient(S / 2, S / 2, S * .18, S / 2, S / 2, S * .5);
+          er.addColorStop(0, 'rgba(255,255,255,1)');
+          er.addColorStop(.72, 'rgba(255,255,255,.82)');
+          er.addColorStop(1, 'rgba(255,255,255,0)');
+          g.fillStyle = er; g.fillRect(0, 0, S, S);
+          g.globalCompositeOperation = 'source-over';
+          const t = new THREE.CanvasTexture(cv);
+          t.colorSpace = THREE.SRGBColorSpace;
+          t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+          t.needsUpdate = true;
+          return t;
+        } catch (e) { return null; }
+      }
+
+      function buildCityHaze() {
+        if (cityHaze) return cityHaze;
+        const glow = makeGlowTexture();
+        const puff = makeHazePuffTexture() || glow;
+        const defs = [
+          { key: 'motes', n: 110, size: .12, opacity: .34, r0: 2.5, r1: 15, y0: .25, y1: 3.8, v0: .08, vw: .55, sway: .14, bob: .06, fog: true, tex: glow },
+          { key: 'puffs', n: 32, size: 2.0, opacity: .14, r0: 5, r1: 20, y0: .5, y1: 5.4, v0: .04, vw: .22, sway: .20, bob: .10, fog: true, tex: puff, exp: 1.5 },
+          { key: 'veil', n: 14, size: 6.5, opacity: .065, r0: 18, r1: 28, y0: 1.0, y1: 7.0, v0: .02, vw: .10, sway: .25, bob: .14, fog: false, tex: puff, exp: 1.5 },
+        ];
+        const grp = new THREE.Group();
+        grp.visible = false;
+        const layers = [];
+        for (let li = 0; li < defs.length; li++) {
+          const def = defs[li], n = def.n;
+          const pos = new Float32Array(n * 3), xs = new Float32Array(n), zs = new Float32Array(n), ys = new Float32Array(n);
+          const ph = new Float32Array(n), spd = new Float32Array(n);
+          for (let i = 0; i < n; i++) {
+            const a = h1(i * 2.13 + li * 17.7 + .7) * Math.PI * 2;
+            const r = def.r0 + Math.sqrt(h1(i * 3.91 + li * 5.71 + 2.1)) * (def.r1 - def.r0);
+            xs[i] = Math.cos(a) * r; zs[i] = Math.sin(a) * r;
+            ys[i] = def.y0 + h1(i * 7.31 + li * 3.3 + .4) * (def.y1 - def.y0);
+            pos[i * 3] = xs[i]; pos[i * 3 + 1] = ys[i]; pos[i * 3 + 2] = zs[i];
+            ph[i] = h1(i * 11.37 + li * 4.7 + 1.6) * Math.PI * 2;
+            spd[i] = .65 + .70 * h1(i * 13.11 + li * 6.1 + .2);
+          }
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+          const mat = new THREE.PointsMaterial({
+            map: def.tex, size: def.size, color: 0xC6B79C, transparent: true, opacity: 0,
+            depthWrite: false, depthTest: true, sizeAttenuation: true, fog: def.fog, toneMapped: false,
+          });
+          const pts = new THREE.Points(geo, mat);
+          pts.frustumCulled = false; pts.visible = false; pts.renderOrder = 3;
+          grp.add(pts);
+          layers.push({ def: def, pts: pts, mat: mat, pos: pos, xs: xs, zs: zs, ys: ys, ph: ph, spd: spd, bound: def.r1 + 5 });
+        }
+        cityGroup.add(grp);
+        cityHaze = { group: grp, layers: layers };
+        console.info('[天气·城市] 雾霾粒子层就绪 motes/puffs/veil 110/32/14');
+        return cityHaze;
+      }
+
+      function updateCityHaze(dt, hazeDay) {
+        if (!cityHaze) return;
+        const amt = clamp01(hazeDay);
+        if (amt <= .01) {
+          if (cityHaze.group.visible) cityHaze.group.visible = false;
+          for (let li = 0; li < cityHaze.layers.length; li++) if (cityHaze.layers[li].pts.visible) cityHaze.layers[li].pts.visible = false;
+          return;
+        }
+        cityHaze.group.visible = true;
+        const t = SEASON.time;
+        _cityHazeCol.copy(CITY_DAY.fogCol).lerp(CITY_HAZE_TINT, .45);
+        const wind = clamp01(CITY_DAY.wind);
+        for (let li = 0; li < cityHaze.layers.length; li++) {
+          const L = cityHaze.layers[li], d = L.def, p = L.pos, xs = L.xs, zs = L.zs, ys = L.ys, ph = L.ph, spd = L.spd;
+          L.mat.color.copy(_cityHazeCol);
+          L.mat.opacity = d.opacity * (d.exp ? Math.pow(amt, d.exp) : amt);
+          L.pts.visible = L.mat.opacity > .002;
+          if (!L.pts.visible) continue;
+          const vx = d.v0 + d.vw * wind;
+          for (let i = 0; i < d.n; i++) {
+            const j = i * 3;
+            xs[i] += vx * dt * spd[i];
+            if (xs[i] > L.bound) xs[i] -= L.bound * 2;
+            else if (xs[i] < -L.bound) xs[i] += L.bound * 2;
+            p[j] = xs[i];
+            p[j + 1] = ys[i] + Math.sin(t * .42 + ph[i] * 1.3) * d.bob;
+            p[j + 2] = zs[i] + Math.sin(t * .27 + ph[i]) * d.sway;
+          }
+          L.pts.geometry.attributes.position.needsUpdate = true;
+        }
+      }
+
       function updateNatureWeather(dt) {
         if (mode !== 'nature') {
           if (mode === 'city') {
@@ -6052,6 +6184,7 @@
             CITY_DAY.near += (T.near - CITY_DAY.near) * k;
             CITY_DAY.far += (T.far - CITY_DAY.far) * k;
             CITY_DAY.wind += (T.wind - CITY_DAY.wind) * k;
+            CITY_DAY.haze = clamp01(CITY_DAY.haze + (T.haze - CITY_DAY.haze) * k);
             CITY_DAY.fogCol.lerp(T.fogCol, k);
             CITY_DAY.sunCol.lerp(T.sunCol, k);
             CITY_DAY.kind = cityWeatherKindName();
@@ -6080,6 +6213,12 @@
               : (CITY_WX_FORCE === 'auto' ? Math.max(auto, T.rain) : T.rain);   // 强制天气时不让音频 auto 雨盖过
             CITY_WX.rain += (tgt - CITY_WX.rain) * (1 - Math.exp(-dt * 1.2));
             CITY_DAY.rain = CITY_WX.rain;
+            // 城市白昼雾霾：慢变量（τ 2.2s 与自然风旱化同一节奏）；只驱动粒子，不接触植物材质
+            CITY_HAZE.k = clamp01(CITY_HAZE.k + (CITY_DAY.haze - CITY_HAZE.k) * (1 - Math.exp(-dt / 2.2)));
+            const cityHazeDay = clamp01(CITY_HAZE.k * (1 - 0.35 * clamp01(CITY_WX.rain)) * Math.max(0, 1 - NIGHT.t));
+            CITY_HAZE.day = cityHazeDay;
+            buildCityHaze();
+            updateCityHaze(dt, cityHazeDay);
             const cityRainVis = CITY_WX.rain * (1 - wDay);   // 白昼冬季：雨转雪
             updateRain(dt, cityRainVis * 0.85, 0.35 + 0.25 * CITY_WX.rain + CITY_DAY.wind * 0.30);
             if (rain) {
@@ -6722,6 +6861,31 @@
       const _faY = new THREE.Vector3(0, 1, 0);
       const _faZ = new THREE.Vector3(0, 0, 1);
 
+      // 蝴蝶的天气/季节色盘：每个色位固定，只做同色位的环境混色
+      const BFLY_PAL = {
+        clear:  [0xff9a3c, 0xffd24a, 0xfff1c9, 0xf27ab0, 0x9ad0ff].map(function (h) { return new THREE.Color(h); }),
+        wet:    [0x5fd4ff, 0x8fe8e2, 0xf2fbff, 0x9a9cff, 0x5fc2ff].map(function (h) { return new THREE.Color(h); }),
+        mist:   [0xd4dee0, 0xeaf1ef, 0xfff8ef, 0xd8c8e2, 0xb9d1df].map(function (h) { return new THREE.Color(h); }),
+        autumn: [0xe19747, 0xf0c66b, 0xfff3d4, 0xcc6a4e, 0xa3b274].map(function (h) { return new THREE.Color(h); }),
+        winter: [0xdcecff, 0xffffff, 0xf5faff, 0xcbdaf4, 0xbcd7f2].map(function (h) { return new THREE.Color(h); }),
+        arid:   [0xe8b35b, 0xf2d58c, 0xfff1c9, 0xd99a72, 0xb5caa6].map(function (h) { return new THREE.Color(h); }),
+      };
+      const BFLY_WX = { sunN: 1, wetK: 0, mistK: 0, windK: 0, autumnK: 0, winterK: 0, aridK: 0, vis: 1 };
+      const bflySstep = (a, b, x) => { const k = Math.max(0, Math.min(1, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+      const _bfCol = new THREE.Color();
+      function bflyWeatherColor(slot, out) {
+        const w = BFLY_WX, P = BFLY_PAL;
+        out.copy(P.clear[slot]);
+        out.lerp(P.autumn[slot], clamp01(w.autumnK));
+        out.lerp(P.winter[slot], clamp01(w.winterK));
+        out.lerp(P.wet[slot], clamp01(w.wetK * (1 - .6 * w.winterK)));
+        out.lerp(P.mist[slot], clamp01(w.mistK * (1 - .5 * w.wetK)));
+        out.lerp(P.arid[slot], clamp01(w.aridK * (1 - .6 * w.winterK)));
+        if (w.windK > 0) out.offsetHSL(0, .05 * w.windK, 0);
+        out.multiplyScalar(.82 + .18 * clamp01(w.vis));
+        return out;
+      }
+
       function buildFauna() {
         if (FAUNA.built) return;
         FAUNA.built = true;
@@ -6761,7 +6925,6 @@
         bflyInst.visible = false;
         grassGroup.add(bflyInst);
 
-        const palette = [0xff9a3c, 0xffd24a, 0xfff1c9, 0xf27ab0, 0x9ad0ff];
         const _col = new THREE.Color();
         for (let i = 0; i < BFLY_MAX; i++) {
           const a = h1(i * 1.7 + 0.3) * Math.PI * 2;
@@ -6777,10 +6940,10 @@
             thr: h1(i * 12.9 + 0.3) * 0.85,        // 花期阈值：花越旺，出现的蝴蝶越多
             flap: 8.5 + h1(i * 13.7 + 0.6) * 4.5,   // 扇翅速度
             sc: 0.9 + h1(i * 14.3 + 0.2) * 0.7,
-            x: 0, z: 0, hide: true,
+            x: 0, z: 0, hide: true, vis: 0,
           };
           FAUNA.bfly.push(b);
-          _col.setHex(palette[i % palette.length]);
+          _col.copy(BFLY_PAL.clear[i % BFLY_PAL.clear.length]);
           bflyInst.setColorAt(i * 2, _col);
           bflyInst.setColorAt(i * 2 + 1, _col);
         }
@@ -6844,20 +7007,39 @@
         const faWindK = clamp01((fWind - .55) / .35);
         const faWeatherVis = clamp01(1 - faRainK) * clamp01(1 - .5 * faWindK);
 
+        // 天气 / 季节 → 色盘权重（缓动，避免天气边界换色跳变）
+        const fSunN = clamp01((WX.sun || 0) / .90);
+        const tgtWet = bflySstep(.12, .60, clamp01(WX.wet || 0));
+        const tgtMist = (1 - bflySstep(.58, .86, fSunN)) * (1 - faRainK);
+        const kWx = 1 - Math.exp(-dt / .8);
+        BFLY_WX.sunN += (fSunN - BFLY_WX.sunN) * kWx;
+        BFLY_WX.wetK += (tgtWet - BFLY_WX.wetK) * kWx;
+        BFLY_WX.mistK += (tgtMist - BFLY_WX.mistK) * kWx;
+        BFLY_WX.windK += (faWindK - BFLY_WX.windK) * kWx;
+        BFLY_WX.autumnK = clamp01(SEASON.autumn || 0);
+        BFLY_WX.winterK = clamp01(SEASON.winter || 0);
+        BFLY_WX.aridK = clamp01((BIO.arid || 0) * 1.15);
+        BFLY_WX.vis = faWeatherVis;
+
         // ---- 蝴蝶：1 个 InstancedMesh（每只 2 实例：右翅 + 镜像左翅），更新限频 ~30Hz ----
         const bi = FAUNA.bflyInst;
         if (bi) {
           FAUNA.bflyAcc = (FAUNA.bflyAcc || 0) + dt;
-          const skipEmpty = (bloomAmt <= 0.0001 || faWeatherVis <= 0.001) && !FAUNA.bflyAny;
+          let stillVis = false;
+          for (let k = 0; k < FAUNA.bfly.length; k++) if ((FAUNA.bfly[k].vis || 0) > .003) { stillVis = true; break; }
+          const skipEmpty = (bloomAmt <= 0.0001 || faWeatherVis <= 0.001) && !FAUNA.bflyAny && !stillVis;
           if (FAUNA.bflyAcc >= 0.033 && !skipEmpty) {
             FAUNA.bflyAcc = 0;
-            let any = false;
+            let any = false, anyCol = false;
+            const wV = BFLY_WX;
             for (let i = 0; i < FAUNA.bfly.length; i++) {
               const b = FAUNA.bfly[i];
-              const on = bloomAmt > b.thr && faWeatherVis > 0.001;
-              if (!on) {
+              const targetVis = (bloomAmt > b.thr && faWeatherVis > 0.001) ? 1 : 0;
+              b.vis = (b.vis || 0) + (targetVis - (b.vis || 0)) * (1 - Math.exp(-dt / .28));
+              if (b.vis < .006) {
                 if (!b.hide) {
                   b.hide = true;
+                  b.vis = 0;
                   bi.setMatrixAt(i * 2, _faZero);
                   bi.setMatrixAt(i * 2 + 1, _faZero);
                   any = true;
@@ -6866,37 +7048,49 @@
               }
               any = true;
               b.hide = false;
-              // 3 条「花浪」：同带 12 只沿同一条起伏的波，只留很小的个体抖动
+              // 3 条「花浪」：带宽呼吸 + 弧心/半径缓慢漂移 + 个体错位
               const bg = i % 3, bk = Math.floor(i / 3), bs = ((bk + .5) / 12) * 2 - 1;
-              const bA = [0.55, 2.55, 4.55][bg] + (bg === 1 ? -1 : 1) * waveT * 0.16 + bs * 1.15;
-              const bR = [7.8, 11.4, 15.2][bg] + wAmp * (0.75 * Math.sin(bs * 2.7 - waveT * 1.65 + bg * 1.3) + 0.25 * Math.sin(bs * 5.0 - waveT * 2.2));
+              const arcW = 1.15 * (0.88 + 0.12 * Math.sin(waveT * .23 + bg * .9));
+              const bsJ = bs + .04 * Math.sin(b.p1 + bg * 1.4);
+              const bA0 = [0.55, 2.55, 4.55][bg] + .18 * Math.sin(waveT * .11 + bg * 1.7);
+              const bA = bA0 + (bg === 1 ? -1 : 1) * waveT * .16 + bsJ * arcW;
+              const bR0 = [7.8, 11.4, 15.2][bg] + (wE - .35) * .9 + .45 * Math.sin(waveT * .17 + bg * 1.3);
+              const bR = bR0 + wAmp * (0.75 * Math.sin(bsJ * 2.7 - waveT * 1.65 + bg * 1.3) + 0.25 * Math.sin(bsJ * 5.0 - waveT * 2.2));
               const px = Math.cos(bA) * bR + Math.sin(t * b.w1 * 1.7 + b.p1) * 0.16;
               const pz = Math.sin(bA) * bR + Math.cos(t * b.w2 * 1.3 + b.p2) * 0.16;
               const py = 0.72 + 0.33 * Math.sin(bs * 2.2 - waveT * 1.3 + bg)
-                + 0.16 * wBeat * Math.sin(bs * 4.6 - waveT * 2.4) + 0.05 * Math.sin(t * 5.1 + b.p1);
+                + 0.16 * wBeat * Math.sin(bs * 4.6 - waveT * 2.4) + 0.05 * Math.sin(t * 5.1 + b.p1)
+                - .22 * wV.windK + .10 * wE;
               const vx = px - b.x, vz = pz - b.z;
               if (vx * vx + vz * vz > 1e-8) b.heading = Math.atan2(vx, vz);
               b.x = px; b.z = pz;
               const hd = b.heading || 0;
-              // 响度越高扇翅略快；拍点也跟着推一下
-              const flap = 0.22 + Math.sin(t * b.flap * (1 + 0.35 * AVG.loud + 0.18 * wBeat) + b.p3) * 0.85;
+              // 响度越高扇翅略快；拍点也跟着推一下；风大时略慢
+              const flap = 0.22 + Math.sin(t * b.flap * (1 + 0.35 * AVG.loud + 0.18 * wBeat) * (1 - .25 * wV.windK) + b.p3) * 0.85;
               _faP.set(px, py, pz);
               _faQ.setFromAxisAngle(_faY, hd);
               _faQ2.setFromAxisAngle(_faZ, flap);
               _faQ.multiply(_faQ2);
-              _faS.set(b.sc, b.sc, b.sc);
+              const vs = b.sc * b.vis;
+              _faS.set(vs, vs, vs);
               _faM.compose(_faP, _faQ, _faS);
               bi.setMatrixAt(i * 2, _faM);
               _faQ.setFromAxisAngle(_faY, hd);
               _faQ2.setFromAxisAngle(_faZ, -flap);
               _faQ.multiply(_faQ2);
-              _faS.set(-b.sc, b.sc, b.sc);            // 负 x 缩放 = 镜像左翅
+              _faS.set(-vs, vs, vs);            // 负 x 缩放 = 镜像左翅
               _faM.compose(_faP, _faQ, _faS);
               bi.setMatrixAt(i * 2 + 1, _faM);
+              // 每只只换自己的天气色位；30Hz 重写 72 个 instanced color
+              bflyWeatherColor(i % BFLY_PAL.clear.length, _bfCol);
+              bi.setColorAt(i * 2, _bfCol);
+              bi.setColorAt(i * 2 + 1, _bfCol);
+              anyCol = true;
             }
             bi.visible = any;
             FAUNA.bflyAny = any;
             if (any) bi.instanceMatrix.needsUpdate = true;
+            if (anyCol) bi.instanceColor.needsUpdate = true;
           }
         }
 
@@ -7554,6 +7748,14 @@
       }
 
       globalThis.__fauna = () => console.info('[fauna] waveT=' + FAUNA.waveT.toFixed(2) + ' energy=' + LIFE.energy.toFixed(2) + ' pulse=' + LIFE.pulse.toFixed(2) + ' bflyAny=' + !!FAUNA.bflyAny + ' fireAmt=' + (FAUNA.fireAmt || 0).toFixed(2));
+      globalThis.__bfly = () => {
+        const w = BFLY_WX, cs = new THREE.Color(), cols = [];
+        for (let i = 0; i < BFLY_PAL.clear.length; i++) { bflyWeatherColor(i, cs); cols.push('#' + cs.getHexString()); }
+        const out = { sunN: +w.sunN.toFixed(2), wetK: +w.wetK.toFixed(2), mistK: +w.mistK.toFixed(2), windK: +w.windK.toFixed(2),
+          autumnK: +w.autumnK.toFixed(2), winterK: +w.winterK.toFixed(2), aridK: +w.aridK.toFixed(2), vis: +w.vis.toFixed(2), cols: cols };
+        console.info('[bfly] ' + JSON.stringify(out));
+        return out;
+      };
 
       // 调试：__animals() 打印动物载入/可见状态与当前群系值
       function __animals() {
