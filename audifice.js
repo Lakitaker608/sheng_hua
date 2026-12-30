@@ -2478,6 +2478,8 @@
       ];
       let ROBOT_PROTOS = null;
       let robotLoading = null;
+      const ROBOTS_ON = _pickRec('bots', ['on', 'off'], 'on') === 'on';
+      const NIGHT_BOTS = { pads: [], bots: [], active: null, lastOnset: -1, cooldownT: 0, jumps: 0, padsBuilt: false, linkMat: null, flashMat: null, flashLine: null };
       function loadRobots(loader) {
         if (ROBOT_PROTOS) return Promise.resolve(ROBOT_PROTOS);
         if (robotLoading) return robotLoading;
@@ -8096,6 +8098,9 @@
         ['comp', 'ac'], // 机房
         ['dish', 'light'], // 综合
         ['ac'], // 极简
+        ['acStack', 'dish'], // 叠置机组 + 通信
+        ['tv', 'light'], // 卫星锅 + 灯
+        ['tank', 'tv'], // 储罐 + 卫星锅
       ];
       let nightCityStarted = false;
 
@@ -8609,35 +8614,339 @@
         return false;
       }
 
-      // 楼顶上方放几架小无人机
+      /* ================= 夜城楼顶机器人：停机坪 / 全息瞬移 ================= */
+      const ROBOT_PAD_MAX = 8;
+      const ROBOT_PAD_R = .34;
+      const BOT_OUT_T = .42, BOT_GAP_T = .16, BOT_IN_T = .50;
+
+      function buildRobotPads() {
+        const NB = NIGHT_BOTS;
+        if (NB.padsBuilt) return NB.pads.length;
+        NB.padsBuilt = true;
+        if (!ROBOTS_ON || !nightSpots.length) return 0;
+        const spots = nightSpots.slice().sort(function (a, b) { return (b.boxTop || 0) - (a.boxTop || 0); });
+        const dbgPads = { cand: 0, small: 0, near: 0, nospot: 0 };
+        const freePadSpot = function (sp) {
+          const rot = sp.rot || 0, co = Math.cos(rot), si = Math.sin(rot);
+          const hw = (sp.w || 1.4) * .5 - ROBOT_PAD_R - .05;
+          const hd = (sp.d || 1.4) * .5 - ROBOT_PAD_R - .05;
+          if (hw < .06 || hd < .06) return null;
+          for (let t = 0; t < 28; t++) {
+            const lx = (h1(sp.x * 1.7 + sp.z * 2.3 + t * 3.1 + 1.1) * 2 - 1) * hw;
+            const lz = (h1(sp.x * 3.3 + sp.z * 1.9 + t * 1.73 + 4.7) * 2 - 1) * hd;
+            const x = sp.x + lx * co + lz * si;
+            const z = sp.z - lx * si + lz * co;
+            let hit = false;
+            const its = sp.roofItems || [];
+            for (let q = 0; q < its.length; q++) {
+              const it = its[q];
+              if (Math.hypot(x - it.x, z - it.z) < (it.r || 0) + ROBOT_PAD_R + .05) { hit = true; break; }
+            }
+            if (!hit) return { x: x, z: z };
+          }
+          return null;
+        };
+        const discGeo = new THREE.CircleGeometry(ROBOT_PAD_R * .92, 32).rotateX(-Math.PI / 2);
+        const ringGeo = new THREE.RingGeometry(ROBOT_PAD_R * .78, ROBOT_PAD_R, 40).rotateX(-Math.PI / 2);
+        const innerGeo = new THREE.RingGeometry(ROBOT_PAD_R * .24, ROBOT_PAD_R * .30, 24).rotateX(-Math.PI / 2);
+        const beamGeo = new THREE.CylinderGeometry(.018, .11, .62, 8, 1, true);
+        for (let si = 0; si < spots.length && NB.pads.length < ROBOT_PAD_MAX; si++) {
+          const sp = spots[si];
+          if ((sp.boxHx || 0) < .5 || (sp.boxHz || 0) < .5) continue;
+          dbgPads.cand++;
+          let far = true;
+          for (let q = 0; q < NB.pads.length; q++) if (Math.hypot(NB.pads[q].x - sp.x, NB.pads[q].z - sp.z) < 4.6) { far = false; break; }
+          if (!far) { dbgPads.near++; continue; }
+          const ps = freePadSpot(sp);
+          if (!ps) { dbgPads.nospot++; continue; }
+          const py = (sp.boxTop || sp.top) + .055;
+          const grp = new THREE.Group();
+          grp.position.set(ps.x, py, ps.z);
+          grp.rotation.y = sp.rot || 0;
+          const discMat = new THREE.MeshBasicMaterial({ color: 0x4ad8e8, transparent: true, opacity: .14, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide });
+          const ringMat = new THREE.MeshBasicMaterial({ color: 0x6cefff, transparent: true, opacity: .35, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide });
+          const beamMat = new THREE.MeshBasicMaterial({ color: 0x6cefff, transparent: true, opacity: .10, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide });
+          const disc = new THREE.Mesh(discGeo, discMat); disc.renderOrder = 3; grp.add(disc);
+          const ring = new THREE.Mesh(ringGeo, ringMat); ring.position.y = .003; ring.renderOrder = 4; grp.add(ring);
+          const inner = new THREE.Mesh(innerGeo, ringMat); inner.position.y = .004; inner.renderOrder = 4; grp.add(inner);
+          const beam = new THREE.Mesh(beamGeo, beamMat); beam.position.y = .32; beam.renderOrder = 4; grp.add(beam);
+          cityNightGroup.add(grp);
+          NB.pads.push({ x: ps.x, z: ps.z, y: py, r: ROBOT_PAD_R, slot: sp.slot | 0, spot: sp, group: grp, discMat: discMat, ringMat: ringMat, beamMat: beamMat });
+          if (sp.roofItems) sp.roofItems.push({ x: ps.x, z: ps.z, r: ROBOT_PAD_R + .04, top: py });
+        }
+        // 停机坪网络：每点连最近邻，平时只是很淡的数据线路
+        if (NB.pads.length >= 2) {
+          const pts = [], seen = {};
+          for (let i = 0; i < NB.pads.length; i++) {
+            let best = -1, bd = 1e9;
+            for (let k = 0; k < NB.pads.length; k++) {
+              if (k === i) continue;
+              const d = Math.hypot(NB.pads[k].x - NB.pads[i].x, NB.pads[k].z - NB.pads[i].z);
+              if (d < bd) { bd = d; best = k; }
+            }
+            if (best >= 0 && bd < 22) {
+              const key = Math.min(i, best) + ',' + Math.max(i, best);
+              if (!seen[key]) {
+                seen[key] = 1;
+                pts.push(new THREE.Vector3(NB.pads[i].x, NB.pads[i].y + .2, NB.pads[i].z));
+                pts.push(new THREE.Vector3(NB.pads[best].x, NB.pads[best].y + .2, NB.pads[best].z));
+              }
+            }
+          }
+          if (pts.length) {
+            const lg = new THREE.BufferGeometry().setFromPoints(pts);
+            const lm = new THREE.LineBasicMaterial({ color: 0x55e9ff, transparent: true, opacity: .065, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+            const lines = new THREE.LineSegments(lg, lm); lines.frustumCulled = false; lines.renderOrder = 2; cityNightGroup.add(lines);
+            NB.linkMat = lm;
+          }
+          const fg = new THREE.BufferGeometry();
+          fg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+          const fm = new THREE.LineBasicMaterial({ color: 0x9ff8ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+          const fl = new THREE.Line(fg, fm); fl.frustumCulled = false; fl.visible = false; fl.renderOrder = 3; cityNightGroup.add(fl);
+          NB.flashLine = fl; NB.flashMat = fm;
+        }
+        console.info('[night] robot pads: ' + NB.pads.length + ' ' + JSON.stringify(dbgPads) + ' spots=' + nightSpots.length + ' wh=' + (nightSpots[0] ? (nightSpots[0].w + '/' + nightSpots[0].d + '/' + nightSpots[0].boxHx + '/' + nightSpots[0].boxHz) : '-'));
+        return NB.pads.length;
+      }
+
+      function makeRobotHoloMaterial() {
+        return new THREE.ShaderMaterial({
+          uniforms: { uColor: { value: new THREE.Color(0x67eaff) }, uTime: { value: 0 }, uScan: { value: 0 }, uAlpha: { value: 0 }, uY0: { value: 0 }, uY1: { value: 1 } },
+          vertexShader: [
+            'varying vec3 vHoloN;', 'varying vec3 vHoloV;', 'varying float vHoloY;',
+            'void main() {',
+            '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+            '  vHoloN = normalize(normalMatrix * normal);',
+            '  vHoloV = normalize(-mv.xyz);',
+            '  vHoloY = (modelMatrix * vec4(position, 1.0)).y;',
+            '  gl_Position = projectionMatrix * mv;',
+            '}'
+          ].join('\n'),
+          fragmentShader: [
+            'uniform vec3 uColor; uniform float uTime; uniform float uScan; uniform float uAlpha; uniform float uY0; uniform float uY1;',
+            'varying vec3 vHoloN; varying vec3 vHoloV; varying float vHoloY;',
+            'void main() {',
+            '  float h = clamp((vHoloY - uY0) / max(0.001, uY1 - uY0), 0.0, 1.0);',
+            '  if (h > uScan) discard;',
+            '  float rim = pow(1.0 - abs(dot(normalize(vHoloN), normalize(vHoloV))), 2.0);',
+            '  float line = 0.55 + 0.45 * sin(h * 92.0 - uTime * 9.0);',
+            '  float edge = smoothstep(0.08, 0.0, uScan - h);',
+            '  float a = clamp(uAlpha * (0.14 + rim * 0.95 + line * 0.26 + edge * 0.8), 0.0, 1.0);',
+            '  gl_FragColor = vec4(uColor * (0.62 + 0.55 * rim + 0.35 * line), a);',
+            '}'
+          ].join('\n'),
+          transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+          depthTest: true, side: THREE.DoubleSide, toneMapped: false
+        });
+      }
+
       function buildNightRobots() {
-        if (!ROBOT_PROTOS || !ROBOT_PROTOS.length) return 0;
-        let n = 0;
-        for (let i = 0; i < nightSpots.length; i += 2) {
-          if (h1(i * 4.7 + 1.3) > 0.50) continue;
-          const sp = nightSpots[i];
+        const NB = NIGHT_BOTS;
+        NB.bots.length = 0; NB.active = null; NB.jumps = 0; NB.cooldownT = 0;
+        if (!ROBOTS_ON || !ROBOT_PROTOS || !ROBOT_PROTOS.length || !NB.pads.length) return 0;
+        const count = Math.min(6, Math.max(0, NB.pads.length - 1));
+        for (let k = 0; k < count; k++) {
+          const pad = NB.pads[k];
           try {
-            const proto = ROBOT_PROTOS[Math.floor(h1(i * 9.1) * ROBOT_PROTOS.length) % ROBOT_PROTOS.length];
-            const d = makeDetail(proto, 0.85 + h1(i * 6.7) * 0.55, 0, 0);
+            const proto = ROBOT_PROTOS[k % ROBOT_PROTOS.length];
+            const d = makeDetail(proto, .92 + h1(k * 5.7 + 1.3) * .22, 0, 0);
             if (!d) continue;
             const wrap = new THREE.Group();
-            const ro = sp.half * 0.55;
-            const ra = h1(i * 2.9) * Math.PI * 2;
-            wrap.position.set(
-              sp.x + Math.cos(ra) * ro,
-              (sp.boxTop || sp.top) + 1.45 + h1(i * 5.1) * 1.45,
-              sp.z + Math.sin(ra) * ro
-            );
-            wrap.rotation.y = h1(i * 7.3) * Math.PI * 2;
+            wrap.position.set(pad.x, pad.y + d.h * .5, pad.z);
+            wrap.rotation.y = Math.atan2(-pad.x, -pad.z) + (h1(k * 5.1) * .7 - .35);
             wrap.add(d.wrap);
-            wrap.userData.isRobot = true;
-            nightify(wrap, 'cyb', 0, false);
+            nightify(wrap, 'cyb', pad.slot | 0, false);
+            const holo = d.wrap.clone(true);
+            const hm = makeRobotHoloMaterial();
+            holo.traverse(function (o) { if (o.isMesh) { o.material = hm; o.castShadow = false; o.receiveShadow = false; } });
+            holo.visible = false; holo.frustumCulled = false;
+            wrap.add(holo);
             cityNightGroup.add(wrap);
-            n++;
-          } catch (e) { }
+            hm.uniforms.uY0.value = pad.y;
+            hm.uniforms.uY1.value = pad.y + d.h;
+            NB.bots.push({
+              wrap: wrap, body: d.wrap, holo: holo, holoMat: hm, pad: pad, fromPad: null, toPad: null,
+              h: d.h, slot: pad.slot | 0, state: 'idle', t: 0, jumps: 0,
+              charge: h1(k * 7.3 + 1.1) * .62, idx: k
+            });
+          } catch (e) { console.warn('[night] robot build', e && e.message); }
         }
-        return n;
+        NB.lastOnset = TEMPO.onsetSeq;
+        console.info('[night] rooftop robots: ' + NB.bots.length + ' / pads ' + NB.pads.length);
+        return NB.bots.length;
       }
+
+      function botAudioEnergy() {
+        if (TONE.ready) return Math.max(0, Math.min(1, TONE.energy));
+        return Math.max(0, Math.min(1, AVG.loud || 0));
+      }
+      function pickBotTarget(b, e) {
+        const NB = NIGHT_BOTS, from = b.pad;
+        const free = [], fallback = [];
+        for (let i = 0; i < NB.pads.length; i++) {
+          const p = NB.pads[i];
+          if (p === from) continue;
+          let occ = false;
+          for (let k = 0; k < NB.bots.length; k++) if (NB.bots[k] !== b && NB.bots[k].pad === p) { occ = true; break; }
+          if (occ) fallback.push(p); else free.push(p);
+        }
+        const cand = free.length ? free : fallback;
+        if (!cand.length) return null;
+        const preferD = 7 + 12 * e;
+        let best = null, bs = -1e9;
+        for (let i = 0; i < cand.length; i++) {
+          const p = cand[i];
+          const d = Math.hypot(p.x - from.x, p.z - from.z);
+          if (d < 2.2 || d > 26) continue;
+          const dy = Math.abs(p.y - from.y);
+          const sc = -Math.abs(d - preferD) * .4 - dy * 1.5 + h1(b.slot * 13.7 + b.jumps * 7.3 + i * 3.1) * 1.3;
+          if (sc > bs) { bs = sc; best = p; }
+        }
+        return best || cand[(b.jumps + b.slot) % cand.length];
+      }
+      function startBotTeleport(b) {
+        const NB = NIGHT_BOTS;
+        if (NB.active || !b) return false;
+        const e = botAudioEnergy();
+        const to = pickBotTarget(b, e);
+        if (!to) return false;
+        b.fromPad = b.pad; b.toPad = to; b.state = 'out'; b.t = 0; b.charge = 0; NB.active = b;
+        b.body.visible = false; b.holo.visible = true;
+        const hu = b.holoMat.uniforms;
+        hu.uScan.value = 0; hu.uAlpha.value = .85;
+        hu.uY0.value = b.fromPad.y; hu.uY1.value = b.fromPad.y + b.h;
+        if (NB.flashLine && NB.flashMat) {
+          const pos = NB.flashLine.geometry.attributes.position;
+          pos.setXYZ(0, b.fromPad.x, b.fromPad.y + .52, b.fromPad.z);
+          pos.setXYZ(1, to.x, to.y + .52, to.z);
+          pos.needsUpdate = true; NB.flashLine.visible = true;
+        }
+        console.info('[夜城·机器人] #' + b.idx + ' → pad ' + NB.pads.indexOf(to) + ' · d=' +
+          Math.hypot(to.x - b.fromPad.x, to.z - b.fromPad.z).toFixed(1) + 'm · energy ' + e.toFixed(2));
+        return true;
+      }
+      function abortBotTeleport() {
+        const NB = NIGHT_BOTS, b = NB.active;
+        if (!b) return;
+        const back = b.fromPad || b.pad;
+        b.pad = back; b.state = 'idle'; b.t = 0; b.charge = Math.min(b.charge, .4);
+        b.wrap.position.set(back.x, back.y + b.h * .5, back.z);
+        b.body.visible = true; b.holo.visible = false;
+        if (NB.flashLine) NB.flashLine.visible = false;
+        NB.active = null;
+      }
+      function updateNightBots(dt, tt, pulse) {
+        const NB = NIGHT_BOTS;
+        if (!ROBOTS_ON || !NB.bots.length) return;
+        if (NIGHT.t < .35) return;
+        const e = botAudioEnergy();
+        const beat = TEMPO.onsetSeq !== NB.lastOnset;
+        NB.lastOnset = TEMPO.onsetSeq;
+        const beatOK = beat && TEMPO.conf > .15;
+        for (let i = 0; i < NB.bots.length; i++) {
+          const b = NB.bots[i];
+          if (b.state === 'idle') b.charge = Math.min(1.05, b.charge + dt * (0.04 + 0.16 * e) + (beatOK ? .05 + .10 * e : 0));
+        }
+        const b = NB.active;
+        if (!b && tt >= NB.cooldownT) {
+          let pick = null;
+          for (let i = 0; i < NB.bots.length; i++) {
+            const q = NB.bots[i];
+            if (q.state === 'idle' && q.charge >= 1 && (!pick || q.charge > pick.charge)) pick = q;
+          }
+          if (pick) startBotTeleport(pick);
+        }
+        if (b) {
+          b.t += dt;
+          const hu = b.holoMat.uniforms;
+          hu.uTime.value = tt;
+          if (b.state === 'out') {
+            const p = Math.min(1, b.t / BOT_OUT_T);
+            hu.uScan.value = p;   
+            if (p >= 1) {
+              b.state = 'gap'; b.t = 0;
+              b.pad = b.toPad;
+              b.wrap.position.set(b.toPad.x, b.toPad.y + b.h * .5, b.toPad.z);
+              b.holo.visible = false;
+              hu.uY0.value = b.toPad.y; hu.uY1.value = b.toPad.y + b.h;
+            }
+          } else if (b.state === 'gap') {
+            if (b.t >= BOT_GAP_T) {
+              b.state = 'in'; b.t = 0; b.holo.visible = true;
+              hu.uScan.value = 1; hu.uAlpha.value = .85;
+            }
+          } else if (b.state === 'in') {
+            const p = Math.min(1, b.t / BOT_IN_T);
+            hu.uScan.value = 1 - p;
+            if (p >= .55 && !b.body.visible) b.body.visible = true;
+            if (p >= 1) {
+              b.body.visible = true; b.holo.visible = false;
+              b.state = 'idle'; b.t = 0; b.charge = 0; b.jumps++; NB.jumps++;
+              NB.cooldownT = tt + .8 + 1.8 * (1 - e);
+              NB.active = null;
+            }
+          }
+          if (b) {
+            const hs = neonHSFor(b.slot, tt);
+            b.holoMat.uniforms.uColor.value.setHSL(hs[0], hs[1], Math.min(.82, hs[2] + .16));
+          }
+        }
+        // pad 环呼吸 / 充能 / 被选作起落点
+        for (let i = 0; i < NB.pads.length; i++) {
+          const p = NB.pads[i];
+          const hs = neonHSFor(p.slot, tt);
+          let k = .18 + .12 * pulse;
+          if (NB.active) {
+            if (NB.active.fromPad === p && NB.active.state === 'out') k = .55 + .35 * pulse;
+            else if (NB.active.toPad === p && NB.active.state !== 'out') k = .62 + .38 * pulse;
+          } else {
+            let q = null;
+            for (let j = 0; j < NB.bots.length; j++) if (NB.bots[j].pad === p) { q = NB.bots[j]; break; }
+            if (q) k += q.charge * .38;
+          }
+          if (p.ringMat) {
+            p.ringMat.color.setHSL(hs[0], Math.min(.95, hs[1]), Math.min(.8, hs[2] + .08));
+            p.ringMat.opacity = Math.min(1, k);
+          }
+          if (p.beamMat) p.beamMat.opacity = Math.min(.5, k * .3);
+        }
+        if (NB.linkMat) NB.linkMat.opacity = .055 + .04 * pulse;
+        if (NB.flashLine) {
+          if (b && b.state !== 'out') NB.flashMat.opacity = .55 + .35 * pulse;
+          else if (NB.flashLine.visible) NB.flashMat.opacity = .18;
+        }
+      }
+      globalThis.__bots = function () {
+        const NB = NIGHT_BOTS;
+        const out = {
+          pads: NB.pads.length, bots: NB.bots.length, active: NB.active ? NB.active.idx : -1, jumps: NB.jumps,
+          padPos: NB.pads.map(function (p) { return [+p.x.toFixed(1), +p.z.toFixed(1), +p.y.toFixed(1)]; }),
+          list: NB.bots.map(function (b) {
+            return { i: b.idx, state: b.state, charge: +b.charge.toFixed(2), pad: NB.pads.indexOf(b.pad), jumps: b.jumps,
+              pos: [+b.wrap.position.x.toFixed(1), +b.wrap.position.y.toFixed(1), +b.wrap.position.z.toFixed(1)] };
+          })
+        };
+        console.info('[night-bots] ' + JSON.stringify(out));
+        return out;
+      };
+      globalThis.__botFocus = function (i) {
+        const NB = NIGHT_BOTS;
+        const b = NB.bots[((i | 0) % Math.max(1, NB.bots.length) + Math.max(1, NB.bots.length)) % Math.max(1, NB.bots.length)];
+        if (!b) return false;
+        cancelCamTween();
+        cam.target[0] = b.wrap.position.x; cam.target[1] = b.wrap.position.y; cam.target[2] = b.wrap.position.z;
+        cam.theta = Math.atan2(b.wrap.position.x, b.wrap.position.z);
+        cam.phi = .26;
+        cam.dist = Math.max(2.4, Math.min(5.2, b.h * 4.4));
+        return true;
+      };
+      globalThis.__botJump = function (i) {
+        const NB = NIGHT_BOTS;
+        if (NB.active || !NB.bots.length) return false;
+        const b = NB.bots[((i | 0) % NB.bots.length + NB.bots.length) % NB.bots.length];
+        b.charge = 1.1;
+        return startBotTeleport(b);
+      };
 
       function buildNightDetails(P) {
         const cnt = { cable: 0, door: 0, pipe: 0, ant: 0, beam: 0 };
@@ -9003,6 +9312,7 @@
                 propN + ' 件楼顶配件 · ' + lightN + ' 盏街灯');
               // 装饰件各自兜底，一个失败不影响整座夜城
               try { buildNightDetails(P); } catch (e) { console.error('[night] details failed', e); }
+              try { buildRobotPads(); } catch (e) { console.error('[night] pads failed', e); }
               loadRobots(new GLTFLoader()).then(() => {
                 const rn = buildNightRobots();
                 console.info('[night] patrol mechs: ' + rn);
@@ -9085,7 +9395,7 @@
               : SKY_BG * mx(CITY_DAY.sky, 0.05);
           }
         };
-        if (!on) { if (HOLO.group) HOLO.group.visible = false; applyNightEnv(); return; }
+        if (!on) { if (NIGHT_BOTS.active) abortBotTeleport(); if (HOLO.group) HOLO.group.visible = false; applyNightEnv(); return; }
 
         const tt = NIGHT.time;
         // ?neonpulse=off 时亮度固定，色相仍跟随音乐
@@ -9094,6 +9404,7 @@
         const barW = Math.pow(0.5 + 0.5 * Math.cos(TEMPO.phase * Math.PI * 2), 1.4);
         const barK = 1 + BAR_FX * TEMPO.conf * 0.10 * (barW * 2 - 1);
         const inten = pulse * NIGHT.t * 0.85 * barK;
+        updateNightBots(dt, tt, pulse);
 
         for (const m of NIGHT_MAT.values()) {
           // Kenney 窗户：遮罩自发光，逐帧跟随音乐
