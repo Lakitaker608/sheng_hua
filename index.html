@@ -5,7 +5,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="theme-color" content="#fafaf7" />
-  <meta name="description" content="声 · 画 · 三维：三张会生长的唱片，三种可以走进去的声音风景。" />
+  <meta name="description" content="声 · 画 · 三维：四张会生长的唱片，四种可以走进去的声音风景。" />
   <title>声 · 画 · 三维</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png" />
@@ -14,6 +14,7 @@
 </head>
 
 <body class="entry">
+  <canvas id="micro-flow" aria-hidden="true"></canvas>
   <div class="frame" aria-hidden="true"></div>
 
   <div class="page">
@@ -31,15 +32,14 @@
         <span class="archive-arrow" aria-hidden="true">↗</span>
       </a>
       <p class="masthead-note">
-        <span class="note-cn">聆听练习</span>
         <span class="note-rule" aria-hidden="true"></span>
         <span>Vol. 01</span>
       </p>
     </header>
 
-    <h1 class="sr-only">声 · 画 · 三维 — 三种声音风景</h1>
+    <h1 class="sr-only">声 · 画 · 三维 — 四种声音风景</h1>
 
-    <main class="stage" id="stage" role="region" aria-roledescription="唱片轮播" aria-label="三种声音风景">
+    <main class="stage" id="stage" role="region" aria-roledescription="唱片轮播" aria-label="四种声音风景">
       <div class="track">
 
         <!-- 01 · 城市风 / 白昼 -->
@@ -141,6 +141,39 @@
           </div>
         </a>
 
+        <!-- 04 · 微观秘境 -->
+        <a class="disc-link is-after" data-slide="3" data-theme="micro" href="micro-realm.html"
+          draggable="false" data-record-state="loading" tabindex="-1" aria-hidden="true" inert
+          aria-label="进入微观秘境：声音里的被子植物">
+          <div class="disc-copy">
+            <p class="disc-kicker">
+              <span class="disc-no">04</span>
+              <span class="disc-rule" aria-hidden="true"></span>
+              <span class="disc-cat">微观秘境 · 声生植物</span>
+              <span class="disc-en">Micro Realm / Sound-Grown</span>
+            </p>
+            <h2 class="disc-title">微观秘境</h2>
+            <p class="disc-alt">A secret garden grown by sound</p>
+            <p class="disc-desc">把一片森林地表切开：泥土、根系，与一株被子植物。低频沉进土里，节拍推着茎向上；花苞打开，最后慢慢结出一枚红色的果。</p>
+            <ul class="disc-tags" aria-label="关键词">
+              <li>声生</li>
+              <li>根与果</li>
+              <li>切割地砖</li>
+            </ul>
+            <span class="disc-cta">
+              <span class="cta-text">俯身进入这片秘境</span>
+              <span class="cta-arrow" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35"
+                  stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15" /><path d="M13 6l6 6-6 6" /></svg>
+              </span>
+            </span>
+          </div>
+          <div class="disc-art">
+            <canvas class="disc-canvas" aria-label="微观秘境的切割地砖与生长中的被子植物">微观秘境的切割地砖与生长中的被子植物</canvas>
+            <p class="disc-fallback" role="status">这张秘境剖面未能启动，仍可点击进入微观秘境。</p>
+          </div>
+        </a>
+
       </div>
 
       <div class="record-loading" id="record-loading" aria-hidden="true">
@@ -152,16 +185,20 @@
     <footer class="colophon">
       <nav class="pager" aria-label="选择唱片">
         <button type="button" class="pager-item is-active" data-go="0" aria-current="true"
-          aria-label="第 1 张，共 3 张：白昼之城">
+          aria-label="第 1 张，共 4 张：白昼之城">
           <span class="pager-index">01</span><span class="pager-label">白昼</span>
         </button>
         <button type="button" class="pager-item" data-go="1"
-          aria-label="第 2 张，共 3 张：霓虹之夜">
+          aria-label="第 2 张，共 4 张：霓虹之夜">
           <span class="pager-index">02</span><span class="pager-label">霓虹</span>
         </button>
         <button type="button" class="pager-item" data-go="2"
-          aria-label="第 3 张，共 3 张：万物生长">
+          aria-label="第 3 张，共 4 张：万物生长">
           <span class="pager-index">03</span><span class="pager-label">原野</span>
+        </button>
+        <button type="button" class="pager-item" data-go="3"
+          aria-label="第 4 张，共 4 张：微观秘境">
+          <span class="pager-index">04</span><span class="pager-label">微观</span>
         </button>
       </nav>
 
@@ -211,6 +248,7 @@
   </script>
 
   <script type="module" src="./entry-records.js"></script>
+  <script type="module" src="./entry-micro-bg.js"></script>
   <script src="./entry-ui.js"></script>
 </body>
 

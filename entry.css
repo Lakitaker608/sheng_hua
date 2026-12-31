@@ -716,3 +716,94 @@ kbd{
   .archive-link-full{display:none}
   .archive-link-short{display:inline}
 }
+
+/* ==========================================================
+   04 · 微观秘境 —— 与 micro-realm.css 呼应的暗色植物图鉴入口
+   ========================================================== */
+.disc-link[data-theme="micro"]{
+  --ink:#efecd9;
+  --ink-muted:#b7bfa7;
+  --ink-subtle:#8e9b84;
+  --line:rgba(233,232,205,.16);
+  --vermilion:#d2b27c;
+  color:var(--ink);
+  border-radius:3px;
+  background:
+    radial-gradient(64% 72% at 67% 45%, rgba(96,112,70,.20), transparent 70%),
+    radial-gradient(78% 90% at 100% 100%, rgba(116,74,50,.15), transparent 70%),
+    linear-gradient(142deg, #0d1912 0%, #07100b 58%, #060d09 100%);
+  box-shadow: inset 0 0 0 1px rgba(233,232,205,.10), 0 22px 68px rgba(7,16,11,.20);
+}
+.disc-link[data-theme="micro"] .disc-kicker{color:var(--ink-subtle)}
+.disc-link[data-theme="micro"] .disc-no{color:#d2b27c}
+.disc-link[data-theme="micro"] .disc-cat{color:var(--ink)}
+.disc-link[data-theme="micro"] .disc-en{color:rgba(233,232,205,.48)}
+.disc-link[data-theme="micro"] .disc-title{color:var(--ink);text-shadow:0 12px 48px rgba(0,0,0,.35)}
+.disc-link[data-theme="micro"] .disc-alt{color:var(--ink-subtle)}
+.disc-link[data-theme="micro"] .disc-desc{color:var(--ink-muted)}
+.disc-link[data-theme="micro"] .disc-tags li + li::before{background:#ea9a9e}
+.disc-link[data-theme="micro"] .disc-cta{color:var(--ink)}
+.disc-link[data-theme="micro"] .cta-arrow{border-color:rgba(233,232,205,.30);color:var(--ink)}
+.disc-link[data-theme="micro"] .disc-art::before{
+  content:"";position:absolute;inset:6%;border-radius:50%;
+  background:radial-gradient(closest-side, rgba(105,122,77,.22), transparent 74%);
+  filter:blur(4px);pointer-events:none;
+}
+.disc-link[data-theme="micro"] .disc-canvas{position:relative;z-index:1}
+.disc-link[data-theme="micro"] .disc-fallback{color:var(--ink-subtle)}
+
+/* 当前处于“微观秘境”时，入口页的小部件也跟着换成暗色主题 */
+body[data-slide="3"] .record-loading{background:rgba(7,16,11,.80);color:#a8af97}
+body[data-slide="3"] .loader-disc{border-color:#efecd9}
+body[data-slide="3"] .loader-disc::before{background:#d2b27c}
+body[data-slide="3"] .loader-disc::after{border-color:rgba(239,236,217,.32)}
+body[data-slide="3"] .loader-text{color:#a8af97}
+body[data-slide="3"] .pager-item.is-active .pager-index{color:#d2b27c}
+body[data-slide="3"] .pager-item.is-active::after{background:#d2b27c}
+
+@media (max-width: 680px){
+  .disc-link[data-theme="micro"]{padding:0}
+}
+
+/* ==========================================================
+   04 · 微观秘境 —— 整页暗色流体 WebGL 背景（入口整体主题）
+   ========================================================== */
+#micro-flow{
+  position:fixed;inset:0;
+  width:100vw;height:100vh;height:100dvh;
+  display:block;z-index:0;pointer-events:none;
+  opacity:0;transition:opacity .8s ease;
+  background:transparent;
+}
+body[data-slide="3"] #micro-flow{opacity:1}
+body.entry[data-slide="3"]{
+  --paper:#07100b;
+  --ink:#efecd9;
+  --ink-muted:#b7bfa7;
+  --ink-subtle:#8e9b84;
+  --line:rgba(233,232,205,.16);
+  --vermilion:#d2b27c;
+  background:
+    radial-gradient(60% 70% at 72% 36%, rgba(78,98,60,.26), transparent 70%),
+    radial-gradient(70% 70% at 30% 80%, rgba(100,60,40,.16), transparent 70%),
+    #07100b;
+  color:var(--ink);
+}
+/* the WebGL fluid must be visible behind the title column */
+body[data-slide="3"] .disc-link[data-theme="micro"]{
+  background:
+    linear-gradient(90deg, rgba(5,12,8,.72) 0%, rgba(5,12,8,.43) 32%, rgba(5,12,8,.05) 64%, rgba(5,12,8,.16) 100%);
+  box-shadow:inset 0 0 0 1px rgba(233,232,205,.08);
+}
+body[data-slide="3"] .disc-link[data-theme="micro"] .disc-desc,
+body[data-slide="3"] .disc-link[data-theme="micro"] .disc-alt,
+body[data-slide="3"] .disc-link[data-theme="micro"] .disc-tags{text-shadow:0 1px 16px rgba(0,0,0,.42)}
+body[data-slide="3"] .frame{border-color:rgba(233,232,205,.12)}
+body[data-slide="3"] .frame::before,body[data-slide="3"] .frame::after{border-color:rgba(210,178,124,.62)}
+body[data-slide="3"] .nav-arrow{border-color:rgba(233,232,205,.22)}
+body[data-slide="3"] kbd{background:rgba(239,236,217,.07);border-color:rgba(239,236,217,.15);border-bottom-color:rgba(239,236,217,.27);color:var(--ink-muted)}
+body[data-slide="3"] .hint-sep{background:var(--line)}
+body[data-slide="3"] .archive-link{color:var(--ink-muted)}
+body[data-slide="3"] .brand-en{color:var(--ink-subtle)}
+body[data-slide="3"] .masthead-note{color:var(--ink-subtle)}
+body.entry[data-slide="3"]::after{mix-blend-mode:soft-light;opacity:.22}

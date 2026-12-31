@@ -34,6 +34,7 @@
   }
 
   function sync() {
+    document.body.dataset.slide = String(active);
     slides.forEach(function (slide, i) {
       const on = i === active;
       slide.classList.toggle('is-active', on);
