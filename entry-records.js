@@ -1,4 +1,4 @@
-/* 入口页：三张真正的 3D 唱片（Paper Vinyl 形式）
+/* 入口页：四张真正的 3D 唱片（三张 Paper Vinyl + 一张微观秘境剖面）
    复用 vinyl/ 下的 geometry.js / pickup.js / world.js / city-world.js / score.json：
    - 转盘、唱臂、沟槽黑胶来自原 player.js / pickup.js
    - 唱片上的微缩世界来自 world.js（自然风）与 city-world.js（白昼 / 夜景）
@@ -10,6 +10,7 @@ import { pickup } from './vinyl/pickup.js';
 import { buildWorld as buildNatureWorld } from './vinyl/world.js';
 import { buildWorld as buildCityWorld } from './vinyl/city-world.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { makeMicroRealmRecord } from './entry-micro-realm.js';
 
 const score = await fetch('./vinyl/score.json').then(r => r.json());
 const cards = Array.from(document.querySelectorAll('.disc-link'));
@@ -17,6 +18,7 @@ const DEFS = [
   { kind: 'city', day: true },   // 城市风 · 白昼
   { kind: 'city', day: false },  // 城市风 · 夜景
   { kind: 'nature' },            // 自然风
+  { kind: 'micro' },             // 微观秘境
 ];
 
 /* ---------- 与 vinyl/player.js 同一套转盘时间公式 ---------- */
@@ -327,6 +329,7 @@ async function makeRecord(def, idx) {
   if (!card) return null;
   const canvas = card.querySelector('canvas');
   if (!canvas) return null;
+  if (def.kind === 'micro') return await makeMicroRealmRecord(canvas, score.duration);
 
   const renderer = new T.WebGLRenderer({ canvas, antialias: true });
   // 入口页的唱片是大画幅：允许 1.5x 像素比（上限）让唱臂和沟槽保持清晰，又不至于拖慢集成显卡。
@@ -415,7 +418,7 @@ async function makeRecord(def, idx) {
   return { renderer, scene, camera, rotor, arm, animate };
 }
 
-/* ---------- 三张并行准备；只有当前展示的那张才逐帧渲染 ---------- */
+/* ---------- 四张并行准备；只有当前展示的那张才逐帧渲染 ---------- */
 const records = new Array(DEFS.length).fill(null);
 let finished = 0;
 
@@ -450,6 +453,11 @@ function activeRecord() {
 function draw(t) {
   const rec = activeRecord();
   if (!rec) return;
+  if (rec.kind === 'micro') {
+    rec.animate(t);
+    rec.renderer.render(rec.scene, rec.camera);
+    return;
+  }
   const angle = angleAt(t);
   rec.rotor.rotation.y = angle;
   rec.arm.rotation.x = -.072 * (1 - smooth(t / cueSeconds));
