@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <title>微观秘境 · 声音里的被子植物</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="micro-realm.css">
+</head>
+<body>
+  <div id="app">
+    <section class="copy-panel" aria-label="微观秘境">
+      <header class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>MICRO REALM</span>
+        <span class="brand-slash">/</span>
+        <span>微观秘境</span>
+        <a class="brand-return" href="./index.html">← 声 · 画</a>
+      </header>
+
+      <div class="copy-main">
+        <p class="kicker">SOUND-GROWN BOTANY · VOL. 01</p>
+        <h1>微观<br><em>秘境</em></h1>
+        <p class="lead">一粒被子植物，<br>在声音里走完一生。</p>
+        <p class="desc">低频沉入泥土，根向下试探；节拍推着茎向上；高频打开花苞，最后慢慢结出一枚红色的果。</p>
+        <p class="desc dim">这是一块被切开的森林地面。下半部是土，上半部是尚未发生的春天。</p>
+      </div>
+
+      <div class="life-legend" aria-label="生命周期">
+        <span>ROOT</span><i></i><span>SPROUT</span><i></i><span>LEAF</span><i></i><span>BLOOM</span><i></i><span>FRUIT</span>
+      </div>
+
+      <footer class="copy-foot">
+        <span>ANATOMY OF A SOUND</span>
+        <span>NO. 001 / 2026</span>
+      </footer>
+    </section>
+
+    <section class="stage-wrap" aria-label="可交互的植物与土层剖面">
+      <canvas id="stage" aria-label="切开的森林土地砖，里面有一株随声音生长的被子植物"></canvas>
+
+      <div class="stage-ui">
+        <div class="specimen-label">
+          <span class="specimen-kicker">CUTAWAY TILE / 样本地砖</span>
+          <strong>被子植物 <i>Angiospermae</i></strong>
+        </div>
+
+        <aside class="audio-card" aria-label="声音控制">
+          <div class="audio-head">
+            <span class="audio-title">声音水位</span>
+            <span class="mode-chip" id="modeChip">DEMO</span>
+          </div>
+          <div class="level-bars" id="levelBars" aria-hidden="true"></div>
+          <div class="audio-meta">
+            <span id="audioInfo">演示律动 · 无需麦克风</span>
+            <b id="energyPct">0%</b>
+          </div>
+          <div class="audio-buttons">
+            <button type="button" id="micBtn">开启麦克风</button>
+            <button type="button" id="fileBtn">导入音频</button>
+            <button type="button" id="demoBtn" class="on">演示律动</button>
+          </div>
+          <input type="file" id="fileInput" accept="audio/*" hidden>
+          <p class="audio-note" id="audioNote">声音越饱满，生长越快；安静时植物会停一停。</p>
+        </aside>
+
+        <div class="scroll-hint">
+          <span>拖动旋转</span><i></i><span>滚轮缩放</span><i></i><span>点击阶段预览</span>
+        </div>
+
+        <div class="stage-rail">
+          <div class="rail-head">
+            <span class="rail-title">LIFE CYCLE / 生长序</span>
+            <span class="rail-read"><b id="growthPct">0%</b> GROWN</span>
+            <button type="button" class="reset-btn" id="resetBtn" title="重新播种">↺ 重新播种</button>
+          </div>
+          <div class="stage-steps" id="stageSteps">
+            <button type="button" class="step on" data-stage="0"><span>01</span><b>生根</b><em>ROOTING</em></button>
+            <button type="button" class="step" data-stage="1"><span>02</span><b>发芽</b><em>SPROUT</em></button>
+            <button type="button" class="step" data-stage="2"><span>03</span><b>抽叶</b><em>LEAFING</em></button>
+            <button type="button" class="step" data-stage="3"><span>04</span><b>开花</b><em>BLOOM</em></button>
+            <button type="button" class="step" data-stage="4"><span>05</span><b>结果</b><em>FRUITING</em></button>
+          </div>
+          <div class="rail-progress"><i id="railProgress"></i></div>
+        </div>
+      </div>
+
+      <div id="loading" class="loading">
+        <span class="loading-mark"></span>
+        <p>正在切开土层…</p>
+      </div>
+      <div id="error" class="error" hidden></div>
+    </section>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./three/three.module.min.js",
+      "three/addons/": "./three/addons/"
+    }
+  }
+  </script>
+  <script type="module" src="./micro-realm.js"></script>
+</body>
+</html>
