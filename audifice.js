@@ -3318,6 +3318,98 @@
         for (let i = 0; i < mats.length; i++) applyVegSway(mats[i], h);
       }
 
+      let parkGrassInst = null, parkGrassMat = null;
+
+      // 公园树根部草皮：灰度草纹 + 透明不规则边缘，实际绿色由 material.color 乘出（雪染可以正常把它染白）
+      function makeParkGrassTexture() {
+        try {
+          const S = 256;
+          const cv = document.createElement('canvas'); cv.width = cv.height = S;
+          const g = cv.getContext('2d'); if (!g) return null;
+          g.clearRect(0, 0, S, S);
+          g.save();
+          g.beginPath();
+          for (let i = 0; i <= 48; i++) {
+            const a = i / 48 * Math.PI * 2;
+            const rr = S * .5 * (.78 + .085 * Math.sin(a * 3 + 1.7) + .045 * Math.sin(a * 7 + 3.1) + .025 * Math.sin(a * 11 + .6));
+            const x = S / 2 + Math.cos(a) * rr, y = S / 2 + Math.sin(a) * rr;
+            if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+          }
+          g.closePath(); g.clip();
+          g.fillStyle = '#d8d8d8'; g.fillRect(0, 0, S, S);
+          for (let i = 0; i < 120; i++) {
+            const x = h1(i * 3.31 + .7) * S, y = h1(i * 5.17 + 1.3) * S;
+            const r = 8 + h1(i * 7.3) * 40;
+            const light = h1(i * 9.1) > .5;
+            const grd = g.createRadialGradient(x, y, 0, x, y, r);
+            grd.addColorStop(0, light ? 'rgba(255,255,255,.10)' : 'rgba(35,40,25,.10)');
+            grd.addColorStop(1, light ? 'rgba(255,255,255,0)' : 'rgba(35,40,25,0)');
+            g.fillStyle = grd; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+          }
+          for (let i = 0; i < 2200; i++) {
+            const x = h1(i * 11.17 + .3) * S, y = h1(i * 12.31 + .7) * S;
+            const w = 1 + h1(i * 13.9) * 2.2, h = 2 + h1(i * 15.1) * 4.0;
+            g.fillStyle = h1(i * 16.1) > .55 ? 'rgba(255,255,255,.12)' : 'rgba(30,35,20,.16)';
+            g.fillRect(x, y, w, h);
+          }
+          g.restore();
+          g.globalCompositeOperation = 'destination-in';
+          const edge = g.createRadialGradient(S / 2, S / 2, S * .22, S / 2, S / 2, S * .5);
+          edge.addColorStop(0, 'rgba(0,0,0,1)');
+          edge.addColorStop(.70, 'rgba(0,0,0,.96)');
+          edge.addColorStop(1, 'rgba(0,0,0,0)');
+          g.fillStyle = edge; g.fillRect(0, 0, S, S);
+          g.globalCompositeOperation = 'source-over';
+          const tex = new THREE.CanvasTexture(cv);
+          tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+          tex.colorSpace = THREE.SRGBColorSpace;
+          if (renderer.capabilities) tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+          return tex;
+        } catch (e) {
+          console.warn('[公园草皮] 贴图生成失败', e && e.message);
+          return null;
+        }
+      }
+
+      function buildParkGrassPatches(spots) {
+        if (!spots || !spots.length || parkGrassInst) return;
+        const tex = makeParkGrassTexture();
+        if (!tex) return;
+        const mat = new THREE.MeshStandardMaterial({
+          map: tex, color: 0x94bf5c, roughness: 1.0, metalness: 0.0,
+          transparent: true, depthWrite: false, alphaTest: .02,
+          polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+          side: THREE.DoubleSide,
+        });
+        mat.name = 'parkGrassPatch';
+        mat.__vegTint = mat.color.clone();
+        VEG_TINT_MATS.push(mat);
+        const geo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+        const inst = new THREE.InstancedMesh(geo, mat, spots.length);
+        inst.name = 'parkGrassPatches';
+        inst.castShadow = false;
+        inst.receiveShadow = true;
+        inst.frustumCulled = false;
+        inst.renderOrder = 1;
+        const m4 = new THREE.Matrix4(), pos = new THREE.Vector3(), q = new THREE.Quaternion(), scl = new THREE.Vector3();
+        const yax = new THREE.Vector3(0, 1, 0);
+        for (let i = 0; i < spots.length; i++) {
+          const sp = spots[i];
+          const w = (1.04 + h1(sp.i * 19.7 + sp.t * 4.1) * .30) * (.92 + .10 * sp.sc);
+          const d = w * (.82 + h1(sp.i * 23.1 + sp.t * 5.3) * .22);
+          pos.set(sp.x, 0.0155, sp.z);
+          q.setFromAxisAngle(yax, sp.rot * .7 + h1(sp.i * 21.3 + sp.t * 3.7) * .8);
+          scl.set(w, 1, d);
+          m4.compose(pos, q, scl);
+          inst.setMatrixAt(i, m4);
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        natureGroup.add(inst);
+        parkGrassInst = inst;
+        parkGrassMat = mat;
+        console.info('[绿化] 公园草皮 ' + spots.length + ' 块');
+      }
+
       let vegSwayCount = 0;
 
       function buildNature(loader, parkCells) {
@@ -3359,15 +3451,18 @@
           };
 
           const pick = (arr, k) => arr[Math.floor(h1(k) * arr.length) % arr.length];
+          const parkTreeSpots = [];
 
           for (const p of parkCells) {
             for (let t = 0; t < 2; t++) {
               const a = h1(p.i * 3.1 + t) * Math.PI * 2;
               const r = 0.22 + h1(p.i * 4.2 + t) * 0.38;
-              put(pick(NAT_TREES, p.i * 7 + t),
-                p.x + Math.cos(a) * r, p.z + Math.sin(a) * r,
-                h1(p.i * 5.5 + t) * Math.PI * 2,
-                0.85 + h1(p.i * 6.3 + t) * 0.30, true);
+              const treeName = pick(NAT_TREES, p.i * 7 + t);
+              const treeRot = h1(p.i * 5.5 + t) * Math.PI * 2;
+              const treeSc = 0.85 + h1(p.i * 6.3 + t) * 0.30;
+              const tx = p.x + Math.cos(a) * r, tz = p.z + Math.sin(a) * r;
+              put(treeName, tx, tz, treeRot, treeSc, true);
+              if (protos[treeName]) parkTreeSpots.push({ x: tx, z: tz, rot: treeRot, sc: treeSc, i: p.i, t: t });
             }
             {
               const a = h1(p.i * 8.1) * Math.PI * 2;
@@ -3383,6 +3478,8 @@
             }
           }
 
+
+          buildParkGrassPatches(parkTreeSpots);
 
           buildStreetTrees(loader);
 
