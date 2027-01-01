@@ -401,3 +401,38 @@ h1 em { color: var(--accent); font-style: normal; transition: color .6s; }
   .step em { display: none; }
   .reset-btn { font-size: 9px; }
 }
+
+/* ---------------- audio bands, branch count, per-organ meters ---------------- */
+.band-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  margin: 2px 0 7px;
+  color: var(--faint);
+  font-size: 8px;
+  line-height: 1.5;
+  letter-spacing: .04em;
+}
+.band-legend span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.band-dot { display: inline-block; width: 4px; height: 4px; border-radius: 50%; opacity: .9; }
+.band-dot.low { background: #d2b27c; }
+.band-dot.mid { background: #b9d18d; }
+.band-dot.high { background: #ea9a9e; }
+.rail-branches { color: var(--faint); white-space: nowrap; }
+.rail-branches b { color: var(--accent); font-weight: 500; letter-spacing: .05em; font-variant-numeric: tabular-nums; transition: color .6s; }
+.step .organ-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  height: 1px;
+  background: var(--accent);
+  opacity: .64;
+  transform-origin: left center;
+  transform: scaleX(var(--organ, 0));
+  transition: transform .35s linear, background .6s;
+  pointer-events: none;
+}
+@media (max-width: 520px) {
+  .band-legend { font-size: 7px; gap: 2px 8px; }
+}

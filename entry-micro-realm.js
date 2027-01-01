@@ -19,7 +19,7 @@ const smooth = (a, b, x) => {
   return t * t * (3 - 2 * t);
 };
 
-const PART_NAMES = ['Root', 'Stem', 'Leaves_Cotyl', 'Leaves_Low', 'Leaves_Mid', 'Leaves_High', 'Leaves_Top', 'Flower', 'Fruit', 'Seed'];
+const PART_NAMES = ['Root', 'Stem', 'Leaves_Cotyl', 'Leaves_Low', 'Leaves_Mid', 'Leaves_High', 'Leaves_Top', 'Flower', 'Fruit', 'Seed', 'Branch_A', 'Branch_B', 'Branch_C', 'Branch_D', 'BranchLeaves_A', 'BranchLeaves_B', 'BranchLeaves_C', 'BranchLeaves_D'];
 const GATES = {
   Root: [0.00, 0.27],
   Stem: [0.085, 0.40],
@@ -54,16 +54,18 @@ function partNameOf(o) {
   return '';
 }
 
-function buildTile(scene, renderer, soilDiff, soilDisp) {
+function buildTile(scene, renderer, soilDiff, soilDisp, topMaps) {
   const soilSideMat = new T.MeshStandardMaterial({
     map: soilDiff, bumpMap: soilDisp, bumpScale: 0.105,
     roughness: 0.94, metalness: 0.0, color: 0xf2e4cb,
   });
-  const topDiff = soilDiff.clone(); topDiff.repeat.set(2.0, 2.0); topDiff.needsUpdate = true;
-  const topDisp = soilDisp.clone(); topDisp.repeat.set(2.0, 2.0); topDisp.needsUpdate = true;
-  const soilTopMat = new T.MeshStandardMaterial({
-    map: topDiff, bumpMap: topDisp, bumpScale: 0.085,
-    roughness: 0.96, metalness: 0.0, color: 0xfff0d6,
+  const soilTopMat = new T.MeshPhysicalMaterial({
+    map: topMaps.diff, bumpMap: topMaps.disp, bumpScale: 0.052,
+    normalMap: topMaps.normal, normalScale: new T.Vector2(0.55, 0.55),
+    roughnessMap: topMaps.rough, roughness: 1.0,
+    metalness: 0.0, color: 0xffffff,
+    sheen: 0.42, sheenRoughness: 0.82, sheenColor: new T.Color(0x8f9f69),
+    sheenColorMap: topMaps.mask,
   });
   const cutMat = new T.MeshStandardMaterial({
     map: soilDiff, bumpMap: soilDisp, bumpScale: 0.095,
@@ -158,14 +160,21 @@ export async function makeMicroRealmRecord(canvas, duration) {
   const rim = new T.DirectionalLight(0xffc49b, 2.2); rim.position.set(-2, 5, -7); scene.add(rim);
 
   const loader = new T.TextureLoader();
-  const [soilDiff, soilDisp] = await Promise.all([
+  const [soilDiff, soilDisp, topDiff, topDisp, topNormal, topRough, topMask] = await Promise.all([
     fileTexture(loader, './texture/textures/forest_ground_06_diff_2k.jpg', true, renderer, 2.35),
     fileTexture(loader, './texture/textures/forest_ground_06_disp_2k.png', false, renderer, 2.35),
+    fileTexture(loader, './texture/textures/textures/sparse_grass_diff_2k.jpg', true, renderer, 2.8),
+    fileTexture(loader, './texture/textures/textures/sparse_grass_disp_2k.png', false, renderer, 2.8),
+    fileTexture(loader, './texture/textures/textures/sparse_grass_nor_gl_2k.png', false, renderer, 2.8),
+    fileTexture(loader, './texture/textures/textures/sparse_grass_rough_2k.png', false, renderer, 2.8),
+    fileTexture(loader, './texture/textures/textures/sparse_grass_mask_2k.png', true, renderer, 2.8),
   ]);
+  const topMaps = { diff: topDiff, disp: topDisp, normal: topNormal, rough: topRough, mask: topMask };
+  for (const t of Object.values(topMaps)) t.repeat.set(2.8, 1.47);
 
   const diorama = new T.Group();
   scene.add(diorama);
-  buildTile(diorama, renderer, soilDiff, soilDisp);
+  buildTile(diorama, renderer, soilDiff, soilDisp, topMaps);
 
   const gltf = await new GLTFLoader().loadAsync('./assets/micro-realm/angiosperm.glb');
   const plant = gltf.scene;
@@ -212,6 +221,10 @@ export async function makeMicroRealmRecord(canvas, duration) {
     setGrow('Leaves_Mid', smooth(GATES.Leaves_Mid[0], GATES.Leaves_Mid[1], g));
     setGrow('Leaves_High', smooth(GATES.Leaves_High[0], GATES.Leaves_High[1], g));
     setGrow('Leaves_Top', smooth(GATES.Leaves_Top[0], GATES.Leaves_Top[1], g));
+    ['A', 'B', 'C', 'D'].forEach((key, i) => {
+      setGrow('Branch_' + key, smooth(.42 + i * .035, .64 + i * .035, g));
+      setGrow('BranchLeaves_' + key, smooth(.48 + i * .035, .70 + i * .035, g));
+    });
     for (const m of parts.Flower.morphs) if (m.bloom !== undefined) m.infl[m.bloom] = smooth(GATES.Bloom[0], GATES.Bloom[1], g);
     setGrow('Fruit', smooth(GATES.Fruit[0], GATES.Fruit[1], g));
 

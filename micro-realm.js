@@ -5,6 +5,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
  * 微观秘境 / MICRO REALM
  * Sound-grown angiosperm: root -> sprout -> leaf -> bloom -> fruit.
  * Geometry + shape keys are authored in Blender (tools/blender_micro_realm.py).
+ * Shape keys are max-shape targets; live band energies drive five independent
+ * organ channels and four secondary branches. No baked animation timeline.
  * ========================================================================== */
 
 const clamp01 = v => Math.max(0, Math.min(1, v));
@@ -25,6 +27,22 @@ const STAGES = [
   { key: 'fruit', cn: '结果', en: 'FRUITING', at: 0.84, accent: '#e3a765', jump: 0.93 },
 ];
 
+// Manual stage previews set the five physiological channels directly. Growth
+// itself never reads a scalar "progress" value.
+const STAGE_SNAPSHOTS = [
+  { root: .34, stem: 0, leaf: 0, bloom: 0, fruit: 0, branch: [0, 0, 0, 0] },
+  { root: .72, stem: .32, leaf: .04, bloom: 0, fruit: 0, branch: [0, 0, 0, 0] },
+  { root: .95, stem: .82, leaf: .42, bloom: .02, fruit: 0, branch: [.18, .08, 0, 0] },
+  { root: 1, stem: 1, leaf: .92, bloom: .82, fruit: .02, branch: [.72, .58, .44, .22] },
+  { root: 1, stem: 1, leaf: 1, bloom: 1, fruit: .58, branch: [1, 1, 1, .88] },
+];
+const FULL_BIO = { root: 1, stem: 1, leaf: 1, bloom: 1, fruit: 1, branch: [1, 1, 1, 1] };
+const BRANCH_KEYS = ['A', 'B', 'C', 'D'];
+
+function freshBio() {
+  return { root: 0, stem: 0, leaf: 0, bloom: 0, fruit: 0, branch: [0, 0, 0, 0] };
+}
+
 const canvas = document.getElementById('stage');
 const stageWrap = canvas.parentElement;
 const loadingEl = document.getElementById('loading');
@@ -37,12 +55,14 @@ const energyPct = document.getElementById('energyPct');
 const growthPct = document.getElementById('growthPct');
 const railProgress = document.getElementById('railProgress');
 const stepEls = Array.from(document.querySelectorAll('.step'));
+const organFills = Array.from(document.querySelectorAll('.step .organ-fill'));
+const branchRead = document.getElementById('branchRead');
 
 const params = new URLSearchParams(location.search);
 const startGrowth = clamp01(parseFloat(params.get('growth') || '0') || 0);
 
 const state = {
-  growth: startGrowth,
+  growth: 0,
   energy: 0,
   pulse: 0,
   bars: new Float32Array(13),
@@ -50,6 +70,13 @@ const state = {
   complete: false,
   audioMode: 'demo',
   time: 0,
+  bio: freshBio(),
+  features: {
+    low: 0, mid: 0, high: 0, air: 0,
+    lowSlow: 0, midSlow: 0, highSlow: 0, airSlow: 0,
+    energySlow: 0, pulseAvg: 0,
+  },
+  traits: { brightness: 0, busy: 0 },
 };
 
 // build the small equalizer bars once
@@ -185,7 +212,7 @@ function loadTexAsync(loader, url, srgb) {
 }
 
 /* ========================================================================== *
- * soil tile -- forest_ground_06 from D:\声 · 画\texture
+ * soil tile -- sparse_grass PBR on the top skin; forest_ground_06 in the cut
  * upper half = air/plant, lower half = exposed cut soil block
  * ========================================================================== */
 const TILE = 8.0;
@@ -199,21 +226,38 @@ const SOIL_BOTTOM = -SLAB - SOIL_H;
 
 async function buildSoilTile() {
   const tl = new THREE.TextureLoader();
-  const soilDiff = await loadTexAsync(tl, './texture/textures/forest_ground_06_diff_2k.jpg', true);
-  const soilDisp = await loadTexAsync(tl, './texture/textures/forest_ground_06_disp_2k.png', false);
+  const [soilDiff, soilDisp, topDiff, topDisp, topNormal, topRough, topMask] = await Promise.all([
+    loadTexAsync(tl, './texture/textures/forest_ground_06_diff_2k.jpg', true),
+    loadTexAsync(tl, './texture/textures/forest_ground_06_disp_2k.png', false),
+    loadTexAsync(tl, './texture/textures/textures/sparse_grass_diff_2k.jpg', true),
+    loadTexAsync(tl, './texture/textures/textures/sparse_grass_disp_2k.png', false),
+    loadTexAsync(tl, './texture/textures/textures/sparse_grass_nor_gl_2k.png', false),
+    loadTexAsync(tl, './texture/textures/textures/sparse_grass_rough_2k.png', false),
+    loadTexAsync(tl, './texture/textures/textures/sparse_grass_mask_2k.png', true),
+  ]);
   soilDiff.repeat.set(2.35, 2.35);
   soilDisp.repeat.set(2.35, 2.35);
 
-  const topDiff = soilDiff.clone(); topDiff.repeat.set(2.0, 2.0); topDiff.needsUpdate = true;
-  const topDisp = soilDisp.clone(); topDisp.repeat.set(2.0, 2.0); topDisp.needsUpdate = true;
+  // The sparse-grass reference plane is 2 x 2 m with one tile. Our top skin
+  // is 8 x 4.2 m, so keep near-square tiles while allowing a slightly broader
+  // patch than the reference to read as ground, not wallpaper.
+  const TOP_REPEAT_X = 2.8, TOP_REPEAT_Y = 1.47;
+  for (const t of [topDiff, topDisp, topNormal, topRough, topMask]) t.repeat.set(TOP_REPEAT_X, TOP_REPEAT_Y);
 
   const soilSideMat = new THREE.MeshStandardMaterial({
     map: soilDiff, bumpMap: soilDisp, bumpScale: 0.105,
     roughness: 0.94, metalness: 0.0, color: 0xf2e4cb,
   });
-  const soilTopMat = new THREE.MeshStandardMaterial({
-    map: topDiff, bumpMap: topDisp, bumpScale: 0.085,
-    roughness: 0.96, metalness: 0.0, color: 0xfff0d6,
+  const soilTopMat = new THREE.MeshPhysicalMaterial({
+    map: topDiff, bumpMap: topDisp, bumpScale: 0.052,
+    normalMap: topNormal, normalScale: new THREE.Vector2(0.55, 0.55),
+    roughnessMap: topRough, roughness: 1.0,
+    metalness: 0.0, color: 0xffffff,
+    // Blender wires the grass mask into subsurface scale. Three's standard
+    // material cannot do per-map SSS, so carry that signal as a subtle green
+    // grazing sheen on the blades.
+    sheen: 0.42, sheenRoughness: 0.82, sheenColor: new THREE.Color(0x8f9f69),
+    sheenColorMap: topMask,
   });
   const cutMat = new THREE.MeshStandardMaterial({
     map: soilDiff, bumpMap: soilDisp, bumpScale: 0.095,
@@ -333,11 +377,164 @@ function updateMotes(t, bloomK, dt) {
 }
 
 /* ========================================================================== *
+ * pollen: runtime particles, emitted only after the bloom opens
+ * ========================================================================== */
+let pollen = null;
+function buildPollen() {
+  const N = 56;
+  const pos = new Float32Array(N * 3).fill(-999);
+  const vel = new Float32Array(N * 3);
+  const life = new Float32Array(N);
+  const span = new Float32Array(N);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    size: .062, map: softDotTexture(), color: 0xf6d9a7, transparent: true, opacity: 0,
+    depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, toneMapped: false,
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false;
+  pts.renderOrder = 5;
+  pts.visible = false;
+  scene.add(pts);
+  pollen = { pts, pos, vel, life, span, next: 0, acc: 0, anchor: new THREE.Vector3(), N };
+}
+
+function resetPollen() {
+  if (!pollen) return;
+  pollen.life.fill(0);
+  pollen.pos.fill(-999);
+  pollen.pts.geometry.attributes.position.needsUpdate = true;
+  pollen.pts.material.opacity = 0;
+  pollen.pts.visible = false;
+  pollen.next = 0; pollen.acc = 0;
+}
+
+function updatePollen(dt, t) {
+  if (!pollen) return;
+  const bloomK = smoothstep(.06, .66, state.bio.bloom);
+  pollen.pts.visible = bloomK > .01;
+  if (!pollen.pts.visible) return;
+
+  const fr = parts.Flower.root;
+  if (fr) fr.getWorldPosition(pollen.anchor);
+
+  const f = state.features;
+  pollen.acc += dt * bloomK * (1.0 + f.high * 12 + state.pulse * 20 + f.air * 5);
+  let emit = Math.min(8, Math.floor(pollen.acc));
+  pollen.acc -= emit;
+  while (emit-- > 0) {
+    let k = pollen.next % pollen.N;
+    pollen.next = (pollen.next + 1) % pollen.N;
+    const j = k * 3;
+    const az = Math.random() * Math.PI * 2;
+    const rad = Math.random() * .13;
+    pollen.pos[j] = pollen.anchor.x + Math.cos(az) * rad;
+    pollen.pos[j + 1] = pollen.anchor.y - .01 + Math.random() * .08;
+    pollen.pos[j + 2] = pollen.anchor.z + Math.sin(az) * rad;
+    pollen.vel[j] = Math.cos(az) * (.03 + Math.random() * .09);
+    pollen.vel[j + 1] = .13 + Math.random() * .24;
+    pollen.vel[j + 2] = Math.sin(az) * (.03 + Math.random() * .09);
+    pollen.span[k] = pollen.life[k] = 2.2 + Math.random() * 2.9;
+  }
+
+  for (let i = 0; i < pollen.N; i++) {
+    if (pollen.life[i] <= 0) continue;
+    pollen.life[i] -= dt;
+    const j = i * 3;
+    if (pollen.life[i] <= 0) {
+      pollen.pos[j + 1] = -999;
+      continue;
+    }
+    pollen.vel[j + 1] -= .008 * dt;
+    pollen.pos[j] += (pollen.vel[j] + Math.sin(t * 1.9 + i * 1.31) * .018) * dt;
+    pollen.pos[j + 1] += pollen.vel[j + 1] * dt;
+    pollen.pos[j + 2] += (pollen.vel[j + 2] + Math.cos(t * 1.5 + i * 2.03) * .018) * dt;
+  }
+  pollen.pts.geometry.attributes.position.needsUpdate = true;
+  pollen.pts.material.opacity = bloomK * (.22 + .20 * clamp01(state.pulse * 2 + f.high * .7));
+}
+
+/* ========================================================================== *
+ * audio-driven live layer: flutter, tint and slight azimuth variation
+ * ========================================================================== */
+function updateLeafLife(t) {
+  flutter.time.value = t;
+  const f = state.features;
+  flutter.gust.value = clamp01(.70 * f.mid + .25 * f.midSlow + .55 * state.pulse + .20 * f.air)
+    * (.70 + .60 * state.traits.busy);
+}
+
+function updateTint() {
+  const bright = state.traits.brightness;
+  const busy = state.traits.busy;
+
+  for (const e of plantTint.leaves) {
+    e.mat.color.copy(e.base).offsetHSL((bright - .15) * .09, (busy - .20) * .20, (bright - .15) * .045);
+  }
+  for (const e of plantTint.petals) {
+    e.mat.color.copy(e.base).offsetHSL((bright - .15) * .13 + (busy - .20) * .045, (busy - .20) * .08, 0);
+  }
+  for (const e of plantTint.fruits) {
+    e.mat.color.copy(e.base).offsetHSL((busy - .20) * .055, (bright - .15) * .07, 0);
+  }
+
+  // Same audio signature, slightly different leaf azimuths and branch angles.
+  const yaw = (bright - .15) * .32 + (busy - .20) * .12;
+  const leafNames = ['Leaves_Cotyl', 'Leaves_Low', 'Leaves_Mid', 'Leaves_High', 'Leaves_Top'];
+  leafNames.forEach((n, i) => {
+    const r = parts[n].root;
+    if (r) r.rotation.y = yaw * [.30, .55, .80, .98, 1.05][i];
+  });
+  for (let i = 0; i < 4; i++) {
+    const y = yaw * (.52 + i * .07) + (i - 1.5) * .016;
+    const br = parts['Branch_' + BRANCH_KEYS[i]].root;
+    const bl = parts['BranchLeaves_' + BRANCH_KEYS[i]].root;
+    if (br) br.rotation.y = y;
+    if (bl) bl.rotation.y = y;
+  }
+}
+
+/* ========================================================================== *
  * load the Blender-authored angiosperm
  * ========================================================================== */
-const PART_NAMES = ['Root', 'Stem', 'Leaves_Cotyl', 'Leaves_Low', 'Leaves_Mid', 'Leaves_High', 'Leaves_Top', 'Flower', 'Fruit', 'Seed'];
+const PART_NAMES = ['Root', 'Stem', 'Leaves_Cotyl', 'Leaves_Low', 'Leaves_Mid', 'Leaves_High', 'Leaves_Top', 'Flower', 'Fruit', 'Seed', 'Branch_A', 'Branch_B', 'Branch_C', 'Branch_D', 'BranchLeaves_A', 'BranchLeaves_B', 'BranchLeaves_C', 'BranchLeaves_D'];
 const parts = {};
 for (const n of PART_NAMES) parts[n] = { root: null, morphs: [] };
+
+const plantTint = { leaves: [], petals: [], fruits: [] };
+const seenPlantMats = new Set();
+const flutter = { time: { value: 0 }, gust: { value: 0 } };
+
+function addLeafFlutter(m) {
+  m.onBeforeCompile = shader => {
+    shader.uniforms.uMrTime = flutter.time;
+    shader.uniforms.uMrGust = flutter.gust;
+    shader.vertexShader = 'uniform float uMrTime;\nuniform float uMrGust;\n' + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      float mrPhase = position.x * 2.1 + position.z * 2.7 + position.y * 1.6;
+      float mrAmp = uMrGust * (0.012 + 0.018 * smoothstep(0.5, 3.2, position.y));
+      transformed.x += sin(uMrTime * 2.05 + mrPhase) * mrAmp;
+      transformed.z += cos(uMrTime * 1.73 + mrPhase * 1.3) * mrAmp * .65;
+    `);
+  };
+  m.needsUpdate = true;
+}
+
+function collectPlantMaterial(m) {
+  if (!m || seenPlantMats.has(m)) return;
+  seenPlantMats.add(m);
+  const name = m.name || '';
+  const entry = { mat: m, base: m.color.clone() };
+  if (name.startsWith('mr_leaf') || name === 'mr_vein') {
+    plantTint.leaves.push(entry);
+    addLeafFlutter(m);
+  } else if (name.startsWith('mr_petal')) {
+    plantTint.petals.push(entry);
+  } else if (name.startsWith('mr_fruit')) {
+    plantTint.fruits.push(entry);
+  }
+}
 
 function partNameOf(p) {
   let o = p;
@@ -391,6 +588,7 @@ async function loadPlant() {
       if (m.name && m.name.indexOf('petal') >= 0) { m.roughness = Math.min(m.roughness, .74); }
       if (m.name && m.name.indexOf('fruit') >= 0) { m.roughness = Math.min(m.roughness, .27); m.envMapIntensity = 1.0; }
       if (m.name && m.name.indexOf('root') >= 0) { m.roughness = .92; }
+      collectPlantMaterial(m);
       m.needsUpdate = true;
     }
   });
@@ -403,57 +601,119 @@ async function loadPlant() {
   return plant;
 }
 
-const GATES = {
-  Root: [0.00, 0.27],
-  Stem: [0.085, 0.40],
-  Leaves_Cotyl: [0.17, 0.33],
-  Leaves_Low: [0.30, 0.46],
-  Leaves_Mid: [0.39, 0.56],
-  Leaves_High: [0.49, 0.65],
-  Leaves_Top: [0.56, 0.71],
-  Bloom: [0.70, 0.86],
-  Fruit: [0.82, 0.976],
-};
-
 function setGrow(part, value) {
   const p = parts[part];
   if (!p) return;
   for (const m of p.morphs) if (m.grow !== undefined) m.infl[m.grow] = value;
 }
 
-function applyGrowth(g) {
-  g = clamp01(g);
-  setGrow('Root', smoothstep(...GATES.Root, g));
-  setGrow('Stem', smoothstep(...GATES.Stem, g));
-  setGrow('Leaves_Cotyl', smoothstep(...GATES.Leaves_Cotyl, g));
-  setGrow('Leaves_Low', smoothstep(...GATES.Leaves_Low, g));
-  setGrow('Leaves_Mid', smoothstep(...GATES.Leaves_Mid, g));
-  setGrow('Leaves_High', smoothstep(...GATES.Leaves_High, g));
-  setGrow('Leaves_Top', smoothstep(...GATES.Leaves_Top, g));
+function bioProgress(b) {
+  return clamp01(.10 * b.root + .15 * b.stem + .22 * b.leaf + .25 * b.bloom + .28 * b.fruit);
+}
 
-  const bloom = smoothstep(...GATES.Bloom, g);
+function bioStage(b) {
+  if (b.fruit > .04) return 4;
+  if (b.bloom > .10) return 3;
+  if (b.leaf > .18) return 2;
+  if (b.stem > .10) return 1;
+  return 0;
+}
+
+function applyPhysiology() {
+  const b = state.bio, f = state.features;
+  setGrow('Root', smoothstep(0, .96, b.root));
+  setGrow('Stem', smoothstep(.015, .95, b.stem));
+  setGrow('Leaves_Cotyl', smoothstep(.02, .24, b.leaf));
+  setGrow('Leaves_Low', smoothstep(.06, .42, b.leaf));
+  setGrow('Leaves_Mid', smoothstep(.26, .64, b.leaf));
+  setGrow('Leaves_High', smoothstep(.49, .82, b.leaf));
+  setGrow('Leaves_Top', smoothstep(.64, .96, b.leaf));
+
+  for (let i = 0; i < 4; i++) {
+    setGrow('Branch_' + BRANCH_KEYS[i], smoothstep(.02, .92, b.branch[i]));
+    setGrow('BranchLeaves_' + BRANCH_KEYS[i], smoothstep(.08, .86, b.branch[i]));
+  }
+
+  // The blossom opens fully on bright, high-frequency material and eases
+  // slightly closed when the room gets dark again.
+  const bloom = smoothstep(.03, .88, b.bloom) * (.88 + .12 * clamp01(f.highSlow));
   for (const m of parts.Flower.morphs) if (m.bloom !== undefined) m.infl[m.bloom] = bloom;
-  setGrow('Fruit', smoothstep(...GATES.Fruit, g));
+  setGrow('Fruit', smoothstep(.02, .90, b.fruit));
 
   // flower bud appears, opens, then shrinks away behind the swelling fruit
   const fr = parts.Flower.root;
   if (fr) {
-    const inK = smoothstep(0.605, 0.725, g);
-    const outK = 1 - 0.80 * smoothstep(0.885, 0.992, g);
+    const inK = smoothstep(.015, .11, b.bloom);
+    const outK = 1 - .80 * smoothstep(.30, .95, b.fruit);
     const s = inK * outK;
     fr.scale.setScalar(s);
-    fr.visible = s > 0.001;
+    fr.visible = s > .001;
   }
   const fruitRoot = parts.Fruit.root;
-  if (fruitRoot) fruitRoot.visible = g > 0.785;
+  if (fruitRoot) {
+    fruitRoot.visible = b.fruit > .035;
+    fruitRoot.scale.setScalar(1 + (.007 + .018 * f.lowSlow + .010 * state.pulse) * b.fruit);
+  }
 
-  // seed coat: stays until the sprout shoulders in
+  // seed coat: stays until the taproot shoulders in
   const sr = parts.Seed.root;
   if (sr) {
-    const ss = 1 - smoothstep(0.055, 0.205, g);
+    const ss = 1 - smoothstep(.015, .22, Math.max(b.root, b.stem));
     sr.scale.setScalar(ss);
-    sr.visible = ss > 0.001;
+    sr.visible = ss > .001;
   }
+}
+
+function updateBio(dt) {
+  const b = state.bio, f = state.features;
+  // Fast envelope for the "is there sound right now?" gate; the slow envelopes
+  // feed the organ-specific drives and the colour/signature layer.
+  const P = smoothstep(.03, .15, state.energy);
+  if (P > 0) {
+    const low = f.lowSlow, mid = f.midSlow, high = f.highSlow, air = f.airSlow;
+    const E = f.energySlow, pa = f.pulseAvg;
+
+    b.root = Math.min(1, b.root + dt * P * .030 * (.30 + 1.10 * low));
+    b.stem = Math.min(1, b.stem + dt * P * .025
+      * (.40 + .80 * E + .50 * low + .60 * pa) * smoothstep(.18, .62, b.root));
+    b.leaf = Math.min(1, b.leaf + dt * P * .022
+      * (.30 + .90 * mid + .40 * high) * smoothstep(.25, .68, b.stem));
+    b.bloom = Math.min(1, b.bloom + dt * P * .028
+      * (.20 + 1.40 * high + .40 * air) * smoothstep(.45, .86, b.leaf));
+    b.fruit = Math.min(1, b.fruit + dt * P * .020
+      * (.35 + .80 * E + .30 * low) * smoothstep(.50, .92, b.bloom));
+
+    // Four side shoots, staggered up the stem. Each waits for the leaf layer
+    // below its node, so they emerge one after another instead of in a row.
+    for (let i = 0; i < 4; i++) {
+      const stemGate = smoothstep(.15 + i * .08, .38 + i * .08, b.stem);
+      const leafGate = smoothstep(.10 + i * .12, .30 + i * .12, b.leaf);
+      b.branch[i] = Math.min(1, b.branch[i] + dt * P * .016
+        * (.25 + .80 * mid + .50 * pa) * stemGate * leafGate);
+    }
+  }
+  state.growth = bioProgress(b);
+}
+
+/* Manual previews / old ?growth= links. A scalar only chooses a snapshot of
+   the five channels; it is never read by the normal growth simulation. */
+function snapshotFromGrowth(v) {
+  v = clamp01(v);
+  const xs = [0, .14, .30, .48, .77, .93, 1];
+  const ys = [{ root: 0, stem: 0, leaf: 0, bloom: 0, fruit: 0, branch: [0, 0, 0, 0] },
+    ...STAGE_SNAPSHOTS, FULL_BIO];
+  let k = 0;
+  while (k < xs.length - 2 && v > xs[k + 1]) k++;
+  const t = clamp01((v - xs[k]) / Math.max(.0001, xs[k + 1] - xs[k]));
+  const a = ys[k], c = ys[k + 1];
+  return {
+    root: a.root + (c.root - a.root) * t,
+    stem: a.stem + (c.stem - a.stem) * t,
+    leaf: a.leaf + (c.leaf - a.leaf) * t,
+    bloom: a.bloom + (c.bloom - a.bloom) * t,
+    fruit: a.fruit + (c.fruit - a.fruit) * t,
+    branch: a.branch.map((x, i) => x + (c.branch[i] - x) * t),
+  };
 }
 
 /* ========================================================================== *
@@ -494,10 +754,10 @@ function setAudioMode(mode, name) {
   document.getElementById('micBtn').classList.toggle('on', mode === 'mic');
   document.getElementById('fileBtn').classList.toggle('on', mode === 'file');
   audioNote.textContent = mode === 'demo'
-    ? '声音越饱满，生长越快；安静时植物会停一停。'
+    ? '声音是养分：低频养根，中频长侧枝与叶，高频催花；停下就暂停生长。'
     : mode === 'mic'
-      ? '对着麦克风哼唱、拍手或播放音乐。安静会让生长暂停。'
-      : '正在用这个音频的响度与节拍驱动植物。';
+      ? '对着麦克风哼唱、拍手或播放音乐：让低、中、高频各喂它一口。'
+      : '正在用这个音频的频段、节拍与呼吸驱动这株植物。';
 }
 
 function startDemo() {
@@ -562,18 +822,54 @@ async function startFile(file) {
   }
 }
 
+const BAND_GAIN = { low: 1.85, mid: 2.35, high: 3.05, air: 3.75 };
+
+function bandLevel(arr, sr, lo, hi) {
+  const nyq = Math.max(1, (sr || 48000) * .5);
+  const n = arr.length;
+  const a = Math.max(1, Math.floor(lo / nyq * (n - 1)));
+  const b = Math.max(a + 1, Math.min(n, Math.ceil(hi / nyq * (n - 1)) + 1));
+  let s = 0;
+  for (let i = a; i < b; i++) s += arr[i];
+  return s / Math.max(1, b - a) / 255;
+}
+
 function demoSignal(t) {
   const period = 2.65;
   const p = (t % period) / period;
   const pulse = Math.pow(Math.max(0, 1 - p / 0.17), 1.5);
   const breath = .5 + .5 * Math.sin(t * .41 - 1.1);
   const e = clamp01(.31 + .26 * breath + .16 * pulse);
+
+  // The demo is not a metronome: lows stay steady, mids swell with the breath,
+  // highs get small sparkles around the beats.
+  const low = clamp01(.50 + .15 * breath + .10 * pulse);
+  const mid = clamp01(.30 + .12 * breath + .06 * (1 + Math.sin(t * .57 + .5)) + .08 * pulse);
+  const high = clamp01(.12 + .04 * (1 + Math.sin(t * .87 + 1.3)) + .16 * pulse);
+  const air = clamp01(.06 + .04 * breath + .12 * pulse);
+
   const bars = [];
   for (let i = 0; i < 13; i++) {
-    const low = i < 4 ? 1 : .62;
-    bars.push(clamp01((.14 + .28 * breath) * low + .32 * pulse * Math.pow(.5 + .5 * Math.sin(i * .71 + t * 1.7), 2)));
+    const lowWeight = i < 4 ? 1 : .62;
+    bars.push(clamp01((.14 + .28 * breath) * lowWeight + .32 * pulse * Math.pow(.5 + .5 * Math.sin(i * .71 + t * 1.7), 2)));
   }
-  return { e, pulse, bars };
+  return { e, pulse, bars, low, mid, high, air };
+}
+
+function updateFeatures(target, dt) {
+  const f = state.features;
+  const kFast = 1 - Math.exp(-dt / .14);
+  const kSlow = 1 - Math.exp(-dt / 1.8);
+  for (const name of ['low', 'mid', 'high', 'air']) {
+    f[name] += (target[name] - f[name]) * kFast;
+    f[name + 'Slow'] += (f[name] - f[name + 'Slow']) * kSlow;
+  }
+  f.energySlow += (state.energy - f.energySlow) * kSlow;
+  f.pulseAvg += (state.pulse - f.pulseAvg) * (1 - Math.exp(-dt / 2.2));
+
+  const brightness = clamp01(f.highSlow / (f.lowSlow + f.midSlow + f.highSlow + .001));
+  state.traits.brightness += (brightness - state.traits.brightness) * kSlow;
+  state.traits.busy += (clamp01(f.pulseAvg * 6.0) - state.traits.busy) * kSlow;
 }
 
 function readAudio(dt, t) {
@@ -583,12 +879,14 @@ function readAudio(dt, t) {
     state.energy += (s.e - state.energy) * k;
     state.pulse = Math.max(s.pulse, state.pulse * Math.exp(-dt * 7.0));
     state.bars.set(s.bars);
+    updateFeatures(s, dt);
     return;
   }
   if (!audio.analyser) {
-    state.energy *= Math.exp(-dt * 2.2);
-    state.pulse *= Math.exp(-dt * 7);
+    state.energy *= Math.exp(-dt * 8.0);
+    state.pulse *= Math.exp(-dt * 12);
     state.bars.fill(0);
+    updateFeatures({ low: 0, mid: 0, high: 0, air: 0 }, dt);
     return;
   }
   const an = audio.analyser, arr = audio.data, prev = audio.prev, N = an.frequencyBinCount;
@@ -616,19 +914,22 @@ function readAudio(dt, t) {
     for (let j = a; j < b; j++) s += arr[j] / 255;
     state.bars[i] = clamp01(s / Math.max(1, b - a) * 1.6);
   }
+
+  const sr = (audio.ctx && audio.ctx.sampleRate) || 48000;
+  updateFeatures({
+    low: clamp01(bandLevel(arr, sr, 40, 220) * BAND_GAIN.low),
+    mid: clamp01(bandLevel(arr, sr, 300, 1800) * BAND_GAIN.mid),
+    high: clamp01(bandLevel(arr, sr, 1800, 6000) * BAND_GAIN.high),
+    air: clamp01(bandLevel(arr, sr, 6000, 12000) * BAND_GAIN.air),
+  }, dt);
 }
 
 /* ========================================================================== *
  * UI + growth
  * ========================================================================== */
-function stageIndexFor(g) {
-  let idx = 0;
-  for (let i = 0; i < STAGES.length; i++) if (g >= STAGES[i].at) idx = i;
-  return idx;
-}
-
 function updateStageUI(force) {
-  const idx = stageIndexFor(state.growth);
+  const b = state.bio;
+  const idx = bioStage(b);
   if (force || idx !== state.stage) {
     state.stage = idx;
     const st = STAGES[idx];
@@ -638,9 +939,16 @@ function updateStageUI(force) {
       el.classList.toggle('done', i < idx);
     });
   }
+
+  const channel = [b.root, b.stem, b.leaf, b.bloom, b.fruit];
+  stepEls.forEach((el, i) => {
+    el.style.setProperty('--organ', clamp01(channel[i]).toFixed(3));
+  });
+
   const pct = Math.round(state.growth * 100);
   growthPct.textContent = pct + '%';
   railProgress.style.width = (state.growth * 100).toFixed(2) + '%';
+  if (branchRead) branchRead.textContent = b.branch.filter(v => v > .70).length;
 }
 
 function updateAudioUI() {
@@ -661,22 +969,56 @@ async function boot() {
   const plant = await loadPlant();
   soilTile = await buildSoilTile();
   buildMotes();
+  buildPollen();
 
+  if (startGrowth > .0001) state.bio = snapshotFromGrowth(startGrowth);
+  state.growth = bioProgress(state.bio);
   resize();
-  applyGrowth(state.growth);
+  applyPhysiology();
   updateStageUI(true);
   updateAudioUI();
+  updateTint();
 
-  // debug / sharing hook: __micro.setGrowth(0.77) and __micro.stage('bloom')
+  function applySnapshot(snapshot) {
+    state.bio = {
+      root: snapshot.root, stem: snapshot.stem, leaf: snapshot.leaf,
+      bloom: snapshot.bloom, fruit: snapshot.fruit,
+      branch: snapshot.branch.slice(),
+    };
+    state.growth = bioProgress(state.bio);
+    state.complete = state.bio.fruit >= .995;
+    applyPhysiology();
+    updateStageUI(true);
+  }
+  function jumpToStage(i) {
+    if (STAGE_SNAPSHOTS[i]) applySnapshot(STAGE_SNAPSHOTS[i]);
+  }
+
+  // debug / sharing hook: __micro.bio(), __micro.setGrowth(0.77), __micro.stage('bloom')
   window.__micro = {
     state,
-    setGrowth(v) { state.growth = clamp01(Number(v) || 0); applyGrowth(state.growth); updateStageUI(true); },
+    setGrowth(v) { applySnapshot(snapshotFromGrowth(Number(v) || 0)); },
     stage(name) {
-      const st = STAGES.find(s => s.key === name || s.cn === name);
-      if (st) this.setGrowth(st.jump);
-      return st ? st.jump : null;
+      const i = STAGES.findIndex(s => s.key === name || s.cn === name);
+      if (i >= 0) jumpToStage(i);
+      return i >= 0 ? i : null;
     },
-    applyGrowth,
+    bio() { return { ...state.bio, branch: state.bio.branch.slice() }; },
+    features() { return { ...state.features }; },
+    jumpStage: jumpToStage,
+    applyPhysiology,
+    advance(seconds) {
+      // Demo-mode debug helper for tuning the 2–3 minute timeline without waiting.
+      if (state.audioMode !== 'demo') return;
+      const n = Math.max(1, Math.round(seconds / .05));
+      for (let i = 0; i < n; i++) {
+        state.time += .05;
+        readAudio(.05, state.time);
+        updateBio(.05);
+      }
+      state.complete = state.bio.fruit >= .995;
+      applyPhysiology(); updateStageUI(true);
+    },
     view: orbit,
     lights: { hemi, key: keyLight, fill: fillLight, rim: rimLight },
     renderer, camera, scene,
@@ -692,14 +1034,19 @@ async function boot() {
   setAudioMode('demo');
   resize();
 
-  // stage buttons are also a gentle manual scrub
-  stepEls.forEach((el, i) => el.addEventListener('click', () => {
-    window.__micro.setGrowth(STAGES[i].jump);
-  }));
+  // stage buttons set a full five-channel snapshot for preview; growth then
+  // continues from those channels with whatever is coming into the microphone.
+  stepEls.forEach((el, i) => el.addEventListener('click', () => jumpToStage(i)));
 
   document.getElementById('resetBtn').addEventListener('click', () => {
-    state.growth = 0; state.pulse = 0; state.energy = 0;
-    applyGrowth(0); updateStageUI(true);
+    state.bio = freshBio();
+    state.growth = 0;
+    state.complete = false;
+    state.pulse = 0; state.energy = 0;
+    for (const k of Object.keys(state.features)) state.features[k] = 0;
+    state.traits.brightness = 0; state.traits.busy = 0;
+    resetPollen();
+    applyPhysiology(); updateStageUI(true);
   });
   document.getElementById('demoBtn').addEventListener('click', startDemo);
   document.getElementById('micBtn').addEventListener('click', startMic);
@@ -710,7 +1057,7 @@ async function boot() {
   loadingEl.classList.add('hidden');
 
   // first frame before revealing: avoids a flash of unlit room
-  applyGrowth(state.growth);
+  applyPhysiology();
   renderer.render(scene, camera);
   reveal();
 
@@ -724,17 +1071,15 @@ async function boot() {
     const t = state.time;
 
     readAudio(dt, t);
+    updateBio(dt);
+    state.complete = state.bio.fruit >= .995;
 
-    if (state.growth < 1 && state.energy > 0.04) {
-      const rate = 0.0022 + state.energy * 0.043 + state.pulse * 0.022;
-      state.growth = Math.min(1, state.growth + dt * rate);
-    }
-    state.complete = state.growth >= 1 - 1e-5;
+    applyPhysiology();
+    updateMotes(t, smoothstep(.05, .70, state.bio.bloom), dt);
+    updatePollen(dt, t);
+    updateLeafLife(t);
 
-    applyGrowth(state.growth);
-    updateMotes(t, smoothstep(0.62, 0.9, state.growth), dt);
-
-    // Keep the plant mostly still; this tiny drift is camera breathing, not growth.
+    // Keep the camera mostly still; this tiny drift is breathing, not growth.
     orbit.theta += dt * 0.015;
 
     applyCamera();
@@ -745,6 +1090,7 @@ async function boot() {
       uiAcc = 0;
       updateStageUI(false);
       updateAudioUI();
+      updateTint();
     }
 
     requestAnimationFrame(frame);
@@ -753,7 +1099,7 @@ async function boot() {
 
   // tiny hint on first interaction with the audio dock
   document.querySelector('.audio-card').addEventListener('pointerenter', () => {
-    if (state.audioMode === 'demo') audioNote.textContent = '演示律动在驱动它；换麦克风或文件，它就会听你的。';
+    if (state.audioMode === 'demo') audioNote.textContent = '演示律动在驱动它；换麦克风或文件，看它被你的频率长成另一株。';
   }, { once: true });
 }
 

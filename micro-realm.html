@@ -22,7 +22,7 @@
         <p class="kicker">SOUND-GROWN BOTANY · VOL. 01</p>
         <h1>微观<br><em>秘境</em></h1>
         <p class="lead">一粒被子植物，<br>在声音里走完一生。</p>
-        <p class="desc">低频沉入泥土，根向下试探；节拍推着茎向上；高频打开花苞，最后慢慢结出一枚红色的果。</p>
+        <p class="desc">低频沉入泥土，根向下试探；中频推着侧枝与叶向上；高频打开花苞，最后慢慢结出一枚红色的果。</p>
         <p class="desc dim">这是一块被切开的森林地面。下半部是土，上半部是尚未发生的春天。</p>
       </div>
 
@@ -51,6 +51,7 @@
             <span class="mode-chip" id="modeChip">DEMO</span>
           </div>
           <div class="level-bars" id="levelBars" aria-hidden="true"></div>
+          <p class="band-legend" aria-hidden="true"><span><i class="band-dot low"></i>低频 → 根</span><span><i class="band-dot mid"></i>中频 → 叶 / 枝</span><span><i class="band-dot high"></i>高频 → 花</span></p>
           <div class="audio-meta">
             <span id="audioInfo">演示律动 · 无需麦克风</span>
             <b id="energyPct">0%</b>
@@ -61,7 +62,7 @@
             <button type="button" id="demoBtn" class="on">演示律动</button>
           </div>
           <input type="file" id="fileInput" accept="audio/*" hidden>
-          <p class="audio-note" id="audioNote">声音越饱满，生长越快；安静时植物会停一停。</p>
+          <p class="audio-note" id="audioNote">声音是养分：低频养根，中频长侧枝与叶，高频催花；停下就暂停生长。</p>
         </aside>
 
         <div class="scroll-hint">
@@ -72,14 +73,15 @@
           <div class="rail-head">
             <span class="rail-title">LIFE CYCLE / 生长序</span>
             <span class="rail-read"><b id="growthPct">0%</b> GROWN</span>
+            <span class="rail-branches">侧枝 <b id="branchRead">0</b>/4</span>
             <button type="button" class="reset-btn" id="resetBtn" title="重新播种">↺ 重新播种</button>
           </div>
           <div class="stage-steps" id="stageSteps">
-            <button type="button" class="step on" data-stage="0"><span>01</span><b>生根</b><em>ROOTING</em></button>
-            <button type="button" class="step" data-stage="1"><span>02</span><b>发芽</b><em>SPROUT</em></button>
-            <button type="button" class="step" data-stage="2"><span>03</span><b>抽叶</b><em>LEAFING</em></button>
-            <button type="button" class="step" data-stage="3"><span>04</span><b>开花</b><em>BLOOM</em></button>
-            <button type="button" class="step" data-stage="4"><span>05</span><b>结果</b><em>FRUITING</em></button>
+            <button type="button" class="step on" data-stage="0"><span>01</span><b>生根</b><em>ROOTING</em><i class="organ-fill" aria-hidden="true"></i></button>
+            <button type="button" class="step" data-stage="1"><span>02</span><b>发芽</b><em>SPROUT</em><i class="organ-fill" aria-hidden="true"></i></button>
+            <button type="button" class="step" data-stage="2"><span>03</span><b>抽叶</b><em>LEAFING</em><i class="organ-fill" aria-hidden="true"></i></button>
+            <button type="button" class="step" data-stage="3"><span>04</span><b>开花</b><em>BLOOM</em><i class="organ-fill" aria-hidden="true"></i></button>
+            <button type="button" class="step" data-stage="4"><span>05</span><b>结果</b><em>FRUITING</em><i class="organ-fill" aria-hidden="true"></i></button>
           </div>
           <div class="rail-progress"><i id="railProgress"></i></div>
         </div>
