@@ -436,3 +436,51 @@ h1 em { color: var(--accent); font-style: normal; transition: color .6s; }
 @media (max-width: 520px) {
   .band-legend { font-size: 7px; gap: 2px 8px; }
 }
+
+
+/* ===== 毛玻璃质感森林背景 ===== */
+body::before {
+  content: "";
+  position: fixed; inset: -48px; z-index: 0; pointer-events: none;
+  background: url('texture/textures/forest_misty_bg.jpg') center 40% / cover no-repeat;
+  filter: blur(9px) saturate(.82) brightness(.62) hue-rotate(-6deg);
+  transform: scale(1.1);
+}
+body::after {
+  content: "";
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(65% 60% at 50% 42%, rgba(205, 235, 200, .10), transparent 70%),
+    linear-gradient(180deg, rgba(5, 18, 11, .48), rgba(4, 13, 8, .74));
+  -webkit-backdrop-filter: blur(4px) saturate(1.06);
+  backdrop-filter: blur(4px) saturate(1.06);
+}
+
+
+/* 森林照片背景：放在 .stage-wrap 上（它原来的不透明渐变盖住了 body::before） */
+.stage-wrap {
+  background: transparent !important;
+}
+.stage-wrap::before {
+  content: "";
+  position: absolute; inset: -30px; z-index: 0; pointer-events: none;
+  background: url('texture/textures/forest_misty_bg.jpg') center 40% / cover no-repeat;
+  filter: blur(4px) saturate(.95) brightness(.72) hue-rotate(-6deg);
+  transform: scale(1.1);
+}
+
+
+/* 森林背景动感：缓慢推拉漂移 + 林间光呼吸 */
+@keyframes mrForestDrift {
+  0%   { transform: scale(1.10) translate3d(-3.2%, -2.4%, 0); }
+  50%  { transform: scale(1.22) translate3d(3.0%, 2.2%, 0); }
+  100% { transform: scale(1.10) translate3d(-3.2%, -2.4%, 0); }
+}
+@keyframes mrForestLight {
+  0%, 100% { filter: blur(4px) saturate(.95) brightness(.68) hue-rotate(-6deg); }
+  50%      { filter: blur(6px) saturate(1.05) brightness(.95) hue-rotate(-3deg); }
+}
+.stage-wrap::before {
+  animation: mrForestDrift 22s ease-in-out infinite, mrForestLight 6s ease-in-out infinite;
+  will-change: transform, filter;
+}

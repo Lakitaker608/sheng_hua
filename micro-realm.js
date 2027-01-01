@@ -487,7 +487,7 @@ function updateTint() {
     if (r) r.rotation.y = yaw * [.30, .55, .80, .98, 1.05][i];
   });
   for (let i = 0; i < 4; i++) {
-    const y = yaw * (.52 + i * .07) + (i - 1.5) * .016;
+    const y = 0; // 侧花/花梗已烘入 Flower 网格，枝不能再随机 yaw，否则与花错位
     const br = parts['Branch_' + BRANCH_KEYS[i]].root;
     const bl = parts['BranchLeaves_' + BRANCH_KEYS[i]].root;
     if (br) br.rotation.y = y;
@@ -513,7 +513,7 @@ function addLeafFlutter(m) {
     shader.vertexShader = 'uniform float uMrTime;\nuniform float uMrGust;\n' + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
       float mrPhase = position.x * 2.1 + position.z * 2.7 + position.y * 1.6;
-      float mrAmp = uMrGust * (0.012 + 0.018 * smoothstep(0.5, 3.2, position.y));
+      float mrAmp = uMrGust * (0.020 + 0.032 * smoothstep(0.5, 3.2, position.y));
       transformed.x += sin(uMrTime * 2.05 + mrPhase) * mrAmp;
       transformed.z += cos(uMrTime * 1.73 + mrPhase * 1.3) * mrAmp * .65;
     `);
@@ -554,6 +554,25 @@ async function loadPlant() {
   plant.name = 'angiosperm';
   plant.position.z = 0.055;
   scene.add(plant);
+
+  // 最顶端主花的花瓣材质（侧花用 mr_petal2/3/4）——果实长大后单独淡出，避免穿模
+  plant.traverse(o => {
+    if (o.isMesh && o.material && /^mr_petal$/i.test(o.material.name || '')) window.__mainPetal = o.material;
+  });
+
+  // 柿子果皮：仿 hero 的蜡质 / 透肉感（降低粗糙度 + 微弱暖橙自发光）
+  plant.traverse(o => {
+    if (!o.isMesh || !o.material) return;
+    if (/mr_fruit/i.test(o.material.name || '')) {
+      o.material.roughness = 0.24;
+      o.material.metalness = 0;
+      if (o.material.emissive) {
+        o.material.emissive.setHex(0xff7b22);
+        o.material.emissiveIntensity = 0.12;
+      }
+      o.material.needsUpdate = true;
+    }
+  });
 
   plant.traverse(o => {
     if (o.name) {
@@ -620,6 +639,13 @@ function bioStage(b) {
 }
 
 function applyPhysiology() {
+  if (!window.__dbgT || performance.now() - window.__dbgT > 1500) {
+    window.__dbgT = performance.now();
+    const _ba = parts.Branch_A && parts.Branch_A.morphs && parts.Branch_A.morphs[0];
+    console.log('[mr] bloom', state.bio.bloom, 'branch', state.bio.branch.map(v => v.toFixed(2)).join(','),
+      'Branch_A grow infl', _ba ? _ba.infl[_ba.grow] : 'n/a');
+  }
+
   const b = state.bio, f = state.features;
   setGrow('Root', smoothstep(0, .96, b.root));
   setGrow('Stem', smoothstep(.015, .95, b.stem));
@@ -630,24 +656,34 @@ function applyPhysiology() {
   setGrow('Leaves_Top', smoothstep(.64, .96, b.leaf));
 
   for (let i = 0; i < 4; i++) {
-    setGrow('Branch_' + BRANCH_KEYS[i], smoothstep(.02, .92, b.branch[i]));
-    setGrow('BranchLeaves_' + BRANCH_KEYS[i], smoothstep(.08, .86, b.branch[i]));
+    // 开花时侧枝必须已经长到位，否则花梗还停在半空（枝未展开）
+    const bb = Math.max(b.branch[i], b.bloom > 0.02 ? 1 : 0);
+    setGrow('Branch_' + BRANCH_KEYS[i], smoothstep(.02, .92, bb));
+    setGrow('BranchLeaves_' + BRANCH_KEYS[i], smoothstep(.08, .86, bb));
   }
 
   // The blossom opens fully on bright, high-frequency material and eases
   // slightly closed when the room gets dark again.
   const bloom = smoothstep(.03, .88, b.bloom) * (.88 + .12 * clamp01(f.highSlow));
   for (const m of parts.Flower.morphs) if (m.bloom !== undefined) m.infl[m.bloom] = bloom;
+  // 顶端主花瓣随果实长大淡出（侧花保持原样）；避免主花穿进柿子
+  if (window.__mainPetal) {
+    const _mp = window.__mainPetal;
+    const _op = 1 - smoothstep(.02, .20, b.fruit);
+    _mp.transparent = true; _mp.opacity = _op; _mp.depthWrite = _op > .5;
+    _mp.needsUpdate = true;
+  }
   setGrow('Fruit', smoothstep(.02, .90, b.fruit));
 
   // flower bud appears, opens, then shrinks away behind the swelling fruit
   const fr = parts.Flower.root;
   if (fr) {
     const inK = smoothstep(.015, .11, b.bloom);
-    const outK = 1 - .80 * smoothstep(.30, .95, b.fruit);
-    const s = inK * outK;
+    // 侧花/花梗和主花同在一个 Flower 网格：outK 会按顶部原点整体缩小 → 侧花滑离枝梢显得悬空
+    // 改为花开后保持原尺寸，果实长大到一定阶段直接隐藏
+    const s = inK;
     fr.scale.setScalar(s);
-    fr.visible = s > .001;
+    fr.visible = s > .001 && b.fruit < .85;
   }
   const fruitRoot = parts.Fruit.root;
   if (fruitRoot) {
@@ -1078,6 +1114,13 @@ async function boot() {
     updateMotes(t, smoothstep(.05, .70, state.bio.bloom), dt);
     updatePollen(dt, t);
     updateLeafLife(t);
+
+    // 整株轻微摇曳（随风/音量的 gust 放大）
+    if (typeof plant !== 'undefined' && plant) {
+      const _sw = (.4 + .6 * flutter.gust.value);
+      plant.rotation.z = Math.sin(t * .82) * .008 * _sw;
+      plant.rotation.x = Math.sin(t * .63 + 1.1) * .005 * _sw;
+    }
 
     // Keep the camera mostly still; this tiny drift is breathing, not growth.
     orbit.theta += dt * 0.015;
