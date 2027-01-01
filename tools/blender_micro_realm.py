@@ -1,0 +1,641 @@
+# -*- coding: utf-8 -*-
+"""Build the angiosperm micro-realm plant with Blender shape keys.
+
+Run:
+  D:\\Blender\\blender.exe --background --factory-startup --python tools/blender_micro_realm.py
+
+Exports assets/micro-realm/angiosperm.glb (morph targets only, no animation clips)
+and keeps a .blend source next to it.
+"""
+import bpy
+import bmesh
+import math
+import os
+from mathutils import Vector
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT_DIR = os.path.join(ROOT, 'assets', 'micro-realm')
+OUT_GLB = os.path.join(OUT_DIR, 'angiosperm.glb')
+OUT_BLEND = os.path.join(OUT_DIR, 'angiosperm.blend')
+os.makedirs(OUT_DIR, exist_ok=True)
+
+TAU = math.pi * 2.0
+
+
+# -----------------------------------------------------------------------------
+# reset
+# -----------------------------------------------------------------------------
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+scene.unit_settings.system = 'METRIC'
+
+# -----------------------------------------------------------------------------
+# materials
+# -----------------------------------------------------------------------------
+def make_mat(name, color, rough=0.82, metal=0.0, double_sided=True):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    m.use_backface_culling = not double_sided
+    bsdf = m.node_tree.nodes.get('Principled BSDF')
+    if bsdf is not None:
+        try:
+            bsdf.inputs['Base Color'].default_value = (color[0], color[1], color[2], 1.0)
+        except Exception:
+            pass
+        for key, val in [('Roughness', rough), ('Metallic', metal), ('Specular IOR Level', 0.32)]:
+            if key in bsdf.inputs:
+                bsdf.inputs[key].default_value = val
+    m.diffuse_color = (color[0], color[1], color[2], 1.0)
+    return m
+
+
+M_ROOT = make_mat('mr_root', (0.74, 0.61, 0.40), 0.93)
+M_STEM = make_mat('mr_stem', (0.24, 0.40, 0.16), 0.88)
+M_LEAF_LOW = make_mat('mr_leaf_low', (0.16, 0.32, 0.10), 0.86)
+M_LEAF_MID = make_mat('mr_leaf_mid', (0.20, 0.40, 0.12), 0.82)
+M_LEAF_HIGH = make_mat('mr_leaf_high', (0.27, 0.48, 0.15), 0.80)
+M_LEAF_TOP = make_mat('mr_leaf_top', (0.34, 0.55, 0.18), 0.78)
+M_VEIN = make_mat('mr_vein', (0.56, 0.67, 0.29), 0.86)
+M_PETAL = make_mat('mr_petal', (0.93, 0.42, 0.51), 0.78)
+M_PETAL_BACK = make_mat('mr_petal_back', (0.98, 0.72, 0.72), 0.78)
+M_FLOWER_CENTER = make_mat('mr_flower_center', (0.93, 0.68, 0.16), 0.68)
+M_FRUIT = make_mat('mr_fruit', (0.79, 0.14, 0.08), 0.34)
+M_FRUIT_BLUSH = make_mat('mr_fruit_blush', (0.96, 0.37, 0.13), 0.32)
+M_SEED = make_mat('mr_seed', (0.44, 0.30, 0.16), 0.92)
+
+
+# -----------------------------------------------------------------------------
+# small geometry helpers
+# -----------------------------------------------------------------------------
+def catmull_rom(ctrl, per_seg=6):
+    pts = [Vector(p) for p in ctrl]
+    if len(pts) < 2:
+        return pts
+    out = []
+    padded = [pts[0]] + pts + [pts[-1]]
+    for i in range(1, len(padded) - 2):
+        p0, p1, p2, p3 = padded[i - 1], padded[i], padded[i + 1], padded[i + 2]
+        for k in range(per_seg):
+            t = k / per_seg
+            t2, t3 = t * t, t * t * t
+            out.append(0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3))
+    out.append(pts[-1])
+    return out
+
+
+def add_tube(verts, faces, anchors, points, radii, sides=7, anchor=None):
+    """Plain triangle-strip tube. anchors[] is the point the vertex grows out from."""
+    pts = [Vector(p) for p in points]
+    if anchor is None:
+        anchor = pts[0]
+    anchor = Vector(anchor)
+    base = len(verts)
+    n = len(pts)
+    for i, p in enumerate(pts):
+        if i == 0:
+            tan = pts[1] - pts[0]
+        elif i == n - 1:
+            tan = pts[-1] - pts[-2]
+        else:
+            tan = pts[i + 1] - pts[i - 1]
+        if tan.length < 1e-7:
+            tan = Vector((0, 0, 1))
+        tan.normalize()
+        ref = Vector((0, 1, 0)) if abs(tan.y) < 0.9 else Vector((1, 0, 0))
+        nn = tan.cross(ref)
+        if nn.length < 1e-6:
+            nn = Vector((1, 0, 0))
+        nn.normalize()
+        bb = tan.cross(nn).normalized()
+        r = radii[i] if i < len(radii) else radii[-1]
+        for k in range(sides):
+            a = TAU * k / sides
+            v = p + nn * (math.cos(a) * r) + bb * (math.sin(a) * r)
+            verts.append(v)
+            anchors.append(anchor)
+    for i in range(n - 1):
+        for k in range(sides):
+            a = base + i * sides + k
+            b = base + i * sides + (k + 1) % sides
+            c = base + (i + 1) * sides + (k + 1) % sides
+            d = base + (i + 1) * sides + k
+            faces.append((a, b, c, d))
+    # end caps: tiny centre fans (mostly hidden; makes closed tubes for normals)
+    for end, ring_i, flip in [(0, 0, False), (1, n - 1, True)]:
+        centre = pts[0] if end == 0 else pts[-1]
+        idx = len(verts)
+        verts.append(centre.copy())
+        anchors.append(anchor)
+        off = base + ring_i * sides
+        for k in range(sides):
+            a = off + k
+            b = off + (k + 1) % sides
+            faces.append((idx, b, a) if not flip else (idx, a, b))
+    return base
+
+
+def mesh_object(name, verts, faces, mats, face_mats=None, smooth=True, origin=None, do_recalc=False):
+    me = bpy.data.meshes.new(name + '_mesh')
+    me.from_pydata([tuple(v) for v in verts], [], [tuple(f) for f in faces])
+    me.update(calc_edges=True)
+    for m in mats:
+        me.materials.append(m)
+    if face_mats is not None:
+        for p, mi in zip(me.polygons, face_mats):
+            p.material_index = mi
+    if smooth:
+        for p in me.polygons:
+            p.use_smooth = True
+    if do_recalc:
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+        bm.to_mesh(me)
+        bm.free()
+        me.update()
+    ob = bpy.data.objects.new(name, me)
+    if origin is not None:
+        ob.location = Vector(origin)
+    bpy.context.collection.objects.link(ob)
+    return ob
+
+
+def add_grow_shape(ob, key_name, coords):
+    ob.shape_key_add(name='Basis')
+    sk = ob.shape_key_add(name=key_name)
+    for i, co in enumerate(coords):
+        sk.data[i].co = Vector(co)
+    sk.value = 0.0
+    return sk
+
+
+def grow_basis(verts, anchors, factor=0.045):
+    out = []
+    for v, a in zip(verts, anchors):
+        out.append(tuple(a + (v - a) * factor))
+    return out
+
+
+def uv_sphere(center=None, rx=1.0, ry=1.0, rz=1.0, nu=24, nv=14, profile=None):
+    """Lat-long sphere with clean triangle caps. Returns (verts, faces, normals-centre)."""
+    if center is None:
+        center = Vector((0, 0, 0))
+    else:
+        center = Vector(center)
+    verts = []
+    # top pole
+    top = center + Vector((0, 0, rz))
+    verts.append(top)
+    for j in range(1, nv):
+        ph = math.pi * j / nv
+        z = math.cos(ph)
+        rr = math.sin(ph)
+        for i in range(nu):
+            th = TAU * i / nu
+            x = math.cos(th) * rr * rx
+            y = math.sin(th) * rr * ry
+            zz = z * rz
+            if profile is not None:
+                sc = profile(z)
+                x *= sc
+                y *= sc
+            verts.append(center + Vector((x, y, zz)))
+    bot = center + Vector((0, 0, -rz))
+    verts.append(bot)
+    faces = []
+    n = nv - 1
+    # top cap
+    for i in range(nu):
+        faces.append((0, 1 + i, 1 + (i + 1) % nu))
+    # rings
+    for j in range(n - 1):
+        a0 = 1 + j * nu
+        a1 = 1 + (j + 1) * nu
+        for i in range(nu):
+            faces.append((a0 + i, a0 + (i + 1) % nu, a1 + (i + 1) % nu, a1 + i))
+    b = len(verts) - 1
+    last = 1 + (n - 1) * nu
+    for i in range(nu):
+        faces.append((b, last + (i + 1) % nu, last + i))
+    return verts, faces, center
+
+
+# -----------------------------------------------------------------------------
+# stem path (world/local coordinates at root; z is up in Blender)
+# -----------------------------------------------------------------------------
+stem_ctrl = [
+    (0.00, 0.00, 0.02), (0.025, 0.015, 0.33), (-0.045, 0.012, 0.68),
+    (-0.035, -0.010, 1.04), (0.055, -0.022, 1.42), (0.095, -0.010, 1.80),
+    (0.060, 0.035, 2.18), (0.005, 0.055, 2.55), (0.025, 0.030, 2.90),
+    (0.040, 0.000, 3.17),
+]
+stem_pts = catmull_rom(stem_ctrl, 7)
+stem_top = stem_pts[-1].copy()
+# radius taper along the path
+stem_r = [0.070 * (1 - 0.80 * (i / (len(stem_pts) - 1))) + 0.014 for i in range(len(stem_pts))]
+# slight swell at a couple of nodes
+for _idx, _h in [(0, 0.73), (1, 1.25), (2, 1.82), (3, 2.37)]:
+    pass
+
+
+def at_height(h):
+    """Closest stem sample to world z = h, return position and tangent."""
+    best = min(range(len(stem_pts)), key=lambda i: abs(stem_pts[i].z - h))
+    p = stem_pts[best]
+    if best == 0:
+        t = stem_pts[1] - stem_pts[0]
+    elif best == len(stem_pts) - 1:
+        t = stem_pts[-1] - stem_pts[-2]
+    else:
+        t = stem_pts[best + 1] - stem_pts[best - 1]
+    if t.length < 1e-7:
+        t = Vector((0, 0, 1))
+    return p.copy(), t.normalized()
+
+
+# -----------------------------------------------------------------------------
+# roots
+# -----------------------------------------------------------------------------
+root_v, root_f, root_a = [], [], []
+
+
+def root_tube(ctrl, r0, r1, per=5, sides=6, anchor=None):
+    pts = catmull_rom(ctrl, per)
+    radii = [r0 + (r1 - r0) * (i / (len(pts) - 1)) for i in range(len(pts))]
+    add_tube(root_v, root_f, root_a, pts, radii, sides=sides, anchor=anchor if anchor is not None else pts[0])
+
+
+# taproot: gently wanders down the section
+root_tube([(0.0, 0.0, -0.02), (0.03, 0.02, -0.28), (-0.03, 0.035, -0.62),
+           (0.03, 0.02, -1.02), (-0.02, 0.025, -1.46), (0.06, 0.01, -1.92),
+           (0.00, 0.02, -2.38), (-0.05, 0.015, -2.68)], 0.072, 0.014, per=5, sides=7)
+
+# main lateral roots (anchored at their junction for shape-key growth)
+root_tube([(0.0, 0.02, -0.28), (0.35, 0.02, -0.40), (0.75, 0.01, -0.56), (1.12, 0.0, -0.80)], 0.050, 0.014, per=5)
+root_tube([(0.0, 0.02, -0.42), (-0.35, 0.01, -0.58), (-0.78, -0.01, -0.72), (-1.20, 0.01, -0.86)], 0.045, 0.013, per=5)
+root_tube([(0.03, 0.03, -0.84), (0.38, 0.01, -1.00), (0.73, 0.0, -1.20), (0.98, 0.0, -1.48)], 0.040, 0.010, per=5)
+root_tube([(-0.02, 0.02, -1.02), (-0.34, 0.01, -1.18), (-0.70, 0.0, -1.42), (-0.94, 0.01, -1.66)], 0.033, 0.008, per=5)
+root_tube([(0.03, 0.02, -1.48), (0.30, 0.01, -1.63), (0.52, 0.0, -1.90), (0.57, 0.0, -2.12)], 0.024, 0.007, per=5)
+root_tube([(-0.01, 0.025, -1.55), (-0.26, 0.01, -1.72), (-0.42, 0.0, -1.98)], 0.022, 0.006, per=5)
+
+# secondary rootlets
+root_tube([(0.36, 0.02, -0.41), (0.48, 0.02, -0.63), (0.53, 0.01, -0.86)], 0.020, 0.006, per=4)
+root_tube([(0.77, 0.01, -0.58), (0.87, 0.01, -0.76), (0.84, 0.0, -0.96)], 0.015, 0.004, per=4)
+root_tube([(-0.42, 0.01, -0.61), (-0.52, 0.01, -0.84), (-0.50, 0.0, -1.04)], 0.017, 0.005, per=4)
+root_tube([(-0.72, 0.0, -0.73), (-0.82, 0.0, -0.94), (-0.81, 0.01, -1.15)], 0.015, 0.004, per=4)
+root_tube([(0.40, 0.01, -1.02), (0.57, 0.01, -1.12), (0.79, 0.0, -1.15)], 0.015, 0.004, per=4)
+root_tube([(0.68, 0.0, -1.17), (0.86, 0.0, -1.16), (0.94, 0.0, -1.30)], 0.012, 0.004, per=4)
+root_tube([(-0.36, 0.01, -1.21), (-0.55, 0.0, -1.25), (-0.62, 0.0, -1.40)], 0.013, 0.004, per=4)
+root_tube([(-0.68, 0.0, -1.42), (-0.83, 0.0, -1.42), (-0.91, 0.01, -1.57)], 0.012, 0.004, per=4)
+root_tube([(0.25, 0.01, -1.58), (0.36, 0.01, -1.80), (0.33, 0.0, -1.96)], 0.009, 0.003, per=4)
+root_tube([(-0.25, 0.01, -1.72), (-0.35, 0.0, -1.93), (-0.33, 0.0, -2.11)], 0.009, 0.003, per=4)
+root_tube([(0.51, 0.0, -1.90), (0.65, 0.0, -2.02), (0.74, 0.0, -2.04)], 0.008, 0.003, per=4)
+root_tube([(-0.04, 0.02, -2.48), (-0.22, 0.01, -2.61), (-0.33, 0.0, -2.58)], 0.008, 0.003, per=4)
+
+root_basis = grow_basis(root_v, root_a, 0.035)
+ob_root = mesh_object('Root', root_basis, root_f, [M_ROOT], smooth=True, do_recalc=True)
+add_grow_shape(ob_root, 'Grow', root_v)
+ob_root['mr_part'] = 'roots'
+
+# -----------------------------------------------------------------------------
+# stem
+# -----------------------------------------------------------------------------
+stem_v, stem_f, stem_a = [], [], []
+add_tube(stem_v, stem_f, stem_a, stem_pts, stem_r, sides=9, anchor=stem_pts[0])
+stem_basis = grow_basis(stem_v, stem_a, 0.045)
+ob_stem = mesh_object('Stem', stem_basis, stem_f, [M_STEM], smooth=True, do_recalc=True)
+add_grow_shape(ob_stem, 'Grow', stem_v)
+ob_stem['mr_part'] = 'stem'
+
+
+# -----------------------------------------------------------------------------
+# leaf mesh builder
+# -----------------------------------------------------------------------------
+def add_leaf(verts, faces, anchors, face_mats, anchor, angle, length, half_w,
+             lift=0.24, droop=0.10, cup=0.04, n_s=6, roundness=0.82, y_bias=0.0):
+    """Ovate blade built from a 5-wide grid. Adds quads; returns vertex base offset."""
+    base = len(verts)
+    # outward vector (x/y ground plane) + a slight upward lift
+    ca, sa = math.cos(angle), math.sin(angle)
+    vr = Vector((ca, sa, 0.0))
+    vc = Vector((-sa, ca, 0.0))
+    up = Vector((0.0, 0.0, 1.0))
+    # u columns: very edge, edge, centre, edge, very edge
+    us = [-1.0, -0.48, 0.0, 0.48, 1.0]
+    for i in range(n_s + 1):
+        s = i / n_s
+        wshape = (math.sin(math.pi * s) ** roundness) * (1.0 - 0.16 * s)
+        z_curve = 0.02 + lift * s - droop * s * s + cup * math.sin(math.pi * s)
+        for u in us:
+            p = anchor + vr * (length * s) + vc * (u * half_w * wshape) + up * z_curve
+            p.z += cup * (1.0 - u * u) * math.sin(math.pi * s)
+            verts.append(p)
+            anchors.append(anchor.copy())
+    for i in range(n_s):
+        row0 = base + i * len(us)
+        row1 = base + (i + 1) * len(us)
+        for j in range(len(us) - 1):
+            a = row0 + j
+            b = row0 + j + 1
+            c = row1 + j + 1
+            d = row1 + j
+            faces.append((a, b, c, d))
+            # central two strips get the lighter vein material
+            face_mats.append(1 if j in (1, 2) else 0)
+    return base
+
+
+def build_leaf_group(name, nodes, mat, seed=0.0):
+    verts, faces, anchors, fm = [], [], [], []
+    for k, (h, ang, length, half_w, lift, droop, roundness) in enumerate(nodes):
+        anchor, tan = at_height(h)
+        anchor = anchor + Vector((0.0, 0.0, 0.0))
+        # pull the leaf base a hair out from the stem centre line
+        anchor += Vector((math.cos(ang), math.sin(ang), 0.0)) * 0.018
+        add_leaf(verts, faces, anchors, fm, anchor, ang, length, half_w,
+                 lift=lift, droop=droop, cup=0.035, n_s=6, roundness=roundness)
+    leaf_basis = grow_basis(verts, anchors, 0.055)
+    ob = mesh_object(name, leaf_basis, faces, [mat, M_VEIN], face_mats=fm, smooth=True)
+    add_grow_shape(ob, 'Grow', verts)
+    ob['mr_part'] = 'leaves'
+    return ob
+
+
+# we place leaves around the stem using a golden-ish outward azimuth pattern
+leaf_groups = [
+    ('Leaves_Cotyl', 0.20, [
+        (0.225, 1.12, 0.25, 0.175, 0.18, 0.06, 0.60),
+        (0.260, 4.26, 0.25, 0.175, 0.18, 0.06, 0.60),
+    ], M_LEAF_LOW),
+    ('Leaves_Low', 0.35, [
+        (0.58, 0.40, 0.56, 0.295, 0.25, 0.13, 0.82),
+        (0.82, 2.92, 0.53, 0.285, 0.27, 0.12, 0.82),
+        (1.02, 5.08, 0.49, 0.265, 0.29, 0.12, 0.82),
+    ], M_LEAF_LOW),
+    ('Leaves_Mid', 0.47, [
+        (1.24, 1.65, 0.60, 0.310, 0.28, 0.13, 0.84),
+        (1.46, 4.20, 0.56, 0.295, 0.30, 0.13, 0.84),
+        (1.68, 0.15, 0.52, 0.275, 0.30, 0.12, 0.84),
+    ], M_LEAF_MID),
+    ('Leaves_High', 0.58, [
+        (1.94, 2.30, 0.51, 0.275, 0.31, 0.12, 0.86),
+        (2.18, 5.36, 0.45, 0.250, 0.33, 0.11, 0.86),
+        (2.43, 1.05, 0.42, 0.235, 0.31, 0.11, 0.86),
+    ], M_LEAF_HIGH),
+    ('Leaves_Top', 0.66, [
+        (2.70, 3.22, 0.37, 0.215, 0.34, 0.10, 0.88),
+        (2.90, 0.88, 0.32, 0.195, 0.33, 0.10, 0.88),
+        (3.04, 4.75, 0.26, 0.165, 0.31, 0.09, 0.90),
+        (3.12, 2.02, 0.22, 0.150, 0.28, 0.08, 0.90),
+    ], M_LEAF_TOP),
+]
+for gname, ggrow, nodes, gmat in leaf_groups:
+    ob = build_leaf_group(gname, nodes, gmat, 0.0)
+    ob['mr_stage'] = ggrow
+
+# -----------------------------------------------------------------------------
+# four secondary stem branches, each with two small leaves
+# -----------------------------------------------------------------------------
+branch_defs = [
+    # key, stem height, outward azimuth, length, base radius, leaf material
+    ('A', 0.84, 3.86, 0.64, 0.038, M_LEAF_MID),
+    ('B', 1.30, 0.98, 0.82, 0.042, M_LEAF_HIGH),
+    ('C', 1.78, 4.90, 0.70, 0.036, M_LEAF_HIGH),
+    ('D', 2.22, 2.60, 0.54, 0.031, M_LEAF_HIGH),
+]
+for key, h, ang, length, r0, leafmat in branch_defs:
+    node, _tan = at_height(h)
+    d = Vector((math.cos(ang), math.sin(ang), 0.0))
+    ctrl = [
+        node + d * 0.018,
+        node + d * (length * 0.30) + Vector((0.0, 0.0, length * 0.10)),
+        node + d * (length * 0.63) + Vector((0.0, 0.0, length * 0.25)),
+        node + d * (length * 0.94) + Vector((0.0, 0.0, length * 0.43)),
+    ]
+    pts = catmull_rom(ctrl, 6)
+    radii = [r0 * (1.0 - 0.80 * (i / (len(pts) - 1))) + 0.005 for i in range(len(pts))]
+    bv, bf, ba = [], [], []
+    add_tube(bv, bf, ba, pts, radii, sides=6, anchor=pts[0])
+    bbasis = grow_basis(bv, ba, 0.045)
+    bname = 'Branch_' + key
+    ob = mesh_object(bname, bbasis, bf, [M_STEM], smooth=True, do_recalc=True)
+    add_grow_shape(ob, 'Grow', bv)
+    ob['mr_part'] = 'branch'
+
+    # two small leaves along the branch (anchored to the branch path)
+    lv, lf, la, lfm = [], [], [], []
+    for j, frac in enumerate((.38, .74)):
+        idx = int(round(frac * (len(pts) - 1)))
+        anchor = pts[idx].copy() + d * 0.012
+        aLeaf = ang + (0.58 if j == 0 else -0.62)
+        llen = (0.30 if j == 0 else 0.27) * (length / 0.56) ** .42
+        lhw = (0.152 if j == 0 else 0.132) * (length / 0.56) ** .35
+        add_leaf(lv, lf, la, lfm, anchor, aLeaf, llen, lhw,
+                 lift=0.24, droop=0.07, cup=0.023, n_s=5, roundness=0.80)
+    lbasis = grow_basis(lv, la, 0.055)
+    lo = mesh_object('BranchLeaves_' + key, lbasis, lf, [leafmat, M_VEIN], face_mats=lfm, smooth=True)
+    add_grow_shape(lo, 'Grow', lv)
+    lo['mr_part'] = 'branch-leaf'
+
+# -----------------------------------------------------------------------------
+# seed (not morph-driven: the page scales it out after germination)
+# -----------------------------------------------------------------------------
+sv, sf, _ = uv_sphere((0.0, 0.0, 0.055), 0.135, 0.105, 0.070, nu=16, nv=8)
+# 稍微拉成一颗稍微扁斜的种子
+for i, v in enumerate(sv):
+    sv[i] = (v.x * 1.15 + 0.02, v.y * 0.86 - 0.02, v.z + 0.016 * math.sin(v.x * 14.0))
+ob_seed = mesh_object('Seed', sv, sf, [M_SEED], smooth=True, do_recalc=True)
+ob_seed['mr_part'] = 'seed'
+
+# -----------------------------------------------------------------------------
+# flower: closed bud (Basis) -> open bloom (Shape key 'Bloom')
+# local origin at flower centre; object is located at the stem tip in the page
+# -----------------------------------------------------------------------------
+FLOWER_LOC = stem_top + Vector((0.0, 0.0, 0.045))
+fv, ff, fa, fm = [], [], [], []
+
+
+def add_petal(verts, faces, face_mats, angle, open_state):
+    base = len(verts)
+    ns = 7
+    us = [-1.0, -0.55, 0.0, 0.55, 1.0]
+    L = 0.56
+    for i in range(ns + 1):
+        s = i / ns
+        for u in us:
+            if open_state:
+                # open, star-like five-petal bloom
+                w = (math.sin(math.pi * s) ** 0.58) * (1.0 - 0.18 * s)
+                wid = 0.365 * w
+                radial = 0.035 + L * s
+                th = angle + u * 0.065 * s
+                z = 0.08 + 0.20 * s - 0.18 * s * s + 0.095 * (1.0 - u * u) * math.sin(math.pi * s)
+                # slightly recurved tips: lift the centre crease a touch
+                z += 0.028 * (1.0 - abs(u)) * s
+            else:
+                # closed furled bud: petals wrap around the centre and meet on top
+                wshape = math.sin(math.pi * (0.06 + 0.87 * s))
+                wid = 0.57
+                th = angle + u * wid * (1.0 - 0.45 * s)
+                radial = 0.055 + 0.155 * wshape + 0.025 * (1.0 - s)
+                z = 0.015 + 0.535 * s + 0.045 * math.sin(math.pi * s)
+            r = radial
+            verts.append(Vector((math.cos(th) * r, math.sin(th) * r, z)))
+            # local radial basis for closed state is implicit; anchors not used for this mesh
+    for i in range(ns):
+        row0 = base + i * len(us)
+        row1 = base + (i + 1) * len(us)
+        for j in range(len(us) - 1):
+            a = row0 + j
+            b = row0 + j + 1
+            c = row1 + j + 1
+            d = row1 + j
+            faces.append((a, b, c, d))
+            face_mats.append(0)
+
+
+# 5 open petals, then their closed-bud positions are generated separately into fv_closed
+for k in range(5):
+    ang = TAU * k / 5.0 + 0.18
+    add_petal(fv, ff, fm, ang, True)
+closed_v = []
+for k in range(5):
+    ang = TAU * k / 5.0 + 0.18
+    # use the same add_petal builder in a temporary list to get matching topology/order
+    tmp_v, tmp_f, tmp_m = [], [], []
+    add_petal(tmp_v, tmp_f, tmp_m, ang, False)
+    closed_v.extend(tmp_v)
+# sanity: closed_v has the same length as fv; if not, fall back to open positions
+if len(closed_v) != len(fv):
+    closed_v = [v.copy() for v in fv]
+
+# flower centre: low yellow dome (same in both states)
+center_v, center_f, _ = uv_sphere((0.0, 0.0, 0.115), 0.115, 0.115, 0.072, nu=18, nv=8)
+cbase = len(fv)
+fv.extend(center_v)
+ff.extend([tuple(i + cbase for i in f) for f in center_f])
+fm.extend([1] * len(center_f))
+closed_v.extend(center_v)
+
+# small green sepals around the base
+for k in range(5):
+    ang = TAU * k / 5.0 + 0.5
+    r0, r1 = 0.055, 0.18
+    a0 = ang - 0.36
+    a1 = ang + 0.36
+    base_i = len(fv)
+    p0 = Vector((math.cos(a0) * r0, math.sin(a0) * r0, 0.04))
+    p1 = Vector((math.cos(a1) * r0, math.sin(a1) * r0, 0.04))
+    p2 = Vector((math.cos(ang) * r1, math.sin(ang) * r1, 0.08))
+    fv.extend([p0, p1, p2])
+    ff.append((base_i, base_i + 1, base_i + 2))
+    fm.append(2)
+    closed_v.extend([p0, p1, p2])
+
+ob_flower = mesh_object('Flower', closed_v, ff, [M_PETAL, M_FLOWER_CENTER, M_LEAF_HIGH], face_mats=fm,
+                       smooth=True, origin=FLOWER_LOC)
+ob_flower.shape_key_add(name='Basis')
+sk_bloom = ob_flower.shape_key_add(name='Bloom')
+for i, co in enumerate(fv):
+    sk_bloom.data[i].co = Vector(co)
+sk_bloom.value = 0.0
+ob_flower['mr_part'] = 'flower'
+ob_flower['mr_petal_mat'] = M_PETAL.name
+
+# -----------------------------------------------------------------------------
+# fruit: small glossy berry that grows out of the flower centre
+# -----------------------------------------------------------------------------
+fruit_v, fruit_f, fc = uv_sphere((0.0, 0.0, 0.235), 0.275, 0.265, 0.300, nu=24, nv=14,
+                                 profile=lambda z: 1.0 - 0.10 * max(0.0, z) + 0.035 * max(0.0, -z))
+fruit_fm = [0] * len(fruit_f)
+for idx, f in enumerate(fruit_f):
+    cz = sum(fruit_v[i].z for i in f) / len(f)
+    if cz > 0.30:
+        fruit_fm[idx] = 1
+# little calyx star sitting at the fruit top (green, material slot 2)
+for k in range(5):
+    ang = TAU * k / 5.0
+    base_i = len(fruit_v)
+    p0 = Vector((math.cos(ang - 0.28) * 0.07, math.sin(ang - 0.28) * 0.07, 0.535))
+    p1 = Vector((math.cos(ang + 0.28) * 0.07, math.sin(ang + 0.28) * 0.07, 0.535))
+    p2 = Vector((math.cos(ang) * 0.19, math.sin(ang) * 0.19, 0.565))
+    fruit_v.extend([p0, p1, p2])
+    fruit_f.append((base_i, base_i + 1, base_i + 2))
+    fruit_fm.append(2)
+
+# Basis: tiny berry at the flower centre; Grow target: the full fruit
+fruit_center_local = Vector((0.0, 0.0, 0.235))
+fruit_base = []
+for v in fruit_v:
+    fruit_base.append(fruit_center_local + (v - fruit_center_local) * 0.025)
+ob_fruit = mesh_object('Fruit', fruit_base, fruit_f, [M_FRUIT, M_FRUIT_BLUSH, M_LEAF_HIGH], face_mats=fruit_fm,
+                       smooth=True, origin=FLOWER_LOC + Vector((0.0, 0.0, 0.16)), do_recalc=False)
+ob_fruit.shape_key_add(name='Basis')
+sk_fruit = ob_fruit.shape_key_add(name='Grow')
+for i, co in enumerate(fruit_v):
+    sk_fruit.data[i].co = Vector(co)
+sk_fruit.value = 0.0
+ob_fruit['mr_part'] = 'fruit'
+
+
+# -----------------------------------------------------------------------------
+# scene metadata + export
+# -----------------------------------------------------------------------------
+scene['micro_realm'] = 'angiosperm'
+labels = {
+    'Root': 'taproot + lateral roots',
+    'Stem': 'herbaceous stem',
+    'Leaves_Cotyl': 'cotyledons',
+    'Leaves_Low': 'lower true leaves',
+    'Leaves_Mid': 'middle leaves',
+    'Leaves_High': 'upper leaves',
+    'Leaves_Top': 'bract leaves',
+    'Flower': 'five-petal bloom -> fruit',
+    'Fruit': 'berry',
+    'Seed': 'seed coat',
+    'Branch_A': 'secondary stem branch A', 'Branch_B': 'secondary stem branch B',
+    'Branch_C': 'secondary stem branch C', 'Branch_D': 'secondary stem branch D',
+    'BranchLeaves_A': 'branch leaves A', 'BranchLeaves_B': 'branch leaves B',
+    'BranchLeaves_C': 'branch leaves C', 'BranchLeaves_D': 'branch leaves D',
+}
+for name, lab in labels.items():
+    ob = bpy.data.objects.get(name)
+    if ob:
+        ob['mr_label'] = lab
+
+# select only our meshes
+for ob in list(bpy.data.objects):
+    ob.select_set(False)
+for ob in bpy.data.objects:
+    if ob.type == 'MESH':
+        ob.select_set(True)
+        if bpy.context.view_layer.objects.active is None:
+            bpy.context.view_layer.objects.active = ob
+if bpy.context.view_layer.objects.active is None:
+    for ob in bpy.data.objects:
+        if ob.type == 'MESH':
+            bpy.context.view_layer.objects.active = ob
+            break
+
+try:
+    bpy.ops.wm.save_as_mainfile(filepath=OUT_BLEND)
+except Exception as e:
+    print('BLEND SAVE WARN', e)
+
+kwargs = dict(
+    filepath=OUT_GLB, export_format='GLB', use_selection=True,
+    export_apply=False, export_yup=True, export_animations=False,
+    export_morph=True, export_morph_normal=True, export_morph_tangent=False,
+    export_materials='EXPORT', export_cameras=False, export_lights=False,
+)
+try:
+    bpy.ops.export_scene.gltf(**kwargs)
+except TypeError as e:
+    print('GLTF OPTION WARN', e)
+    # drop options that may not exist in this Blender build
+    for key in ('export_morph', 'export_morph_normal', 'export_morph_tangent'):
+        kwargs.pop(key, None)
+    bpy.ops.export_scene.gltf(**kwargs)
+
+print('EXPORTED', OUT_GLB)
+print('OBJECTS', [(o.name, len(o.data.vertices) if o.type == 'MESH' else 0, [k.name for k in o.data.shape_keys.key_blocks] if o.type == 'MESH' and o.data.shape_keys else []) for o in bpy.data.objects if o.type == 'MESH'])
