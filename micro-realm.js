@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { applySoilStrata } from './micro-soil-strata.js';
 
 /* ========================================================================== *
  * 微观秘境 / MICRO REALM
@@ -263,6 +264,8 @@ async function buildSoilTile() {
     map: soilDiff, bumpMap: soilDisp, bumpScale: 0.095,
     roughness: 0.93, metalness: 0.0, color: 0xfbf1dc,
   });
+  applySoilStrata(soilSideMat);
+  applySoilStrata(cutMat);
 
   const g = new THREE.Group();
   g.name = 'soilTile';
@@ -290,20 +293,17 @@ async function buildSoilTile() {
   edges.renderOrder = 2;
   g.add(edges);
 
-  // hairline strata on the cut face
-  const strataPts = [], tickPts = [];
+  // measurement ticks on the cut face; the horizon seams themselves are
+  // drawn by the soil-strata material patch so they can follow the texture.
+  const tickPts = [];
   const zCut = 0.006;
-  const strata = [-0.88, -1.48, -2.20, -2.80];
-  for (const y of strata) strataPts.push(new THREE.Vector3(-TILE / 2 + .02, y, zCut), new THREE.Vector3(TILE / 2 - .02, y, zCut));
   for (let i = 0; i <= 10; i++) {
     const y = -0.42 - i * .29;
     tickPts.push(new THREE.Vector3(-TILE / 2 + .04, y, zCut), new THREE.Vector3(-TILE / 2 + (i % 2 ? .25 : .38), y, zCut));
   }
-  const stratum = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(strataPts),
-    new THREE.LineBasicMaterial({ color: 0xf1deb8, transparent: true, opacity: 0.10, depthWrite: false }));
   const ticks = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(tickPts),
     new THREE.LineBasicMaterial({ color: 0xf1deb8, transparent: true, opacity: 0.34, depthWrite: false }));
-  g.add(stratum, ticks);
+  g.add(ticks);
 
   // thin display posts that hold the cantilevered white-cut tile
   const brass = new THREE.MeshStandardMaterial({ color: 0x988563, metalness: 0.55, roughness: 0.46 });

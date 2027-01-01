@@ -205,12 +205,12 @@ h1 em { color: var(--accent); font-style: normal; transition: color .6s; }
   pointer-events: auto;
 }
 .audio-head { display: flex; justify-content: space-between; align-items: center; }
-.audio-title { font-family: var(--serif); font-size: 15px; letter-spacing: .08em; }
+.audio-title { font-family: var(--serif); font-size: 17px; letter-spacing: .08em; }
 .mode-chip {
   padding: 2px 6px;
   border: 1px solid var(--line);
   color: var(--accent);
-  font-size: 8px;
+  font-size: 10px;
   letter-spacing: .16em;
 }
 .level-bars {
@@ -233,7 +233,7 @@ h1 em { color: var(--accent); font-style: normal; transition: color .6s; }
   justify-content: space-between;
   gap: 10px;
   color: var(--dim);
-  font-size: 9px;
+  font-size: 10px;
   line-height: 1.6;
 }
 .audio-meta b { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -260,7 +260,7 @@ h1 em { color: var(--accent); font-style: normal; transition: color .6s; }
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 7px 10px;
   border: 1px solid rgba(233, 232, 205, .12);
   border-radius: 20px;
   background: rgba(6, 13, 9, .55);
@@ -288,7 +288,7 @@ h1 em { color: var(--accent); font-style: normal; transition: color .6s; }
   gap: 16px;
   margin-bottom: 10px;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 10px;
   letter-spacing: .17em;
 }
 .rail-title { color: var(--dim); }
