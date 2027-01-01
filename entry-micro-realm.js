@@ -3,6 +3,7 @@
    小场景单独建 WebGLRenderer，只有当前展示时才由 entry-records.js 逐帧绘制。 */
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { applySoilStrata } from './micro-soil-strata.js';
 
 const TAU = Math.PI * 2;
 const TILE = 8.0;
@@ -71,6 +72,8 @@ function buildTile(scene, renderer, soilDiff, soilDisp, topMaps) {
     map: soilDiff, bumpMap: soilDisp, bumpScale: 0.095,
     roughness: 0.93, metalness: 0.0, color: 0xfbf1dc,
   });
+  applySoilStrata(soilSideMat);
+  applySoilStrata(cutMat);
 
   const g = new T.Group();
   g.name = 'microRealmTile';
