@@ -669,8 +669,15 @@ ob_flower['mr_part'] = 'flower'
 ob_flower['mr_petal_mat'] = M_PETAL.name
 
 # -----------------------------------------------------------------------------
-# fruit: small glossy berry that grows out of the flower centre
+# fruit: persimmon that sets on a side-branch flower instead of the main apex
 # -----------------------------------------------------------------------------
+# Branch B is the outward-reaching mid-height side branch (h=1.30).
+# Its flower sits 0.06 above the tip; keep the same 0.02 stem offset the old
+# apex fruit used relative to the main flower.
+FRUIT_BRANCH_KEY = 'B'
+FRUIT_TIP = next(bt[2] for bt in _BRANCH_TIPS if bt[0] == FRUIT_BRANCH_KEY)
+FRUIT_LOC = FRUIT_TIP + Vector((0.0, 0.0, 0.06 + 0.02))
+
 fruit_v, fruit_f, fc = uv_sphere((0.0, 0.0, 0.235), 0.275, 0.265, 0.300, nu=24, nv=14,
                                  profile=lambda z: 1.0 - 0.10 * max(0.0, z) + 0.035 * max(0.0, -z))
 fruit_fm = [0] * len(fruit_f)
@@ -750,7 +757,8 @@ fruit_base = []
 for v in fruit_v:
     fruit_base.append(fruit_center_local + (v - fruit_center_local) * 0.025)
 ob_fruit = mesh_object('Fruit', fruit_base, fruit_f, [M_FRUIT, M_FRUIT_BLUSH, M_LEAF_HIGH, M_STEM, M_CALYX], face_mats=fruit_fm,
-                       smooth=True, origin=FLOWER_LOC + Vector((0.0, 0.0, 0.02)), do_recalc=False)
+                       smooth=True, origin=FRUIT_LOC, do_recalc=False)
+ob_fruit['mr_attach'] = 'Branch_' + FRUIT_BRANCH_KEY
 ob_fruit.shape_key_add(name='Basis')
 sk_fruit = ob_fruit.shape_key_add(name='Grow')
 for i, co in enumerate(fruit_v):

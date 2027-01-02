@@ -555,9 +555,10 @@ async function loadPlant() {
   plant.position.z = 0.055;
   scene.add(plant);
 
-  // 最顶端主花的花瓣材质（侧花用 mr_petal2/3/4）——果实长大后单独淡出，避免穿模
+  // 枝 B 的侧花花瓣材质（mr_petal2）：果实接管这个花位时让侧花瓣淡出。
+  // 顶部主花和其余侧花保持开放，不再为主干顶端的果实让位。
   plant.traverse(o => {
-    if (o.isMesh && o.material && /^mr_petal$/i.test(o.material.name || '')) window.__mainPetal = o.material;
+    if (o.isMesh && o.material && /^mr_petal2$/i.test(o.material.name || '')) window.__fruitPetal = o.material;
   });
 
   // 柿子果皮：仿 hero 的蜡质 / 透肉感（降低粗糙度 + 微弱暖橙自发光）
@@ -666,12 +667,12 @@ function applyPhysiology() {
   // slightly closed when the room gets dark again.
   const bloom = smoothstep(.03, .88, b.bloom) * (.88 + .12 * clamp01(f.highSlow));
   for (const m of parts.Flower.morphs) if (m.bloom !== undefined) m.infl[m.bloom] = bloom;
-  // 顶端主花瓣随果实长大淡出（侧花保持原样）；避免主花穿进柿子
-  if (window.__mainPetal) {
-    const _mp = window.__mainPetal;
+  // 果实从枝 B 的侧花位置长出：只让这朵侧花的花瓣淡出，主花和其它侧花保留。
+  if (window.__fruitPetal) {
+    const _fp = window.__fruitPetal;
     const _op = 1 - smoothstep(.02, .20, b.fruit);
-    _mp.transparent = true; _mp.opacity = _op; _mp.depthWrite = _op > .5;
-    _mp.needsUpdate = true;
+    _fp.transparent = true; _fp.opacity = _op; _fp.depthWrite = _op > .5;
+    _fp.needsUpdate = true;
   }
   setGrow('Fruit', smoothstep(.02, .90, b.fruit));
 
