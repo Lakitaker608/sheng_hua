@@ -278,6 +278,7 @@ async function buildSoilTile() {
   slab.castShadow = true;
   slab.receiveShadow = true;
   g.add(slab);
+  g.userData.topMesh = slab;
 
   // cutaway lower block: only the rear part remains; the front is sliced open
   const blockGeo = new THREE.BoxGeometry(TILE, SOIL_H, BLOCK_DEPTH);
@@ -626,6 +627,396 @@ async function loadPlant() {
   return plant;
 }
 
+/* ========================================================================== *
+ * ground dressing: fallen leaves, stones, mushrooms, grass and moss
+ * Built only after the soil tile exists; every footprint is a circle on the
+ * top face, so unlike the old timed placement a slow texture load can never
+ * leave the ground half-populated. The full yellow surface is sampled, not a
+ * small ellipse around the plant, and every category shares one occupancy
+ * list to keep their footprints disjoint.
+ * ========================================================================== */
+function buildGroundDetails(plant) {
+  const topMesh = soilTile && soilTile.userData.topMesh;
+  if (!topMesh) { console.warn('[ground details] soil top is not ready'); return; }
+  topMesh.updateMatrixWorld(true);
+
+  // Deterministic dressing keeps the layout stable across reloads and lets
+  // the geometry audit below reproduce exactly the same packing every time.
+  let seed = 0x5eedc0de;
+  const rnd = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = arr => arr[Math.floor(rnd() * arr.length)];
+
+  const litter = new THREE.Group();
+  litter.name = 'fallenLeaves';
+  const details = new THREE.Group();
+  details.name = 'groundDetails';
+  const stonesGroup = new THREE.Group();
+  stonesGroup.name = 'groundStones';
+  const fungiGroup = new THREE.Group();
+  fungiGroup.name = 'groundMushrooms';
+  const grassGroup = new THREE.Group();
+  grassGroup.name = 'groundGrassTufts';
+  const mossGroup = new THREE.Group();
+  mossGroup.name = 'groundMoss';
+  details.add(stonesGroup, fungiGroup, grassGroup, mossGroup);
+
+  // Read the colour that the top material actually shows. Sampling the
+  // repeated texture (not raw BoxGeometry UVs) keeps placement on the yellow
+  // earth and off the green flecks across the whole 8 x 4.2 m top.
+  const topMap = topMesh.material[2].map;
+  const S = 512;
+  const sampleCanvas = document.createElement('canvas');
+  sampleCanvas.width = sampleCanvas.height = S;
+  const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+  sampleCtx.drawImage(topMap.image, 0, 0, S, S);
+  const texels = sampleCtx.getImageData(0, 0, S, S).data;
+  const yellow = new Uint8Array(S * S);
+  let yellowCount = 0;
+  for (let i = 0; i < S * S; i++) {
+    const k = i * 4;
+    if (texels[k] > texels[k + 1] && texels[k + 1] > texels[k + 2] && texels[k] - texels[k + 2] > 25) {
+      yellow[i] = 1;
+      yellowCount++;
+    }
+  }
+
+  const ray = new THREE.Raycaster();
+  const rayFrom = new THREE.Vector3();
+  const rayDown = new THREE.Vector3(0, -1, 0);
+  function groundPoint(x, z) {
+    rayFrom.set(x, 6, z);
+    ray.set(rayFrom, rayDown);
+    const hits = ray.intersectObject(topMesh, false);
+    for (const h of hits) {
+      if (!h.uv || !h.face) continue;
+      const normal = h.face.normal.clone().transformDirection(topMesh.matrixWorld);
+      if (normal.y < .93) continue;
+      const u = h.uv.x * topMap.repeat.x + topMap.offset.x;
+      const v = h.uv.y * topMap.repeat.y + topMap.offset.y;
+      const uu = ((u % 1) + 1) % 1;
+      const vv = ((v % 1) + 1) % 1;
+      const ix = Math.min(S - 1, Math.floor(uu * S));
+      const iy = Math.min(S - 1, Math.floor((1 - vv) * S));
+      if (!yellow[iy * S + ix]) continue;
+      return h.point;
+    }
+    return null;
+  }
+
+  // One shared occupancy list for leaves, stones, mushrooms, grass and moss.
+  // `radius` is a conservative world-space footprint; `ITEM_GAP` leaves a
+  // visible sliver of earth between neighbours instead of touching edges.
+  const placed = [];
+  const ITEM_GAP = .012;
+  const EDGE = .055;
+  const PLANT_CLEAR = .16;
+  const X0 = -TILE / 2, X1 = TILE / 2;
+  const Z0 = -BLOCK_DEPTH, Z1 = SLAB_FRONT;
+  const PLANT_Z = .055;
+
+  function clearance(x, z, r) {
+    let gap = Math.min(
+      x - r - (X0 + EDGE), (X1 - EDGE) - x - r,
+      z - r - (Z0 + EDGE), (Z1 - EDGE) - z - r
+    );
+    gap = Math.min(gap, Math.hypot(x, z - PLANT_Z) - r - PLANT_CLEAR);
+    for (const it of placed) {
+      gap = Math.min(gap, Math.hypot(x - it.x, z - it.z) - r - it.radius - ITEM_GAP);
+    }
+    return gap;
+  }
+
+  // Best-candidate sprinkling: draw several legal spots on the whole surface
+  // and keep the one with the largest free margin. It produces an even,
+  // blue-noise-like scatter instead of clumping beside the plant.
+  function placeItem(kind, radius, tries = 28) {
+    let best = null, bestGap = -Infinity;
+    const xa = X0 + EDGE + radius, xb = X1 - EDGE - radius;
+    const za = Z0 + EDGE + radius, zb = Z1 - EDGE - radius;
+    if (xb <= xa || zb <= za) return null;
+    for (let i = 0; i < tries; i++) {
+      const x = xa + rnd() * (xb - xa);
+      const z = za + rnd() * (zb - za);
+      const gap = clearance(x, z, radius);
+      if (gap < 0) continue;
+      const hit = groundPoint(x, z);
+      if (!hit) continue;
+      if (gap > bestGap) {
+        bestGap = gap;
+        best = { kind, radius, x, z, y: hit.y, gap };
+      }
+    }
+    if (!best) return null;
+    placed.push(best);
+    return best;
+  }
+
+  // ---- fallen leaves: an autumn palette and a larger, surface-wide drift ----
+  const leafShape = new THREE.Shape();
+  leafShape.moveTo(0, 0);
+  leafShape.quadraticCurveTo(.05, .105, .22, 0);
+  leafShape.quadraticCurveTo(.05, -.105, 0, 0);
+  const leafGeo = new THREE.ShapeGeometry(leafShape, 9);
+  leafGeo.rotateX(-Math.PI / 2);
+  const leafMats = [0x6f4022, 0x844a25, 0x995b2c, 0x79632d, 0x5e5428, 0xa66b36, 0x75422c]
+    .map(hex => new THREE.MeshStandardMaterial({ color: hex, roughness: .92, side: THREE.DoubleSide }));
+  const LEAF_HALF_LENGTH = .11;
+  const LEAF_HALF_WIDTH = .0525;
+  const leafBoundingRadius = Math.hypot(LEAF_HALF_LENGTH, LEAF_HALF_WIDTH);
+
+  // ---- stones: cool slate/limestone tones, larger heroes and clear contact
+  // shadows. Their scale is baked into the shared unit icosahedron.
+  const rockGeo = new THREE.IcosahedronGeometry(1, 0);
+  const stoneMats = [0x687170, 0x898c85, 0x9d9280, 0xb8af9d, 0x5f6461]
+    .map(hex => new THREE.MeshStandardMaterial({ color: hex, roughness: .86, metalness: .02, flatShading: true }));
+  let stonesMade = 0;
+  function addStones(count, rMin, rMax) {
+    let made = 0;
+    for (let attempt = 0; attempt < count * 12 && made < count; attempt++) {
+      const rr = rMin + rnd() * (rMax - rMin);
+      const sx = .96 + rnd() * .28;
+      const sy = .62 + rnd() * .16;
+      const sz = .93 + rnd() * .20;
+      const radius = rr * Math.max(sx, sy, sz) + .008;
+      const site = placeItem('stone', radius, 26);
+      if (!site) continue;
+      const rock = new THREE.Mesh(rockGeo, pick(stoneMats));
+      rock.position.set(site.x, site.y + rr * sy * .58, site.z);
+      rock.scale.set(rr * sx, rr * sy, rr * sz);
+      rock.rotation.set((rnd() - .5) * .8, rnd() * Math.PI * 2, (rnd() - .5) * .8);
+      rock.castShadow = true;
+      rock.receiveShadow = true;
+      rock.userData.kind = 'stone';
+      stonesGroup.add(rock);
+      made++;
+      stonesMade++;
+    }
+    return made;
+  }
+  addStones(6, .17, .225);   // boulders: ~0.36–0.58 m across after facet/scale variation
+  addStones(14, .08, .125);  // medium pebbles
+  addStones(32, .035, .06);  // small chips
+
+  // ---- mushrooms: enlarged, saturated terracotta caps + cream spots so they
+  // do not disappear into the yellow-brown ground like the old beige domes.
+  const stemGeo = new THREE.CylinderGeometry(.012, .016, .09, 8);
+  const gillGeo = new THREE.CylinderGeometry(.047, .037, .012, 14);
+  const capGeo = new THREE.SphereGeometry(.05, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2);
+  const spotGeo = new THREE.SphereGeometry(.009, 6, 4);
+  const stemMat = new THREE.MeshStandardMaterial({ color: 0xf0e1c2, roughness: .78 });
+  const gillMat = new THREE.MeshStandardMaterial({ color: 0xc4a178, roughness: .86 });
+  const spotMat = new THREE.MeshStandardMaterial({ color: 0xf8e8c5, roughness: .82 });
+  const capMats = [0xb74931, 0xd36d3e, 0x9c3d33, 0xc75b2e].map((hex, i) =>
+    new THREE.MeshStandardMaterial({ color: hex, roughness: .66, emissive: 0x37120b, emissiveIntensity: .14 + i * .015 }));
+
+  function addMushroom(site, scale, mat) {
+    const g = new THREE.Group();
+    const stem = new THREE.Mesh(stemGeo, stemMat);
+    stem.position.y = .045;
+    const gills = new THREE.Mesh(gillGeo, gillMat);
+    gills.position.y = .086;
+    const cap = new THREE.Mesh(capGeo, mat);
+    cap.position.y = .09;
+    cap.scale.y = .58;
+    const spots = 4 + Math.floor(rnd() * 4);
+    for (let j = 0; j < spots; j++) {
+      const theta = .18 + rnd() * 1.04;
+      const phi = rnd() * Math.PI * 2;
+      const sr = Math.sin(theta);
+      const spot = new THREE.Mesh(spotGeo, spotMat);
+      spot.position.set(sr * Math.cos(phi) * .0495, Math.cos(theta) * .0505, sr * Math.sin(phi) * .0495);
+      cap.add(spot);
+    }
+    g.add(stem, gills, cap);
+    g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    g.position.set(site.x, site.y, site.z);
+    g.scale.setScalar(scale);
+    g.rotation.y = rnd() * Math.PI * 2;
+    g.userData.kind = 'mushroom';
+    g.userData.baseScale = scale;
+    fungiGroup.add(g);
+  }
+  let mushroomsMade = 0;
+  for (let attempt = 0; attempt < 16 * 14 && mushroomsMade < 16; attempt++) {
+    const scale = 2.35 + rnd() * 1.25;
+    // The cream spots protrude a little past the cap surface, so include
+    // that ring in the reserved footprint as well.
+    const site = placeItem('mushroom', .061 * scale + .008, 28);
+    if (!site) continue;
+    addMushroom(site, scale, pick(capMats));
+    mushroomsMade++;
+  }
+
+  // ---- grass: real fan-shaped tufts (a ring of curved blades plus a shorter
+  // upright centre), much larger and more legible than the old single sprout.
+  const bladeShape = new THREE.Shape();
+  bladeShape.moveTo(-.022, 0);
+  bladeShape.quadraticCurveTo(-.020, .52, .012, 1);
+  bladeShape.quadraticCurveTo(.014, .45, .022, 0);
+  bladeShape.closePath();
+  const bladeGeo = new THREE.ShapeGeometry(bladeShape, 5);
+  const grassMats = [0x3f682d, 0x527f35, 0x67913e, 0x7da244, 0x4a7536].map(hex =>
+    new THREE.MeshStandardMaterial({ color: hex, roughness: .84, side: THREE.DoubleSide }));
+  let grassMade = 0;
+  for (let attempt = 0; attempt < 28 * 14 && grassMade < 28; attempt++) {
+    const bladeCount = 6 + Math.floor(rnd() * 5);
+    const specs = [];
+    let footprint = 0;
+    for (let j = 0; j < bladeCount; j++) {
+      const yaw = (j / bladeCount) * Math.PI * 2 + (rnd() - .5) * .55;
+      const baseOff = j === 0 ? .003 : .005 + rnd() * .022;
+      const height = j === 0 ? .19 + rnd() * .10 : .13 + rnd() * .16;
+      const lean = j === 0 ? .05 : .16 + rnd() * .36;
+      const width = .85 + rnd() * .55;
+      footprint = Math.max(footprint, baseOff + height * Math.sin(lean) + .024 * width + .006);
+      specs.push({ yaw, baseOff, height, lean, width, mat: pick(grassMats) });
+    }
+    const site = placeItem('grass', footprint, 30);
+    if (!site) continue;
+    const g = new THREE.Group();
+    for (const b of specs) {
+      const pivot = new THREE.Group();
+      pivot.position.set(Math.cos(b.yaw) * b.baseOff, 0, -Math.sin(b.yaw) * b.baseOff);
+      pivot.rotation.y = b.yaw;
+      const blade = new THREE.Mesh(bladeGeo, b.mat);
+      blade.rotation.z = -b.lean;
+      blade.scale.set(b.width, b.height, 1);
+      blade.castShadow = true;
+      blade.receiveShadow = true;
+      pivot.add(blade);
+      g.add(pivot);
+    }
+    g.position.set(site.x, site.y, site.z);
+    g.userData.kind = 'grass';
+    g.userData.baseScale = 1;
+    grassGroup.add(g);
+    grassMade++;
+  }
+
+  // ---- soft moss rosettes: low-growing vegetation also respects the same
+  // footprint registry instead of painting over nearby stones or leaves.
+  const mossGeo = new THREE.CircleGeometry(1, 10);
+  const mossMats = [0x405a2a, 0x536b30, 0x667a38, 0x3b4f2c].map(hex =>
+    new THREE.MeshStandardMaterial({ color: hex, roughness: .95, side: THREE.DoubleSide }));
+  let mossMade = 0;
+  for (let attempt = 0; attempt < 7 * 18 && mossMade < 7; attempt++) {
+    const patchR = .105 + rnd() * .06;
+    const site = placeItem('moss', patchR + .008, 26);
+    if (!site) continue;
+    const patch = new THREE.Group();
+    patch.position.set(site.x, site.y, site.z);
+    patch.userData.kind = 'moss';
+    patch.userData.baseScale = 1;
+    for (let j = 0; j < 7; j++) {
+      const ang = rnd() * Math.PI * 2;
+      const off = rnd() * Math.max(0, patchR - .04);
+      const discR = Math.min(.028 + rnd() * .03, Math.max(.016, patchR - off - .008));
+      const disc = new THREE.Mesh(mossGeo, pick(mossMats));
+      disc.position.set(Math.cos(ang) * off, .003 + j * .0007, Math.sin(ang) * off);
+      disc.rotation.x = -Math.PI / 2;
+      disc.scale.setScalar(discR);
+      disc.receiveShadow = true;
+      patch.add(disc);
+    }
+    mossGroup.add(patch);
+    mossMade++;
+  }
+
+  // Fill all the gaps left by the larger features with a generous drift of
+  // leaves. Placing them last is deliberate: there are many of them, so if
+  // they went first their bounding circles would crowd out mushrooms/grass.
+  const LEAF_TARGET = 150;
+  let leavesMade = 0;
+  for (let attempt = 0; attempt < LEAF_TARGET * 20 && leavesMade < LEAF_TARGET; attempt++) {
+    const scale = .88 + rnd() * .66;
+    const radius = leafBoundingRadius * scale + .007;
+    const site = placeItem('leaf', radius, 36);
+    if (!site) continue;
+    const angle = rnd() * Math.PI * 2;
+    const dx = Math.cos(angle), dz = -Math.sin(angle);
+    const leaf = new THREE.Mesh(leafGeo, pick(leafMats));
+    // The shape starts at its stem end; offset it so `site` is the centre of
+    // the same bounding circle that the occupancy list reserved.
+    leaf.position.set(site.x - LEAF_HALF_LENGTH * scale * dx, site.y + .004, site.z - LEAF_HALF_LENGTH * scale * dz);
+    leaf.rotation.y = angle;
+    leaf.scale.setScalar(scale);
+    leaf.castShadow = true;
+    leaf.receiveShadow = true;
+    leaf.userData.kind = 'leaf';
+    litter.add(leaf);
+    leavesMade++;
+  }
+
+  litter.visible = false;
+  details.visible = true;
+  fungiGroup.visible = false;
+  grassGroup.visible = false;
+  mossGroup.visible = false;
+  window.__used = placed.map(p => [p.x, p.z]);
+  window.__groundItems = placed;
+  window.__litter = litter;
+  window.__ground = details;
+  window.__groundLife = {
+    stones: stonesGroup,
+    fungi: fungiGroup,
+    grass: grassGroup,
+    moss: mossGroup,
+    progress: 0,
+  };
+  scene.add(litter, details);
+
+  // Geometry audit for quick verification: no overlapping footprints, every
+  // centre is on the sampled yellow texture, and placements span the tile.
+  const counts = {};
+  for (const it of placed) counts[it.kind] = (counts[it.kind] || 0) + 1;
+  let minPairGap = Infinity, overlappingPairs = 0;
+  for (let i = 0; i < placed.length; i++) {
+    for (let j = i + 1; j < placed.length; j++) {
+      const a = placed[i], b = placed[j];
+      const gap = Math.hypot(a.x - b.x, a.z - b.z) - a.radius - b.radius;
+      if (gap < minPairGap) minPairGap = gap;
+      if (gap < -.0001) overlappingPairs++;
+    }
+  }
+  const audit = {
+    seed: '0x5eedc0de',
+    counts,
+    total: placed.length,
+    minPairGap: Number(minPairGap.toFixed(4)),
+    overlappingPairs,
+    yellowPixelFraction: Number((yellowCount / (S * S)).toFixed(3)),
+    extent: {
+      x: [Number(Math.min(...placed.map(p => p.x - p.radius)).toFixed(2)), Number(Math.max(...placed.map(p => p.x + p.radius)).toFixed(2))],
+      z: [Number(Math.min(...placed.map(p => p.z - p.radius)).toFixed(2)), Number(Math.max(...placed.map(p => p.z + p.radius)).toFixed(2))],
+    },
+  };
+  window.__groundAudit = audit;
+  console.log('[ground details]', JSON.stringify(audit));
+}
+
+// Stones are permanent fixtures. Mushrooms, grass and moss stay dormant through
+// the root stage, then scale up continuously from the first sprout frame. The
+// square-root age curve spans sprout -> fruit: already visible as small young
+// growth in the sprout stage, then steadily larger without finishing too early.
+function updateGroundLife(b) {
+  const life = window.__groundLife;
+  if (!life) return;
+  const age = clamp01((bioProgress(b) - .055) / .945);
+  const growth = b.stem > .10 ? Math.sqrt(age) : 0;
+  life.progress = growth;
+  life.fungi.visible = growth > .001;
+  life.grass.visible = growth > .001;
+  life.moss.visible = growth > .001;
+  for (const g of life.fungi.children) g.scale.setScalar(g.userData.baseScale * growth);
+  for (const g of life.grass.children) g.scale.setScalar(g.userData.baseScale * growth);
+  for (const g of life.moss.children) g.scale.setScalar(g.userData.baseScale * growth);
+}
+
 function setGrow(part, value) {
   const p = parts[part];
   if (!p) return;
@@ -681,6 +1072,11 @@ function applyPhysiology() {
   }
   const fruitGrow = smoothstep(.02, .90, b.fruit);
   for (const _fn of FRUIT_NAMES) setGrow(_fn, fruitGrow);
+  // 落叶仍在结果期铺开；石子从一开始就在原位，蘑菇、草和苔藓从发芽阶段
+  // 起随茎的发育缓慢长大，不再等到结果期才整批出现。
+  if (window.__litter) window.__litter.visible = b.fruit > .05;
+  if (window.__ground) window.__ground.visible = true;
+  updateGroundLife(b);
 
   // flower bud appears, opens, then shrinks away behind the swelling fruit
   const fr = parts.Flower.root;
@@ -1013,6 +1409,7 @@ let soilTile = null;
 async function boot() {
   const plant = await loadPlant();
   soilTile = await buildSoilTile();
+  buildGroundDetails(plant);
   buildMotes();
   buildPollen();
 
