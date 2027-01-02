@@ -39,6 +39,7 @@ const STAGE_SNAPSHOTS = [
 ];
 const FULL_BIO = { root: 1, stem: 1, leaf: 1, bloom: 1, fruit: 1, branch: [1, 1, 1, 1] };
 const BRANCH_KEYS = ['A', 'B', 'C', 'D'];
+const FRUIT_NAMES = ['Fruit', 'Fruit_C', 'Fruit_D'];
 
 function freshBio() {
   return { root: 0, stem: 0, leaf: 0, bloom: 0, fruit: 0, branch: [0, 0, 0, 0] };
@@ -498,7 +499,7 @@ function updateTint() {
 /* ========================================================================== *
  * load the Blender-authored angiosperm
  * ========================================================================== */
-const PART_NAMES = ['Root', 'Stem', 'Leaves_Cotyl', 'Leaves_Low', 'Leaves_Mid', 'Leaves_High', 'Leaves_Top', 'Flower', 'Fruit', 'Seed', 'Branch_A', 'Branch_B', 'Branch_C', 'Branch_D', 'BranchLeaves_A', 'BranchLeaves_B', 'BranchLeaves_C', 'BranchLeaves_D'];
+const PART_NAMES = ['Root', 'Stem', 'Leaves_Cotyl', 'Leaves_Low', 'Leaves_Mid', 'Leaves_High', 'Leaves_Top', 'Flower', 'Fruit_C', 'Fruit_D', 'Fruit', 'Seed', 'Branch_A', 'Branch_B', 'Branch_C', 'Branch_D', 'BranchLeaves_A', 'BranchLeaves_B', 'BranchLeaves_C', 'BranchLeaves_D'];
 const parts = {};
 for (const n of PART_NAMES) parts[n] = { root: null, morphs: [] };
 
@@ -555,10 +556,14 @@ async function loadPlant() {
   plant.position.z = 0.055;
   scene.add(plant);
 
-  // 枝 B 的侧花花瓣材质（mr_petal2）：果实接管这个花位时让侧花瓣淡出。
-  // 顶部主花和其余侧花保持开放，不再为主干顶端的果实让位。
+  // 枝 B / C / D 的侧花花瓣材质（mr_petal2/3/4）：果实接管这三个花位时
+  // 让花瓣分别淡出；顶部主花保持开放，不再为主干顶端的果实让位。
+  window.__fruitPetals = [];
   plant.traverse(o => {
-    if (o.isMesh && o.material && /^mr_petal2$/i.test(o.material.name || '')) window.__fruitPetal = o.material;
+    if (!o.isMesh || !o.material) return;
+    if (/^mr_petal[234]$/i.test(o.material.name || '') && !window.__fruitPetals.includes(o.material)) {
+      window.__fruitPetals.push(o.material);
+    }
   });
 
   // 柿子果皮：仿 hero 的蜡质 / 透肉感（降低粗糙度 + 微弱暖橙自发光）
@@ -667,14 +672,15 @@ function applyPhysiology() {
   // slightly closed when the room gets dark again.
   const bloom = smoothstep(.03, .88, b.bloom) * (.88 + .12 * clamp01(f.highSlow));
   for (const m of parts.Flower.morphs) if (m.bloom !== undefined) m.infl[m.bloom] = bloom;
-  // 果实从枝 B 的侧花位置长出：只让这朵侧花的花瓣淡出，主花和其它侧花保留。
-  if (window.__fruitPetal) {
-    const _fp = window.__fruitPetal;
-    const _op = 1 - smoothstep(.02, .20, b.fruit);
+  // 三颗果实从枝 B / C / D 的侧花位置长出：只让这三朵侧花的花瓣淡出，
+  // 顶部主花保留。三颗果子共用生长通道，但模型里已做成不同大小。
+  const _op = 1 - smoothstep(.02, .20, b.fruit);
+  for (const _fp of window.__fruitPetals || []) {
     _fp.transparent = true; _fp.opacity = _op; _fp.depthWrite = _op > .5;
     _fp.needsUpdate = true;
   }
-  setGrow('Fruit', smoothstep(.02, .90, b.fruit));
+  const fruitGrow = smoothstep(.02, .90, b.fruit);
+  for (const _fn of FRUIT_NAMES) setGrow(_fn, fruitGrow);
 
   // flower bud appears, opens, then shrinks away behind the swelling fruit
   const fr = parts.Flower.root;
@@ -686,10 +692,12 @@ function applyPhysiology() {
     fr.scale.setScalar(s);
     fr.visible = s > .001 && b.fruit < .85;
   }
-  const fruitRoot = parts.Fruit.root;
-  if (fruitRoot) {
-    fruitRoot.visible = b.fruit > .035;
-    fruitRoot.scale.setScalar(1 + (.007 + .018 * f.lowSlow + .010 * state.pulse) * b.fruit);
+  const fruitSwell = 1 + (.007 + .018 * f.lowSlow + .010 * state.pulse) * b.fruit;
+  for (const _fn of FRUIT_NAMES) {
+    const _fr = parts[_fn].root;
+    if (!_fr) continue;
+    _fr.visible = b.fruit > .035;
+    _fr.scale.setScalar(fruitSwell);
   }
 
   // seed coat: stays until the taproot shoulders in

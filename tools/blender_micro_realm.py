@@ -766,6 +766,26 @@ for i, co in enumerate(fruit_v):
 sk_fruit.value = 0.0
 ob_fruit['mr_part'] = 'fruit'
 
+# ---- two more persimmons on the other side-branch flowers, deliberately smaller ----
+# Each keeps the same Grow morph and branch-flower offset, scaled about its own
+# branch-tip origin so the different fruit sizes do not move the attachment.
+FRUIT_SIZES = {'C': 0.76, 'D': 0.60}
+for _fr_key, _fr_size in FRUIT_SIZES.items():
+    _bt = next(bt for bt in _BRANCH_TIPS if bt[0] == _fr_key)
+    _loc = _bt[2] + Vector((0.0, 0.0, 0.06 + 0.02))
+    _basis = [v * _fr_size for v in fruit_base]
+    _grow = [v * _fr_size for v in fruit_v]
+    _ob = mesh_object('Fruit_' + _fr_key, _basis, fruit_f,
+                      [M_FRUIT, M_FRUIT_BLUSH, M_LEAF_HIGH, M_STEM, M_CALYX],
+                      face_mats=fruit_fm, smooth=True, origin=_loc, do_recalc=False)
+    _ob['mr_attach'] = 'Branch_' + _fr_key
+    _ob.shape_key_add(name='Basis')
+    _sk = _ob.shape_key_add(name='Grow')
+    for _ji, _co in enumerate(_grow):
+        _sk.data[_ji].co = Vector(_co)
+    _sk.value = 0.0
+    _ob['mr_part'] = 'fruit'
+
 
 # -----------------------------------------------------------------------------
 # scene metadata + export
@@ -780,7 +800,8 @@ labels = {
     'Leaves_High': 'upper leaves',
     'Leaves_Top': 'bract leaves',
     'Flower': 'five-petal bloom -> fruit',
-    'Fruit': 'berry',
+    'Fruit': 'persimmon on branch B',
+    'Fruit_C': 'smaller persimmon on branch C', 'Fruit_D': 'smallest persimmon on branch D',
     'Seed': 'seed coat',
     'Branch_A': 'secondary stem branch A', 'Branch_B': 'secondary stem branch B',
     'Branch_C': 'secondary stem branch C', 'Branch_D': 'secondary stem branch D',

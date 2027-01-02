@@ -95,8 +95,6 @@
         return _num(k, def, lo, hi);
       };
 
-      const PEN_COLOR_MODE = _pickRec('pencolor', ['palette', 'unified'], 'palette');
-      const MOOD_GLOW = Math.max(0, _numRec('glow', 1.0, -0.01, 2.5));     // 0 为关闭
       const MOOD_ON = _pickRec('mood', ['on', 'off'], 'on') === 'on';
       const LEAF_BLEND = Math.max(0, _numRec('leaf', 1.0, -0.01, 2.0));    // 树冠随情绪变色的强度
       let SEASON_MODE = _pickRec('season', ['auto', 'autumn', 'winter', 'off'], 'auto');
@@ -442,7 +440,6 @@
         LIVE_TONE.bright = LIVE_TONE.tonal = LIVE_TONE.weight = 0.5;
         liveTinted = false;
         penArch = null;
-        RIPPLES.length = 0;
         console.info('[结束] 播放结束 · 天气回落');
       }
 
@@ -1139,8 +1136,6 @@
         liveTinted = false;
         LIVE_TONE.bright = LIVE_TONE.tonal = LIVE_TONE.weight = 0.5;
         // 不调用 resetCityTone()：保留上一次配色，等新基调定好后再换，避免重绘后 6 秒没有颜色
-        for (const p of PEN) if (p) { p.tinted = false; p.rippled = false; p.palK = 0; }
-        RIPPLES.length = 0;
         // 只还原白天楼群；cityGroup 同时装着 cityDayGroup 和 cityNightGroup
         traverseDayCity(o => {
           if (o.isMesh && o.userData && o.userData.baseMat) o.material = o.userData.baseMat;
@@ -1898,9 +1893,6 @@
         const g = 1 + (c[1] - 1) * CITY_TINT;
         const b = 1 + (c[2] - 1) * CITY_TINT;
 
-        // 白昼楼栋色阶跟随同一个情绪轴
-        updatePalette(dt);
-
         // 未被辐射到的背景建筑用整体冷暖色
         for (const mm of SHARED_MAT.values()) {
           if (mm.color && mm.color.setRGB) mm.color.setRGB(r, g, b);
@@ -2533,17 +2525,26 @@
         root.updateMatrixWorld(true);
       }
 
-      function buildPensForArch(arch) {
-        const token = ++penToken;
-        // 清掉上一套绘制物，释放装饰层
+      function clearPenModels() {
+        // 清掉上一套 pen 模型，释放夜间装饰层。
         for (const p of PEN) {
           if (!p) continue;
           disposePenEdges(p);
+          if (!p.nightPen && p.mats) {
+            for (const mm of p.mats) { try { if (mm && mm.dispose) mm.dispose(); } catch (e) { } }
+          }
           if (p.wrap) penGroup.remove(p.wrap);
         }
         disposePenBeacon();
         disposeNightHolo();
         PEN.length = 0;
+        penGroup.visible = false;
+      }
+
+      function buildPensForArch(arch) {
+        const token = ++penToken;
+        clearPenModels();
+        penGroup.visible = true;
 
         const loader = new GLTFLoader();
         loadColormaps().then(() => loadRobots(loader)).then(() => {
@@ -2656,9 +2657,9 @@
               wrap.add(m);
               penGroup.add(wrap);
               PEN[i] = {
-                wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane, mats, tinted: false, rippled: false,
+                wrap, mesh: m, rawH, rawW, slot, build: 0, clipPlane, mats,
                 nightPen: useNightPool, signMats: signMats, bodyMats: bodyMats,
-                edges: (penEdge ? [penEdge] : null), topY: 0, palK: 0
+                edges: (penEdge ? [penEdge] : null), topY: 0
               };
               if (useNightPool) {
                 try { rebuildNightHoloWires(); } catch (e) { }
@@ -2674,6 +2675,15 @@
       }
 
       function buildPens() {
+        // 城市白昼不再生成九栋 pen 绘制楼：完全移除 / 不加载 / 不显示。
+        // 夜景原本的赛博 pen 平台仍保留，不受这次白昼结构改造影响。
+        if (!nightOn) {
+          if (PEN.length || penGroup.visible || penArch) {
+            clearPenModels();
+            penArch = null;
+          }
+          return;
+        }
         if (!TONE.ready) return;               // 曲子基调未定先不加载
         const arch = toneArchetype();
         if (penArch === arch) return;
@@ -3023,38 +3033,7 @@
           p.wrap.position.set(fit.x, 0, fit.z);
           p.wrap.scale.set(sxz, sy, sxz);
 
-          // 每栋只取同一情绪色的 3 档明度（不再有多彩色相）
-          if (!p.palK || p.palK > PAL_N) p.palK = (i % PAL_N) + 1;
-          const pk = p.palK - 1;
-          const pcol = PAL_RGB[pk] || [1, 1, 1];
-          if (p.mats && !p.nightPen) {          // 夜景 pen 由招牌面板发光
-            const mood = cityMoodRGB(emotionU());
-            // 自发光只做轻微呼吸，强度压得很低
-            const glowK = MOOD_GLOW * (0.02 + 0.09 * AVG.loud) * (1 - NIGHT.t);
-            for (const mm of p.mats) {
-              if (mm.color && mm.color.setRGB) {
-                if (PEN_COLOR_MODE === 'unified') mm.color.setRGB(mood[0], mood[1], mood[2]);
-                else mm.color.setRGB(pcol[0], pcol[1], pcol[2]);
-              }
-              // 自发光贴图跟主贴图走，保留窗线
-              if (mm.map && mm.emissiveMap !== mm.map) {
-                mm.emissiveMap = mm.map;
-                mm.needsUpdate = true;
-              }
-              if (mm.emissive) mm.emissive.setRGB(mood[0], mood[1], mood[2]);
-              if (mm.emissiveIntensity !== undefined) mm.emissiveIntensity = glowK;
-            }
-          }
-
-          // 第一次出现时，向周围建筑扩散颜色
-          if (!p.rippled) {
-            p.rippled = true;
-            // 响度越大，波的半径越大
-            const rmax = RIPPLE_R * (0.75 + 0.55 * AVG.loud);
-            RIPPLES.push({ x: fit.x, z: fit.z, k: pk, r: 0, max: rmax });
-            console.info('[辐射] 绘制物 #' + i + ' 发出颜色波（半径 ' + rmax.toFixed(1) + '）');
-          }
-
+          // 颜色与颜色波已移除；白昼 pen 只保留结构、楼层裁剪与材质原色。
           // 裁剪面按层数上抬
           p.clipPlane.constant = layers * thick + 0.002;
 
@@ -3198,6 +3177,226 @@
 
       // 白天建筑占地，用于给行道树避让
       const CITY_BLOCKS = [];
+
+      // 整个场景的装饰性建筑（中央 pen 画布之外的日间街区楼群）。
+      // 音频只改它们的楼高 / 建筑种类；pen 九栋不走这套结构切换。
+      const CITY_DECOR = [];
+      const DECOR_STRUCTURE = {
+        bright: 0.5, tonal: 0.5, weight: 0.5, loud: 0.0,
+        hiBright: true, hiTonal: true, ready: false,
+        style: -1, targetStyle: -1, candidate: -1, candidateT: 0, cooldown: 0,
+        phase: 'idle', waveT: 0, epoch: 0, drive: 0, waveCount: 0,
+      };
+
+      const decorGLTFCache = new Map();
+      function decorGLTF(loader, url) {
+        let pr = decorGLTFCache.get(url);
+        if (!pr) {
+          pr = loader.loadAsync(url);
+          decorGLTFCache.set(url, pr);
+          pr.catch(() => decorGLTFCache.delete(url));
+        }
+        return pr;
+      }
+
+      function decorPoolFor(base) {
+        if (base === 'com') return POOL_COM;
+        if (base === 'ind') return POOL_IND;
+        return SUBURB_HOUSES;
+      }
+
+      function decorStyleFromBits(hiB, hiT) { return (hiB ? 2 : 0) + (hiT ? 1 : 0); }
+
+      // Pick a different model from the same zone pool that still fits inside the
+      // building's original half-extent (so roads / neighbours are never invaded).
+      function decorTargetName(d, style, salt) {
+        const pool = decorPoolFor(d.base);
+        if (!pool || !pool.length) return null;
+        // Keep ordinary buildings from all collapsing into utility tanks when
+        // their larger alternatives do not fit the original footprint.
+        const valid = [];
+        for (const nm of pool) {
+          if (nm === d.name || nm === 'water-tower' || nm === 'detail-tank-large') continue;
+          const f = cityFootOf(d.base, nm, d.rot);
+          if (f.hw * d.sc <= d.hx + .002 && f.hd * d.sc <= d.hz + .002) valid.push(nm);
+        }
+        if (!valid.length) return null;
+        const pick = Math.floor(h1(d.seed * 57.3 + style * 13.7 + (salt || 0) * 7.1 + 3.1) * valid.length) % valid.length;
+        return valid[pick];
+      }
+
+      function beginDecorStyleChange(style, salt) {
+        if (DECOR_STRUCTURE.phase !== 'idle') return;
+        const token = ++DECOR_STRUCTURE.epoch;
+        DECOR_STRUCTURE.phase = 'prefetch';
+        DECOR_STRUCTURE.targetStyle = style;
+        const loader = new GLTFLoader();
+        const jobs = [];
+        for (const d of CITY_DECOR) {
+          d.pendingName = decorTargetName(d, style, salt);
+          if (d.pendingName) jobs.push(decorGLTF(loader, d.basePath + d.pendingName + '.glb'));
+        }
+        Promise.allSettled(jobs).then(rs => {
+          if (token !== DECOR_STRUCTURE.epoch || DECOR_STRUCTURE.phase !== 'prefetch') return;
+          const bad = rs.find(r => r.status === 'rejected');
+          if (bad) {
+            console.warn('[装饰结构] 目标原型预取失败，保留当前装饰楼', bad.reason && bad.reason.message);
+            for (const d of CITY_DECOR) { d.pendingName = null; d.wavePending = false; }
+            DECOR_STRUCTURE.phase = 'idle'; DECOR_STRUCTURE.targetStyle = -1; DECOR_STRUCTURE.cooldown = 2;
+            return;
+          }
+          DECOR_STRUCTURE.phase = 'wave';
+          DECOR_STRUCTURE.waveT = 0;
+          let n = 0;
+          for (const d of CITY_DECOR) {
+            d.wavePending = !!d.pendingName;
+            d.switching = false; d.swapBusy = false;
+            d.waveDelay = (1 - d.rad) * 1.8;
+            if (d.wavePending) n++;
+          }
+          console.info('[装饰结构] 开始改型 → style ' + style + ' · ' + n + ' 栋');
+        });
+      }
+
+      function swapDecorBuilding(d) {
+        const nm = d.pendingName;
+        if (!nm) { d.switching = false; d.wavePending = false; d.swapBusy = false; return; }
+        d.swapBusy = true;
+        const token = DECOR_STRUCTURE.epoch;
+        const loader = new GLTFLoader();
+        decorGLTF(loader, d.basePath + nm + '.glb').then(g => {
+          if (token !== DECOR_STRUCTURE.epoch) { d.swapBusy = false; return; }
+          const m2 = g.scene.clone(true);
+          const f = cityFootOf(d.base, nm, d.rot);
+          const bx2 = d.bcx - f.ccx * d.sc;
+          const bz2 = d.bcz - f.ccz * d.sc;
+          m2.position.set(bx2, 0, bz2);
+          m2.rotation.y = d.rot;
+          m2.scale.setScalar(d.sc);
+          m2.traverse(o => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; } });
+          unifyTree(m2, d.base);
+          addCitySnowHeights(m2);
+          m2.userData.nightSlot = d.nightSlot;
+          m2.userData.decor = d;
+          cityDayGroup.remove(d.object);
+          cityDayGroup.add(m2);
+          d.object = m2;
+          d.name = nm; d.bx = bx2; d.bz = bz2;
+          d.k = Math.max(.02, d.k);
+          d.pendingName = null; d.switching = false; d.wavePending = false; d.swapBusy = false;
+        }).catch(e => {
+          console.warn('[装饰结构] 换型 ' + nm + ' 失败，保留旧楼', e && e.message);
+          d.pendingName = null; d.switching = false; d.wavePending = false; d.swapBusy = false;
+        });
+      }
+
+      function updateDecorStructure(dt) {
+        if (!TONE.ready) return;
+        if (!DECOR_STRUCTURE.ready) {
+          DECOR_STRUCTURE.bright = TONE.bright;
+          DECOR_STRUCTURE.tonal = TONE.tonal;
+          DECOR_STRUCTURE.weight = TONE.weight;
+          DECOR_STRUCTURE.loud = AVG.loud || 0;
+          DECOR_STRUCTURE.hiBright = TONE.bright >= .5;
+          DECOR_STRUCTURE.hiTonal = TONE.tonal >= .5;
+          DECOR_STRUCTURE.style = decorStyleFromBits(DECOR_STRUCTURE.hiBright, DECOR_STRUCTURE.hiTonal);
+          DECOR_STRUCTURE.candidate = -1; DECOR_STRUCTURE.candidateT = 0;
+          DECOR_STRUCTURE.phase = 'idle'; DECOR_STRUCTURE.targetStyle = -1;
+          DECOR_STRUCTURE.ready = true;
+        }
+        if (mode !== 'city' || nightOn) return;
+
+        DECOR_STRUCTURE.cooldown = Math.max(0, DECOR_STRUCTURE.cooldown - dt);
+        const kS = 1 - Math.exp(-dt / 2.6);
+        DECOR_STRUCTURE.bright += (FEAT.cent - DECOR_STRUCTURE.bright) * kS;
+        DECOR_STRUCTURE.tonal += ((1 - FEAT.flat) - DECOR_STRUCTURE.tonal) * kS;
+        DECOR_STRUCTURE.weight += (FEAT.low - DECOR_STRUCTURE.weight) * kS;
+        DECOR_STRUCTURE.loud += (AVG.loud - DECOR_STRUCTURE.loud) * kS;
+
+        if (DECOR_STRUCTURE.bright > .56) DECOR_STRUCTURE.hiBright = true;
+        else if (DECOR_STRUCTURE.bright < .44) DECOR_STRUCTURE.hiBright = false;
+        if (DECOR_STRUCTURE.tonal > .56) DECOR_STRUCTURE.hiTonal = true;
+        else if (DECOR_STRUCTURE.tonal < .44) DECOR_STRUCTURE.hiTonal = false;
+        const wantStyle = decorStyleFromBits(DECOR_STRUCTURE.hiBright, DECOR_STRUCTURE.hiTonal);
+
+        if (DECOR_STRUCTURE.phase === 'idle') {
+          if (audioLive() && AVG.loud > .16 && NIGHT.t < .10) {
+            let fire = false;
+            if (wantStyle !== DECOR_STRUCTURE.style) {
+              if (wantStyle === DECOR_STRUCTURE.candidate) DECOR_STRUCTURE.candidateT += dt;
+              else { DECOR_STRUCTURE.candidate = wantStyle; DECOR_STRUCTURE.candidateT = dt; }
+              if (DECOR_STRUCTURE.candidateT >= .9) fire = true;
+            } else {
+              DECOR_STRUCTURE.candidate = -1; DECOR_STRUCTURE.candidateT = 0;
+            }
+            // 音频驱动的「城市改版蓄力」：即使音乐一直在同一象限，
+            // 响度与频谱通量也会累积，定期推一次新的建筑组合波，保证种类变化可见。
+            DECOR_STRUCTURE.drive += dt * (0.12 + 0.12 * AVG.loud +
+              0.18 * Math.min(1, (AVG.flux || 0) * 2.5));
+            if (DECOR_STRUCTURE.drive >= 1) fire = true;
+            if (fire && DECOR_STRUCTURE.cooldown <= 0) {
+              const salt = ++DECOR_STRUCTURE.waveCount;
+              DECOR_STRUCTURE.drive = 0;
+              DECOR_STRUCTURE.candidate = -1; DECOR_STRUCTURE.candidateT = 0;
+              console.info('[装饰结构] 候选风格 ' + wantStyle + ' · 波次 ' + salt + '（bright ' +
+                DECOR_STRUCTURE.bright.toFixed(2) + ' / tonal ' + DECOR_STRUCTURE.tonal.toFixed(2) + '）');
+              beginDecorStyleChange(wantStyle, salt);
+            }
+          } else {
+            DECOR_STRUCTURE.candidate = -1; DECOR_STRUCTURE.candidateT = 0;
+          }
+        }
+
+        if (DECOR_STRUCTURE.phase === 'wave') DECOR_STRUCTURE.waveT += dt;
+
+        // 全城装饰楼的高度：响度给整体起落，音高决定中城高塔 / 外围高楼的轮廓。
+        const loudT = clamp01((AVG.loud - .16) / .68);
+        const loudK = .76 + .52 * loudT * loudT * (3 - 2 * loudT);
+        const crownT = clamp01((AVG.pitch - .42) / .34);
+        const crown = crownT * crownT * (3 - 2 * crownT);
+        const kH = 1 - Math.exp(-dt / .45);
+        const zoneGain = { core: 1.10, commercial: 1.04, residential: .94, industrial: .98 };
+        // 远处 375 个剪影体量也跟着整体高度呼吸（只做高度；它们没有可切换的模型种类）。
+        skylineGroup.scale.y = .88 + .22 * loudT * loudT * (3 - 2 * loudT);
+        for (const d of CITY_DECOR) {
+          if (!d.object) continue;
+          if (DECOR_STRUCTURE.phase === 'wave' && d.wavePending &&
+              DECOR_STRUCTURE.waveT >= d.waveDelay && !d.switching && !d.swapBusy) {
+            d.switching = true;
+          }
+          const radial = d.rad;
+          const profile = .70 + .56 * radial * crown + .42 * (1 - radial) * (1 - crown);
+          const target = d.switching ? 0 : loudK * profile * (zoneGain[d.zone] || 1);
+          d.k += (target - d.k) * kH;
+          d.object.scale.y = d.sc * Math.max(.001, d.k);
+          if (d.switching && d.k < .035 && !d.swapBusy) swapDecorBuilding(d);
+        }
+
+        if (DECOR_STRUCTURE.phase === 'wave' && !CITY_DECOR.some(d => d.wavePending)) {
+          DECOR_STRUCTURE.phase = 'idle';
+          DECOR_STRUCTURE.style = DECOR_STRUCTURE.targetStyle;
+          DECOR_STRUCTURE.targetStyle = -1;
+          DECOR_STRUCTURE.cooldown = 2.5;
+          DECOR_STRUCTURE.candidate = -1; DECOR_STRUCTURE.candidateT = 0;
+          DECOR_STRUCTURE.drive = 0;
+          console.info('[装饰结构] 改型完成 · style ' + DECOR_STRUCTURE.style);
+        }
+      }
+
+      globalThis.__decorStructure = () => ({
+        style: DECOR_STRUCTURE.style, targetStyle: DECOR_STRUCTURE.targetStyle,
+        phase: DECOR_STRUCTURE.phase, next: null,
+        bright: +DECOR_STRUCTURE.bright.toFixed(3), tonal: +DECOR_STRUCTURE.tonal.toFixed(3),
+        loud: +DECOR_STRUCTURE.loud.toFixed(3), candidate: DECOR_STRUCTURE.candidate,
+        candidateT: +DECOR_STRUCTURE.candidateT.toFixed(2), cooldown: +DECOR_STRUCTURE.cooldown.toFixed(2),
+        drive: +DECOR_STRUCTURE.drive.toFixed(2), waveCount: DECOR_STRUCTURE.waveCount,
+        buildings: CITY_DECOR.length,
+        waveT: +DECOR_STRUCTURE.waveT.toFixed(2),
+        sample: CITY_DECOR.slice(0, 4).map(d => ({
+          name: d.name, k: +(d.k || 0).toFixed(2), zone: d.zone,
+          wavePending: !!d.wavePending, switching: !!d.switching,
+        })),
+      });
 
       function cityBlocked(x, z, r) {
         for (let i = 0; i < CITY_BLOCKS.length; i++) {
@@ -4838,90 +5037,7 @@
         });
       }
 
-      // 白昼楼栋统一情绪色：只有 1 条情绪色相（joy 暖 → sad 冷），用 3 档明度区分每栋
-      const PAL_N = 3;
-      const PAL_TIERS = [.86, 1.0, 1.14];
-
-      const PAL_MESH = new Set();   // 每个 mesh 单独的颜色，用于平滑渐变
-      const PAL_RGB = [];
-      for (let k = 0; k < PAL_N; k++) PAL_RGB.push([1, 1, 1]);
-
-      // 每个 mesh 保留自己的材质和颜色，供颜色波逐帧染色
-      function paletteMaterialForMesh(o, k) {
-        let m = o.userData.palMat;
-        if (!m) {
-          const base = o.userData.baseMat;
-          m = (base && typeof base.clone === 'function') ? base.clone() : base;
-          if (!m) return base;
-          m.envMapIntensity = 0;
-          m.needsUpdate = true;
-          o.userData.palMat = m;
-          PAL_MESH.add(m);
-          o.material = m;
-        }
-        m.__palK = k;
-        return m;
-      }
-
-      function updatePalette(dt) {
-        const cm = cityMoodRGB(Math.max(-1, Math.min(1, emotionU())));
-        for (let k = 0; k < PAL_N; k++) {
-          const tier = PAL_TIERS[k];
-          for (let ch = 0; ch < 3; ch++) PAL_RGB[k][ch] = 1 + (cm[ch] * tier - 1) * .68;
-        }
-        // 颜色向目标色平滑过渡
-        const kmix = 1 - Math.exp(-(dt || 0.016) * 9.0);
-        for (const m of PAL_MESH) {
-          const cc = PAL_RGB[m.__palK];
-          if (!cc || !m.color) continue;
-          m.color.r += (cc[0] - m.color.r) * kmix;
-          m.color.g += (cc[1] - m.color.g) * kmix;
-          m.color.b += (cc[2] - m.color.b) * kmix;
-        }
-      }
-      updatePalette(0);
-
-      const RIPPLE_R = 12.0;    // 基础辐射半径
-      const RIPPLE_SEC = 1.10;    // 扩到最大半径所需时间
-
-      // 活跃的颜色波
-      const RIPPLES = [];
-
-      // 把环带内的背景建筑染成第 k 色，每帧只处理新扫过的部分
-      function rippleRing(px, pz, k, r0, r1) {
-        if (NIGHT.t > 0.2) return 0;      // 夜景由霓虹接管
-        const kids = cityGroup.children;
-        if (!kids.length) return 0;
-        const a0 = r0 * r0, a1 = r1 * r1;
-        let n = 0;
-        for (const g of kids) {
-          if (!g || g === cityNightGroup || !g.position) continue;
-          const dx = g.position.x - px, dz = g.position.z - pz;
-          const d2 = dx * dx + dz * dz;
-          if (d2 < a0 || d2 > a1) continue;
-          g.traverse(o => {
-            if (o.isMesh && o.userData && o.userData.baseMat) {
-              paletteMaterialForMesh(o, k);   // 只设目标色，颜色逐帧渐变
-              n++;
-            }
-          });
-        }
-        return n;
-      }
-
-      // 推进所有颜色波
-      function updateRipples(dt) {
-        if (!RIPPLES.length) return;
-        const speedMul = 0.80 + 0.60 * AVG.loud;      // 响度越大扩得越快
-        for (let i = RIPPLES.length - 1; i >= 0; i--) {
-          const rp = RIPPLES[i];
-          const r0 = rp.r;
-          rp.r += (rp.max / RIPPLE_SEC) * speedMul * dt;
-          const r1 = rp.r < rp.max ? rp.r : rp.max;
-          if (r1 > r0) rippleRing(rp.x, rp.z, rp.k, r0, r1);
-          if (rp.r >= rp.max) RIPPLES.splice(i, 1);
-        }
-      }
+      // 白昼 pen 的调色板 / 颜色波已移除；颜色不再随音频变化。
 
       function buildCity() {
         if (cityReady) return;
@@ -5025,8 +5141,8 @@
               // 记录真实 AABB，给行道树避让用
               CITY_BLOCKS.push({ x: s.bcx, z: s.bcz, hx: s.hx, hz: s.hz });
 
-              loader.loadAsync(basePath + name + '.glb').then(g => {
-                const m = g.scene;
+              decorGLTF(loader, basePath + name + '.glb').then(g => {
+                const m = g.scene.clone(true);
                 m.position.set(bx, 0, bz);
                 m.rotation.y = rot;
                 m.scale.setScalar(sc);
@@ -5037,8 +5153,21 @@
                 });
                 unifyTree(m, Z.base);
                 addCitySnowHeights(m);   // 白昼城市覆雪：顶点归一化高度 aSnowY + 共享材质积雪 shader
-                m.userData.nightSlot = Math.floor(h1(idx * 31.7 + s.n * 11.3) * NEON_N);
+                const nightSlot = Math.floor(h1(idx * 31.7 + s.n * 11.3) * NEON_N);
+                m.userData.nightSlot = nightSlot;
+                // 装饰楼记录：整数 idx 与槽位 n 只有静态意义；音频改型时按原半宽/半深
+                // 选「不越过原占地」的替代模型，不会挤到邻居或马路。
+                const d = {
+                  object: m, name, base: Z.base, basePath, rot, sc, bx, bz,
+                  hx: s.hx, hz: s.hz, bcx: s.bcx, bcz: s.bcz, zone, idx, slotN: s.n,
+                  seed: h1(idx * 23.9 + s.n * 7.1), nightSlot,
+                  rad: clamp01(1 - Math.hypot(s.bcx, s.bcz) / 22),
+                  k: 1, switching: false, wavePending: false, waveDelay: 0,
+                  pendingName: null, swapBusy: false,
+                };
+                m.userData.decor = d;
                 cityDayGroup.add(m);
+                CITY_DECOR.push(d);
               }).catch(e => console.warn('[建筑] ' + name, e && e.message));
 
               // 工业厂房旁边留出设施点位，约一半
@@ -5166,12 +5295,12 @@
           updateTempo(drawDt);               // 节拍：地面与夜景灯光共用同一相位
           buildPens();                       // 基调变了就换一套原型
           rebuildPens();
+          updateDecorStructure(drawDt);       // 整个场景的装饰性楼群：音频改高度 / 建筑种类
         } else if (mode === 'nature') {
           updateTempo(drawDt);               // 自然风也要听拍：年轮累积、拍点生长波、动物步态都靠 TEMPO
         }
         applyCityTone();          // 基调落定时的一次性上色（无音频时生效）
         updateLiveTone(drawDt);   // 有音频时每帧实时上色（覆盖上面）
-        updateRipples(drawDt);
         updateNight(drawDt);
         applyEnvTone();
         applyEmotionSky();
@@ -10028,6 +10157,17 @@
       }
 
       function setMode(m) {
+        if (m !== 'city' && DECOR_STRUCTURE.phase !== 'idle') {
+          // 离开城市风：作废装饰楼改型；已下压的楼回城后会按当前高度目标重新长出。
+          DECOR_STRUCTURE.epoch++;
+          DECOR_STRUCTURE.phase = 'idle';
+          DECOR_STRUCTURE.targetStyle = -1;
+          DECOR_STRUCTURE.candidate = -1;
+          DECOR_STRUCTURE.candidateT = 0;
+          for (const d of CITY_DECOR) {
+            d.pendingName = null; d.wavePending = false; d.switching = false; d.swapBusy = false;
+          }
+        }
         mode = m;
         const isCity = (m === 'city');
         const isNature = (m === 'nature');
@@ -10045,7 +10185,7 @@
         // 城市风
         canvasGroup.visible = isCity;
         cityGroup.visible = isCity;
-        penGroup.visible = isCity;
+        penGroup.visible = isCity && nightOn;
         roadGroup.visible = isCity;
         roadDetailGroup.visible = isCity;
         carGroup.visible = isCity;

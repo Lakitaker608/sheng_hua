@@ -20,7 +20,7 @@ const smooth = (a, b, x) => {
   return t * t * (3 - 2 * t);
 };
 
-const PART_NAMES = ['Root', 'Stem', 'Leaves_Cotyl', 'Leaves_Low', 'Leaves_Mid', 'Leaves_High', 'Leaves_Top', 'Flower', 'Fruit', 'Seed', 'Branch_A', 'Branch_B', 'Branch_C', 'Branch_D', 'BranchLeaves_A', 'BranchLeaves_B', 'BranchLeaves_C', 'BranchLeaves_D'];
+const PART_NAMES = ['Root', 'Stem', 'Leaves_Cotyl', 'Leaves_Low', 'Leaves_Mid', 'Leaves_High', 'Leaves_Top', 'Flower', 'Fruit_C', 'Fruit_D', 'Fruit', 'Seed', 'Branch_A', 'Branch_B', 'Branch_C', 'Branch_D', 'BranchLeaves_A', 'BranchLeaves_B', 'BranchLeaves_C', 'BranchLeaves_D'];
 const GATES = {
   Root: [0.00, 0.27],
   Stem: [0.085, 0.40],
@@ -229,7 +229,7 @@ export async function makeMicroRealmRecord(canvas, duration) {
       setGrow('BranchLeaves_' + key, smooth(.48 + i * .035, .70 + i * .035, g));
     });
     for (const m of parts.Flower.morphs) if (m.bloom !== undefined) m.infl[m.bloom] = smooth(GATES.Bloom[0], GATES.Bloom[1], g);
-    setGrow('Fruit', smooth(GATES.Fruit[0], GATES.Fruit[1], g));
+    for (const n of ['Fruit', 'Fruit_C', 'Fruit_D']) setGrow(n, smooth(GATES.Fruit[0], GATES.Fruit[1], g));
 
     const fr = parts.Flower.root;
     if (fr) {
@@ -239,7 +239,7 @@ export async function makeMicroRealmRecord(canvas, duration) {
       fr.scale.setScalar(s);
       fr.visible = s > 0.001;
     }
-    if (parts.Fruit.root) parts.Fruit.root.visible = g > 0.785;
+    for (const n of ['Fruit', 'Fruit_C', 'Fruit_D']) if (parts[n].root) parts[n].root.visible = g > 0.785;
     const sr = parts.Seed.root;
     if (sr) {
       const ss = 1 - smooth(0.055, 0.205, g);
