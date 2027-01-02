@@ -457,7 +457,6 @@ body::after {
 }
 
 
-/* 森林照片背景：放在 .stage-wrap 上（它原来的不透明渐变盖住了 body::before） */
 .stage-wrap {
   background: transparent !important;
 }
